@@ -22,13 +22,13 @@ To integrate the preprocessing-plus-DP synergy subsection into `paper/manuscript
 
 ```latex
 Paired with a \DPTimeLimitSec{}~s exact and pruned dynamic programming engine across \DPNonArxivTotal{} non-arXiv and \DPArxivTotal{} planted \texttt{XORSAT} instances, Weak preprocessing raises non-arXiv closures from \DPNonArxivRawOpt{} to \DPNonArxivWeakOpt{} (net $+\DPNonArxivWeakNetOverRaw{}$, with \DPNonArxivWeakUnlocked{} unlocks and \DPNonArxivRawOnly{} Raw-only regressions) and accelerates end-to-end runtime on the \DPMutOneSecN{} mutually solved instances requiring at least 1.00~s under Raw, while adding overhead on faster instances.
-A thin-level preprocessing guard eliminates all \DPGuardQPLIBVanReg{} vanilla Weak regressions on \texttt{QPLIB}, pre-preprocessing zero-field hub fixing unlocks two additional \texttt{MINLPLib} Chimera instances, and double-pass spin-symmetric frontier dynamic programming closes all \DPQPLIBOpenTotal{} open \texttt{QPLIB} tournament instances.
+A thin-level preprocessing guard eliminates all \DPGuardQPLIBVanReg{} single-process vanilla Weak regressions on \texttt{QPLIB}, pre-preprocessing zero-field hub fixing unlocks two additional \texttt{MINLPLib} Chimera instances, and double-pass spin-symmetric frontier dynamic programming closes all \DPQPLIBOpenTotal{} open \texttt{QPLIB} tournament instances.
 ```
 
 ### `paper/manuscript.tex` (`\section{\ProtocolSectionTitle}` and `\section{\ResultsSectionTitle}`)
 
 - Line 611: Extend the opening research-question list to include `or reduce graph width for treewidth-based dynamic programming`.
-- Line 613 and `\Cref{tab:design}`: Update `The three timed studies` to `The four timed studies` and add a fourth protocol row summarizing the DP synergy sweep (\DPCohortTotal{} instances, `QUBOPreprocessing.jl` v0.2.0 `schedule_budgeted!`, `integerize_scale=false`, `materialize(ws; rounding=:nearest)`, 5.0 s soft prep + 6.0 s DP cap across six parallel shards, exact primal verification without nonzero reduction-chain replay, plus the 55-instance single-process guard ablation and 12-thread OpenMP QPLIB pass).
+- Line 613 and `\Cref{tab:design}`: Update `The three timed studies` to `The four timed studies` and add a fourth protocol row summarizing the DP synergy sweep (3,975 instances, `QUBOPreprocessing.jl` v0.2.0 `schedule_budgeted!` / `policy=:budgeted`, `integerize_scale=false`, `materialize(ws; rounding=:nearest)`, 5.0 s soft prep + 6.0 s DP cap across six parallel shards, exact primal verification without nonzero reduction-chain replay, plus the 55-instance single-process guard ablation and 12-thread OpenMP QPLIB pass).
 - Line 690 (`\section{\ResultsSectionTitle}`): Add one roadmap sentence:
   ```latex
   Finally, \Cref{sec:dp-synergy} evaluates preprocessing paired with exact and pruned dynamic programming, tests structural guards against width regressions, and closes the remaining open \texttt{QPLIB} tournament instances.
