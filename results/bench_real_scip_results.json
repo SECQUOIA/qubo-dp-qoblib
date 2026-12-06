@@ -1,0 +1,764 @@
+[
+  {
+    "status": "problem is solved [optimal solution found]",
+    "pb": "-5.50000000000000e+01",
+    "db": "-5.50000000000000e+01",
+    "gap": "0.00",
+    "nodes": "1",
+    "stime": "0.08",
+    "wall": 0.127,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.001375163
+      ]
+    },
+    "fc_cnt": "atoms=241 bound=-67 arcs=0 wedges=21584 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T1_tractable",
+    "name": "es60fst03.qs.xz",
+    "n": 113
+  },
+  {
+    "status": "problem is solved [optimal solution found]",
+    "pb": "-8.80000000000000e+01",
+    "db": "-8.80000000000000e+01",
+    "gap": "0.00",
+    "nodes": "1",
+    "stime": "0.13",
+    "wall": 0.165,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.002965922
+      ]
+    },
+    "fc_cnt": "atoms=455 bound=-109 arcs=0 wedges=65500 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T1_tractable",
+    "name": "es60fst02.qs.xz",
+    "n": 186
+  },
+  {
+    "status": "problem is solved [optimal solution found]",
+    "pb": "-1.30000000000000e+01",
+    "db": "-1.30000000000000e+01",
+    "gap": "0.00",
+    "nodes": "1",
+    "stime": "0.05",
+    "wall": 0.082,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.000707812
+      ]
+    },
+    "fc_cnt": "atoms=122 bound=-36 arcs=0 wedges=4169 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T1_tractable",
+    "name": "ibm32.qs.xz",
+    "n": 32
+  },
+  {
+    "status": "problem is solved [optimal solution found]",
+    "pb": "-1.60000000000000e+01",
+    "db": "-1.60000000000000e+01",
+    "gap": "0.00",
+    "nodes": "1",
+    "stime": "0.05",
+    "wall": 0.077,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.000875571
+      ]
+    },
+    "fc_cnt": "atoms=150 bound=-53 arcs=0 wedges=6146 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T1_tractable",
+    "name": "football.qs.xz",
+    "n": 35
+  },
+  {
+    "status": "problem is solved [optimal solution found]",
+    "pb": "-1.70000000000000e+01",
+    "db": "-1.70000000000000e+01",
+    "gap": "0.00",
+    "nodes": "1",
+    "stime": "0.10",
+    "wall": 0.131,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.005322661
+      ]
+    },
+    "fc_cnt": "atoms=209 bound=-74 arcs=0 wedges=11383 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T1_tractable",
+    "name": "chesapeake.qs.xz",
+    "n": 39
+  },
+  {
+    "status": "solving was interrupted [time limit reached]",
+    "pb": "-1.70000000000000e+01",
+    "db": "-4.19999999999999e+01",
+    "gap": "147.06",
+    "nodes": "500",
+    "stime": "20.00",
+    "wall": 20.143,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.749744931
+      ]
+    },
+    "fc_cnt": "atoms=1734 bound=-109 arcs=100000000 wedges=159066 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T1_tractable",
+    "name": "c-fat200-1.qs.xz",
+    "n": 200
+  },
+  {
+    "status": "problem is solved [optimal solution found]",
+    "pb": "-1.30000000000000e+01",
+    "db": "-1.30000000000000e+01",
+    "gap": "0.00",
+    "nodes": "20",
+    "stime": "0.41",
+    "wall": 0.45,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.002806516
+      ]
+    },
+    "fc_cnt": "atoms=506 bound=-252 arcs=0 wedges=36128 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T1_tractable",
+    "name": "aves-sparrow-social.qs.xz",
+    "n": 52
+  },
+  {
+    "status": "problem is solved [optimal solution found]",
+    "pb": "-7.00000000000000e+00",
+    "db": "-7.00000000000000e+00",
+    "gap": "0.00",
+    "nodes": "2",
+    "stime": "0.19",
+    "wall": 0.232,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.001159578
+      ]
+    },
+    "fc_cnt": "atoms=238 bound=-91 arcs=0 wedges=12096 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T1_tractable",
+    "name": "johnson8-2-4.qs.xz",
+    "n": 28
+  },
+  {
+    "status": "problem is solved [optimal solution found]",
+    "pb": "+8.00000000000292e+00",
+    "db": "+8.00000000000292e+00",
+    "gap": "0.00",
+    "nodes": "152",
+    "stime": "0.89",
+    "wall": 0.941,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        1,
+        0.00579039
+      ]
+    },
+    "fc_cnt": "atoms=324 bound=-85620 arcs=0 wedges=20438 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T1_tractable",
+    "name": "labs008.qs.xz",
+    "n": 36
+  },
+  {
+    "status": "problem is solved [optimal solution found]",
+    "pb": "+1.19999999999872e+01",
+    "db": "+1.19999999999872e+01",
+    "gap": "0.00",
+    "nodes": "253",
+    "stime": "1.77",
+    "wall": 1.816,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        1,
+        0.00439127
+      ]
+    },
+    "fc_cnt": "atoms=459 bound=-110660 arcs=0 wedges=34155 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T1_tractable",
+    "name": "labs009.qs.xz",
+    "n": 45
+  },
+  {
+    "status": "problem is solved [optimal solution found]",
+    "pb": "+1.29999999999938e+01",
+    "db": "+1.29999999999938e+01",
+    "gap": "0.00",
+    "nodes": "975",
+    "stime": "3.34",
+    "wall": 3.383,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.010362466
+      ]
+    },
+    "fc_cnt": "atoms=630 bound=-141019 arcs=0 wedges=54602 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T1_tractable",
+    "name": "labs010.qs.xz",
+    "n": 55
+  },
+  {
+    "status": "solving was interrupted [time limit reached]",
+    "pb": "+1.00000000000000e+00",
+    "db": "-1.65778333333333e+04",
+    "gap": "infinite",
+    "nodes": "8461",
+    "stime": "20.00",
+    "wall": 20.044,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.249850065
+      ]
+    },
+    "fc_cnt": "atoms=210 bound=-51261 arcs=28597880 wedges=12600 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T1_tractable",
+    "name": "ms_03_050_002.qs.xz",
+    "n": 20
+  },
+  {
+    "status": "problem is solved [optimal solution found]",
+    "pb": "-1.00000000000000e+01",
+    "db": "-1.00000000000000e+01",
+    "gap": "0.00",
+    "nodes": "182",
+    "stime": "2.05",
+    "wall": 2.097,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.003776459
+      ]
+    },
+    "fc_cnt": "atoms=607 bound=-334 arcs=0 wedges=40266 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T2_mis",
+    "name": "sloane_1dc_64.qs.xz",
+    "n": 64
+  },
+  {
+    "status": "problem is solved [optimal solution found]",
+    "pb": "-3.00000000000000e+00",
+    "db": "-3.00000000000000e+00",
+    "gap": "0.00",
+    "nodes": "22",
+    "stime": "17.49",
+    "wall": 17.541,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.00906634
+      ]
+    },
+    "fc_cnt": "atoms=963 bound=-528 arcs=0 wedges=121203 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T2_mis",
+    "name": "MANN-a9.qs.xz",
+    "n": 45
+  },
+  {
+    "status": "problem is solved [optimal solution found]",
+    "pb": "-1.20000000000000e+01",
+    "db": "-1.20000000000000e+01",
+    "gap": "0.00",
+    "nodes": "9",
+    "stime": "0.80",
+    "wall": 0.854,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.012345724
+      ]
+    },
+    "fc_cnt": "atoms=768 bound=-230 arcs=0 wedges=58240 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T2_mis",
+    "name": "hamming6-4.qs.xz",
+    "n": 64
+  },
+  {
+    "status": "problem is solved [optimal solution found]",
+    "pb": "-5.00000000000000e+00",
+    "db": "-5.00000000000000e+00",
+    "gap": "0.00",
+    "nodes": "27",
+    "stime": "5.12",
+    "wall": 5.18,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.019166547
+      ]
+    },
+    "fc_cnt": "atoms=1925 bound=-988 arcs=0 wedges=314090 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T2_mis",
+    "name": "johnson8-4-4.qs.xz",
+    "n": 70
+  },
+  {
+    "status": "solving was interrupted [time limit reached]",
+    "pb": "-3.40000000000000e+01",
+    "db": "-3.70000000000000e+01",
+    "gap": "8.82",
+    "nodes": "1684",
+    "stime": "20.00",
+    "wall": 20.065,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.938945273
+      ]
+    },
+    "fc_cnt": "atoms=912 bound=-79 arcs=100000000 wedges=67874 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T2_mis",
+    "name": "C125-9.qs.xz",
+    "n": 125
+  },
+  {
+    "status": "solving was interrupted [time limit reached]",
+    "pb": "-6.50000000000000e+00",
+    "db": "-6.47905819868915e+01",
+    "gap": "896.78",
+    "nodes": "16",
+    "stime": "20.00",
+    "wall": 20.092,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.426306103
+      ]
+    },
+    "fc_cnt": "atoms=5271 bound=-2050 arcs=100000000 wedges=1019977 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T2_mis",
+    "name": "keller4.qs.xz",
+    "n": 171
+  },
+  {
+    "status": "solving was interrupted [time limit reached]",
+    "pb": "-5.00000000000000e+00",
+    "db": "-8.56317145227332e+01",
+    "gap": "1612.63",
+    "nodes": "19",
+    "stime": "20.00",
+    "wall": 20.123,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.407512028
+      ]
+    },
+    "fc_cnt": "atoms=15034 bound=-8748 arcs=100000000 wedges=6767910 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T2_mis",
+    "name": "brock200-1.qs.xz",
+    "n": 200
+  },
+  {
+    "status": "solving was interrupted [time limit reached]",
+    "pb": "-3.00000000000000e+00",
+    "db": "-8.43943817707217e+01",
+    "gap": "2713.15",
+    "nodes": "5",
+    "stime": "20.00",
+    "wall": 20.145,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.080075511
+      ]
+    },
+    "fc_cnt": "atoms=10224 bound=-5822 arcs=0 wedges=3157829 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T2_mis",
+    "name": "brock200-2.qs.xz",
+    "n": 200
+  },
+  {
+    "status": "solving was interrupted [time limit reached]",
+    "pb": "-7.00000000000000e+01",
+    "db": "-1.80528273968775e+02",
+    "gap": "157.90",
+    "nodes": "1",
+    "stime": "20.00",
+    "wall": 20.098,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.064231003
+      ]
+    },
+    "fc_cnt": "atoms=6756 bound=-2062 arcs=0 wedges=1019941 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T2_mis",
+    "name": "R_500_005_1.qs.xz",
+    "n": 500
+  },
+  {
+    "status": "solving was interrupted [time limit reached]",
+    "pb": "-3.40000000000000e+01",
+    "db": "-1.85336306671577e+02",
+    "gap": "445.11",
+    "nodes": "1",
+    "stime": "20.01",
+    "wall": 20.166,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.116625124
+      ]
+    },
+    "fc_cnt": "atoms=12918 bound=-6200 arcs=0 wedges=2448893 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T2_mis",
+    "name": "C500-9.qs.xz",
+    "n": 500
+  },
+  {
+    "status": "solving was interrupted [time limit reached]",
+    "pb": "-1.20000000000011e+01",
+    "db": "-6.19362431216604e+02",
+    "gap": "5061.35",
+    "nodes": "1",
+    "stime": "20.01",
+    "wall": 20.378,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        1.994394206
+      ]
+    },
+    "fc_cnt": "atoms=95499 bound=-52534 arcs=100000000 wedges=47106807 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T2_mis",
+    "name": "frb53-24-1.qs.xz",
+    "n": 1272
+  },
+  {
+    "status": "solving was interrupted [time limit reached]",
+    "pb": "-2.10000000000000e+01",
+    "db": "-5.08407343987444e+02",
+    "gap": "2320.99",
+    "nodes": "1",
+    "stime": "20.00",
+    "wall": 20.312,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        1.578269857
+      ]
+    },
+    "fc_cnt": "atoms=90624 bound=-45576 arcs=0 wedges=49586176 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T2_mis",
+    "name": "hamming10-4.qs.xz",
+    "n": 1024
+  },
+  {
+    "status": "solving was interrupted [time limit reached]",
+    "pb": "+2.27697550518000e+11",
+    "db": "-1.39410738512000e+11",
+    "gap": "infinite",
+    "nodes": "3",
+    "stime": "20.06",
+    "wall": 20.281,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.06991788
+      ]
+    },
+    "fc_cnt": "atoms=25760 bound=-9.9999999999999997e+98 arcs=0 wedges=0 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T3_port_uqo",
+    "name": "uqo_a010_t10_orig_b004_l0.0005.qs.xz",
+    "n": 710
+  },
+  {
+    "status": "solving was interrupted [time limit reached]",
+    "pb": "+2.27703164300000e+11",
+    "db": "-1.39421501126000e+11",
+    "gap": "infinite",
+    "nodes": "3",
+    "stime": "20.18",
+    "wall": 20.299,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.104759098
+      ]
+    },
+    "fc_cnt": "atoms=25760 bound=-9.9999999999999997e+98 arcs=0 wedges=0 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T3_port_uqo",
+    "name": "uqo_a010_t10_orig_b004_l0.001.qs.xz",
+    "n": 710
+  },
+  {
+    "status": "solving was interrupted [time limit reached]",
+    "pb": "+3.41554855024000e+11",
+    "db": "-2.09131954134000e+11",
+    "gap": "infinite",
+    "nodes": "2",
+    "stime": "20.05",
+    "wall": 20.283,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        0,
+        0.11033829
+      ]
+    },
+    "fc_cnt": "atoms=38700 bound=-9.9999999999999997e+98 arcs=0 wedges=0 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T3_port_uqo",
+    "name": "uqo_a010_t15_orig_b004_l0.001.qs.xz",
+    "n": 1065
+  },
+  {
+    "status": "solving was interrupted [time limit reached]",
+    "pb": "-3.89000000000000e+03",
+    "db": "-1.43087395070657e+06",
+    "gap": "36683.39",
+    "nodes": "1",
+    "stime": "20.19",
+    "wall": 20.625,
+    "feats": {},
+    "fc_cnt": "",
+    "track": "T3_port_bqp",
+    "name": "bqp_a010_t10_orig_b004_l0.0005.lp.xz"
+  },
+  {
+    "status": "solving was interrupted [time limit reached]",
+    "pb": "-1.00000000000000e+03",
+    "db": "-3.40826915067691e+06",
+    "gap": "340726.92",
+    "nodes": "1",
+    "stime": "20.00",
+    "wall": 20.276,
+    "feats": {},
+    "fc_cnt": "",
+    "track": "T3_port_bqp",
+    "name": "bqp_a010_t10_orig_b004_l0.001.lp.xz"
+  },
+  {
+    "status": "solving was interrupted [time limit reached]",
+    "pb": "-1.50000000000000e+03",
+    "db": "-5.34919874768612e+06",
+    "gap": "356513.25",
+    "nodes": "1",
+    "stime": "20.08",
+    "wall": 20.376,
+    "feats": {},
+    "fc_cnt": "",
+    "track": "T3_port_bqp",
+    "name": "bqp_a010_t15_orig_b004_l0.001.lp.xz"
+  },
+  {
+    "status": "solving was interrupted [time limit reached]",
+    "pb": "+1.00000000000000e+20",
+    "db": "-",
+    "gap": "infinite",
+    "nodes": "?",
+    "stime": "20.44",
+    "wall": 21.437,
+    "feats": {},
+    "fc_cnt": "",
+    "track": "T3_port_bqp",
+    "name": "bqp_a050_t10_orig_b020_l0.00001.lp.xz"
+  },
+  {
+    "status": "problem is solved [optimal solution found]",
+    "pb": "+2.20000000000000e+01",
+    "db": "+2.20000000000000e+01",
+    "gap": "0.00",
+    "nodes": "0",
+    "stime": "0.11",
+    "wall": 0.155,
+    "feats": {
+      "booleanlowreachlevels": [
+        1,
+        1,
+        0.026657
+      ],
+      "frustrated-cycles": [
+        1,
+        0,
+        0.00706682
+      ]
+    },
+    "fc_cnt": "atoms=528 bound=-9.9999999999999997e+98 arcs=0 wedges=0 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T4_rr",
+    "name": "RR_teams_24",
+    "n": 276
+  },
+  {
+    "status": "problem is solved [optimal solution found]",
+    "pb": "+2.60000000000000e+01",
+    "db": "+2.60000000000000e+01",
+    "gap": "0.00",
+    "nodes": "0",
+    "stime": "0.23",
+    "wall": 0.288,
+    "feats": {
+      "booleanlowreachlevels": [
+        1,
+        1,
+        0.141669
+      ],
+      "frustrated-cycles": [
+        1,
+        0,
+        0.006525422
+      ]
+    },
+    "fc_cnt": "atoms=728 bound=-9.9999999999999997e+98 arcs=0 wedges=0 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T4_rr",
+    "name": "RR_teams_28",
+    "n": 378
+  },
+  {
+    "status": "problem is solved [optimal solution found]",
+    "pb": "+3.00000000000000e+01",
+    "db": "+3.00000000000000e+01",
+    "gap": "0.00",
+    "nodes": "0",
+    "stime": "0.80",
+    "wall": 0.835,
+    "feats": {
+      "booleanlowreachlevels": [
+        1,
+        1,
+        0.698121
+      ],
+      "frustrated-cycles": [
+        1,
+        0,
+        0.007017918
+      ]
+    },
+    "fc_cnt": "atoms=960 bound=-9.9999999999999997e+98 arcs=0 wedges=0 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T4_rr",
+    "name": "RR_teams_32",
+    "n": 496
+  },
+  {
+    "status": "problem is solved [optimal solution found]",
+    "pb": "+3.40000000000000e+01",
+    "db": "+3.40000000000000e+01",
+    "gap": "0.00",
+    "nodes": "0",
+    "stime": "4.56",
+    "wall": 4.619,
+    "feats": {
+      "booleanlowreachlevels": [
+        1,
+        1,
+        4.455769
+      ],
+      "frustrated-cycles": [
+        1,
+        0,
+        0.00506629
+      ]
+    },
+    "fc_cnt": "atoms=1224 bound=-9.9999999999999997e+98 arcs=0 wedges=0 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T4_rr",
+    "name": "RR_teams_36",
+    "n": 630
+  },
+  {
+    "status": "problem is solved [optimal solution found]",
+    "pb": "+3.80000000000000e+01",
+    "db": "+3.80000000000000e+01",
+    "gap": "0.00",
+    "nodes": "1",
+    "stime": "14.83",
+    "wall": 14.886,
+    "feats": {
+      "booleanlowreachlevels": [
+        1,
+        0,
+        13.454309
+      ],
+      "frustrated-cycles": [
+        1,
+        1,
+        0.035413687
+      ]
+    },
+    "fc_cnt": "atoms=1520 bound=38 arcs=0 wedges=17998 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T4_rr",
+    "name": "RR_teams_40",
+    "n": 780
+  },
+  {
+    "status": "problem is solved [optimal solution found]",
+    "pb": "+4.20000000014854e+01",
+    "db": "+4.20000000014854e+01",
+    "gap": "0.00",
+    "nodes": "2",
+    "stime": "15.71",
+    "wall": 15.764,
+    "feats": {
+      "booleanlowreachlevels": [
+        1,
+        0,
+        13.473197
+      ],
+      "frustrated-cycles": [
+        1,
+        1,
+        0.036658265
+      ]
+    },
+    "fc_cnt": "atoms=1848 bound=42 arcs=0 wedges=21910 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T4_rr",
+    "name": "RR_teams_44",
+    "n": 946
+  },
+  {
+    "status": "problem is solved [optimal solution found]",
+    "pb": "+4.60000000120305e+01",
+    "db": "+4.60000000120305e+01",
+    "gap": "0.00",
+    "nodes": "2",
+    "stime": "4.85",
+    "wall": 4.918,
+    "feats": {
+      "frustrated-cycles": [
+        1,
+        1,
+        0.039388213
+      ]
+    },
+    "fc_cnt": "atoms=2208 bound=46 arcs=0 wedges=26206 short_scans=0 short_rows=0 long_rows=0 opportunities=0 root_rounds=0",
+    "track": "T4_rr",
+    "name": "RR_teams_48",
+    "n": 1128
+  }
+]

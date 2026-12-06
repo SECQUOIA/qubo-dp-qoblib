@@ -1,0 +1,26 @@
+{
+  "total_new_catalogue_proofs": 1619,
+  "new_proofs_non_arxiv": 745,
+  "new_proofs_arxiv": 874,
+  "new_proofs_beyond_zero_residual": 1339,
+  "new_proofs_strict_exact_int_non_arxiv": 605,
+  "new_proofs_float64_ve_non_arxiv": 140,
+  "total_strict_incumbent_improvements": 219,
+  "by_collection": {
+    "arXiv-1903-10928-3r3x": 413,
+    "arXiv-1903-10928-5r5x": 61,
+    "arXiv-2103-08464-3r3x": 400,
+    "qplib": 11,
+    "mqlib": 734
+  },
+  "improvements_by_collection_family": {
+    "mqlib:BiqMac": 10,
+    "mqlib:G-set": 1,
+    "mqlib:ImageSegmentation": 74,
+    "mqlib:Literature": 1,
+    "mqlib:Rudy": 40,
+    "mqlib:SteinLib": 90,
+    "qplib:qplib": 3
+  },
+  "proofs_gz_bytes": 244177
+}

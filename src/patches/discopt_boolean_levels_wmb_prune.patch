@@ -1,0 +1,1082 @@
+diff --git a/crates/discopt-core/src/boolean_levels.rs b/crates/discopt-core/src/boolean_levels.rs
+index f08969f..9d20f35 100644
+--- a/crates/discopt-core/src/boolean_levels.rs
++++ b/crates/discopt-core/src/boolean_levels.rs
+@@ -438,6 +438,850 @@ pub fn solve(
+     })
+ }
+ 
++/// Outcome of backward-WMB pruned sparse frontier DP (Ch. 38.6 extension).
++pub struct PrunedSolution {
++    /// True iff `lb == ub` (globally proved optimal).
++    pub solved: bool,
++    /// Certified exact integer spin lower bound (always `<= true_opt`).
++    pub lb: i64,
++    /// Verified exact integer spin upper bound attained by `point`.
++    pub ub: i64,
++    /// Verified boolean assignment attaining `ub`.
++    pub point: Vec<u8>,
++    /// Maximum frontier width of the order.
++    pub width: usize,
++    /// Whether spin-flip symmetry halving was active.
++    pub flip: bool,
++    /// Peak live sparse frontier states.
++    pub peak_states: u64,
++    /// Milliseconds spent in backward exact-scaled WMB-MM pass.
++    pub back_ms: f64,
++    /// Milliseconds spent in beam heuristic + pruned exact forward DP.
++    pub fwd_ms: f64,
++    /// Last stage completed (`n` when finished or pruned early).
++    pub stage: usize,
++}
++
++#[derive(Default)]
++struct SplitMixHasher(u64);
++impl std::hash::Hasher for SplitMixHasher {
++    #[inline]
++    fn finish(&self) -> u64 {
++        self.0
++    }
++    #[inline]
++    fn write(&mut self, bytes: &[u8]) {
++        let mut h = 0u64;
++        for &b in bytes {
++            h = h.wrapping_mul(0x9e3779b97f4a7c15).wrapping_add(b as u64);
++        }
++        self.0 = h;
++    }
++    #[inline]
++    fn write_u64(&mut self, i: u64) {
++        let mut z = i.wrapping_add(0x9e3779b97f4a7c15);
++        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
++        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
++        self.0 = z ^ (z >> 31);
++    }
++}
++#[derive(Default, Clone)]
++struct FastBuildHasher;
++impl std::hash::BuildHasher for FastBuildHasher {
++    type Hasher = SplitMixHasher;
++    fn build_hasher(&self) -> Self::Hasher {
++        SplitMixHasher(0)
++    }
++}
++
++#[inline]
++fn div_ceil_i128(a: i128, b: i128) -> i64 {
++    if a >= 0 {
++        ((a + b - 1) / b) as i64
++    } else {
++        (a / b) as i64
++    }
++}
++
++fn eval_spin_exact(fields: &[i64], edges: &[(usize, usize, i64)], point: &[u8]) -> i64 {
++    let mut tot = 0i64;
++    for (i, &h) in fields.iter().enumerate() {
++        tot += if point[i] == 1 { h } else { -h };
++    }
++    for &(u, v, c) in edges {
++        tot += if point[u] == point[v] { c } else { -c };
++    }
++    tot
++}
++
++#[derive(Clone)]
++struct WmbFactor {
++    vars: Vec<usize>, // sorted ascending variable ids
++    vals: Vec<i128>,  // len = 1 << vars.len(), scaled by WMB_SCALE
++}
++
++struct SuffixFactor {
++    bit_pos: Vec<u8>,
++    vals: Vec<i128>,
++}
++
++struct StageSuffix {
++    c_const: i128,
++    factors: Vec<SuffixFactor>,
++}
++
++const WMB_SCALE: i128 = 1024;
++
++fn build_backward_wmb(
++    n: usize,
++    fields: &[i64],
++    incoming: &[Vec<(usize, i64)>],
++    order: &[usize],
++    active_at: &[Vec<usize>],
++    w_b: usize,
++    progress: &mut Progress,
++) -> Option<(i64, Vec<StageSuffix>)> {
++    let mut active_factors: Vec<WmbFactor> = Vec::new();
++    let mut c_const: i128 = 0;
++    let mut suffixes: Vec<Option<StageSuffix>> = (0..n).map(|_| None).collect();
++    // Final stage n-1 has empty suffix.
++    suffixes[n - 1] = Some(StageSuffix {
++        c_const: 0,
++        factors: Vec::new(),
++    });
++
++    for j in (0..n).rev() {
++        progress.check()?;
++        let v = order[j];
++        if fields[v] != 0 {
++            let h = (fields[v] as i128) * WMB_SCALE;
++            active_factors.push(WmbFactor {
++                vars: vec![v],
++                vals: vec![-h, h],
++            });
++        }
++        for &(u, c) in &incoming[v] {
++            if c == 0 {
++                continue;
++            }
++            let cs = (c as i128) * WMB_SCALE;
++            let (a, b) = if u < v { (u, v) } else { (v, u) };
++            // (0,0)->+cs, (1,0)->-cs, (0,1)->-cs, (1,1)->+cs
++            active_factors.push(WmbFactor {
++                vars: vec![a, b],
++                vals: vec![cs, -cs, -cs, cs],
++            });
++        }
++
++        // Partition active_factors into bucket (contains v) and keep (does not).
++        let mut bucket = Vec::new();
++        let mut keep = Vec::with_capacity(active_factors.len());
++        for f in active_factors.drain(..) {
++            if f.vars.binary_search(&v).is_ok() {
++                bucket.push(f);
++            } else {
++                keep.push(f);
++            }
++        }
++        active_factors = keep;
++
++        if !bucket.is_empty() {
++            // Sort largest scope first for greedy mini-bucket packing.
++            bucket.sort_by(|a, b| b.vars.len().cmp(&a.vars.len()));
++            let mut mbs: Vec<(Vec<usize>, Vec<WmbFactor>)> = Vec::new();
++            for f in bucket {
++                let mut f_rem: Vec<usize> = f.vars.iter().copied().filter(|&x| x != v).collect();
++                f_rem.sort_unstable();
++                let mut best_mb: Option<usize> = None;
++                let mut best_key: (usize, usize) = (usize::MAX, usize::MAX);
++                for (mi, (m_scope, _)) in mbs.iter().enumerate() {
++                    // Count union size of sorted m_scope and f_rem.
++                    let mut union_sz = m_scope.len();
++                    for &x in &f_rem {
++                        if m_scope.binary_search(&x).is_err() {
++                            union_sz += 1;
++                        }
++                    }
++                    if union_sz <= w_b {
++                        let added = union_sz - m_scope.len();
++                        let key = (added, union_sz);
++                        if key < best_key {
++                            best_key = key;
++                            best_mb = Some(mi);
++                        }
++                    }
++                }
++                if let Some(mi) = best_mb {
++                    let (ref mut m_scope, ref mut m_list) = mbs[mi];
++                    for &x in &f_rem {
++                        if let Err(pos) = m_scope.binary_search(&x) {
++                            m_scope.insert(pos, x);
++                        }
++                    }
++                    m_list.push(f);
++                } else {
++                    mbs.push((f_rem, vec![f]));
++                }
++            }
++
++            // Combine each mini-bucket into table F_k on (S_k, v) with v as MSB bit m_k.
++            let r = mbs.len();
++            let mut scopes: Vec<Vec<usize>> = Vec::with_capacity(r);
++            let mut tables: Vec<Vec<i128>> = Vec::with_capacity(r);
++            for (scope, flist) in mbs {
++                let m_k = scope.len();
++                let mut tab = vec![0i128; 1usize << (m_k + 1)];
++                for f in flist {
++                    let klen = f.vars.len();
++                    let mut pos_in_mb = [0usize; 32];
++                    for (bi, &u) in f.vars.iter().enumerate() {
++                        pos_in_mb[bi] = if u == v {
++                            m_k
++                        } else {
++                            scope.binary_search(&u).unwrap()
++                        };
++                    }
++                    for mask in 0..(1usize << (m_k + 1)) {
++                        let mut sub = 0usize;
++                        for bi in 0..klen {
++                            if (mask >> pos_in_mb[bi]) & 1 != 0 {
++                                sub |= 1 << bi;
++                            }
++                        }
++                        tab[mask] += f.vals[sub];
++                    }
++                }
++                scopes.push(scope);
++                tables.push(tab);
++            }
++
++            // Exact zero-sum moment matching (unary on v + shared pairwise on (v, u)) when r >= 2.
++            if r >= 2 {
++                // 1) Unary on v
++                for bv in 0..2usize {
++                    let mut mns = vec![i128::MAX; r];
++                    let mut sum_mn = 0i128;
++                    for k in 0..r {
++                        let half = 1usize << scopes[k].len();
++                        let base = bv * half;
++                        let mut mn = i128::MAX;
++                        for a in 0..half {
++                            let val = tables[k][base + a];
++                            if val < mn {
++                                mn = val;
++                            }
++                        }
++                        mns[k] = mn;
++                        sum_mn += mn;
++                    }
++                    let avg = sum_mn / (r as i128);
++                    let mut acc = 0i128;
++                    for k in 0..r {
++                        let dk = if k + 1 < r {
++                            let d = avg - mns[k];
++                            acc += d;
++                            d
++                        } else {
++                            -acc
++                        };
++                        if dk != 0 {
++                            let half = 1usize << scopes[k].len();
++                            let base = bv * half;
++                            for a in 0..half {
++                                tables[k][base + a] += dk;
++                            }
++                        }
++                    }
++                }
++
++                // 2) Shared pairwise on (v, u) for every neighbor u in >= 2 mini-buckets.
++                let mut owners: std::collections::HashMap<usize, Vec<(usize, usize)>, FastBuildHasher> =
++                    std::collections::HashMap::default();
++                for k in 0..r {
++                    for (bit_u, &u) in scopes[k].iter().enumerate() {
++                        owners.entry(u).or_default().push((k, bit_u));
++                    }
++                }
++                let mut shared_vars: Vec<usize> = owners
++                    .iter()
++                    .filter(|(_, v_list)| v_list.len() >= 2)
++                    .map(|(&u, _)| u)
++                    .collect();
++                shared_vars.sort_unstable();
++                for u in shared_vars {
++                    let list = &owners[&u];
++                    let p = list.len();
++                    for bv in 0..2usize {
++                        for bu in 0..2usize {
++                            let mut mns = vec![i128::MAX; p];
++                            let mut sum_mn = 0i128;
++                            for (t_idx, &(k, bit_u)) in list.iter().enumerate() {
++                                let half = 1usize << scopes[k].len();
++                                let base = bv * half;
++                                let u_mask = 1usize << bit_u;
++                                let want = bu << bit_u;
++                                let mut mn = i128::MAX;
++                                for a in 0..half {
++                                    if (a & u_mask) == want {
++                                        let val = tables[k][base + a];
++                                        if val < mn {
++                                            mn = val;
++                                        }
++                                    }
++                                }
++                                mns[t_idx] = mn;
++                                sum_mn += mn;
++                            }
++                            let avg = sum_mn / (p as i128);
++                            let mut acc = 0i128;
++                            for (t_idx, &(k, bit_u)) in list.iter().enumerate() {
++                                let dk = if t_idx + 1 < p {
++                                    let d = avg - mns[t_idx];
++                                    acc += d;
++                                    d
++                                } else {
++                                    -acc
++                                };
++                                if dk != 0 {
++                                    let half = 1usize << scopes[k].len();
++                                    let base = bv * half;
++                                    let u_mask = 1usize << bit_u;
++                                    let want = bu << bit_u;
++                                    for a in 0..half {
++                                        if (a & u_mask) == want {
++                                            tables[k][base + a] += dk;
++                                        }
++                                    }
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++
++            // Eliminate v independently per mini-bucket and merge identical scopes.
++            for k in 0..r {
++                let half = 1usize << scopes[k].len();
++                let mut hvals = vec![0i128; half];
++                for a in 0..half {
++                    let v0 = tables[k][a];
++                    let v1 = tables[k][half + a];
++                    hvals[a] = if v0 < v1 { v0 } else { v1 };
++                }
++                if scopes[k].is_empty() {
++                    c_const += hvals[0];
++                } else {
++                    // Merge into existing active factor with identical scope if present.
++                    if let Some(ex) = active_factors.iter_mut().find(|f| f.vars == scopes[k]) {
++                        for a in 0..half {
++                            ex.vals[a] += hvals[a];
++                        }
++                    } else {
++                        active_factors.push(WmbFactor {
++                            vars: std::mem::take(&mut scopes[k]),
++                            vals: hvals,
++                        });
++                    }
++                }
++            }
++        }
++
++        // Snapshot certified suffix factors at stage j-1 (all live on active_at[j-1]).
++        if j > 0 {
++            let act = &active_at[j - 1];
++            let mut mapped = Vec::with_capacity(active_factors.len());
++            for f in &active_factors {
++                let mut bit_pos = Vec::with_capacity(f.vars.len());
++                for &u in &f.vars {
++                    let bp = act.iter().position(|&x| x == u)?;
++                    bit_pos.push(bp as u8);
++                }
++                mapped.push(SuffixFactor {
++                    bit_pos,
++                    vals: f.vals.clone(),
++                });
++            }
++            suffixes[j - 1] = Some(StageSuffix {
++                c_const,
++                factors: mapped,
++            });
++        }
++    }
++
++    if !active_factors.is_empty() {
++        return None;
++    }
++    let lb0 = div_ceil_i128(c_const, WMB_SCALE);
++    let out: Vec<StageSuffix> = suffixes.into_iter().map(|s| s.unwrap()).collect();
++    Some((lb0, out))
++}
++
++#[inline]
++fn eval_suffix_raw(suf: &StageSuffix, state: u64) -> i64 {
++    let mut tot = suf.c_const;
++    for f in &suf.factors {
++        let mut idx = 0usize;
++        for (bi, &bp) in f.bit_pos.iter().enumerate() {
++            if (state >> bp) & 1 != 0 {
++                idx |= 1 << bi;
++            }
++        }
++        tot += f.vals[idx];
++    }
++    div_ceil_i128(tot, WMB_SCALE)
++}
++
++#[inline]
++fn eval_suffix_lb(suf: &StageSuffix, state: u64, nk: usize, flip: bool) -> i64 {
++    let r1 = eval_suffix_raw(suf, state);
++    if flip && nk > 0 {
++        let mask = (1u64 << nk) - 1;
++        let r2 = eval_suffix_raw(suf, state ^ mask);
++        if r2 > r1 { r2 } else { r1 }
++    } else {
++        r1
++    }
++}
++
++/// Self-contained WMB-guided beam search + 1-flip local polish to find a strong verified incumbent.
++fn run_beam_heuristic(
++    n: usize,
++    fields: &[i64],
++    edges: &[(usize, usize, i64)],
++    incoming: &[Vec<(usize, i64)>],
++    order: &[usize],
++    active_at: &[Vec<usize>],
++    suffixes: &[StageSuffix],
++    flip: bool,
++    beam_width: usize,
++    progress: &mut Progress,
++) -> Option<(i64, Vec<u8>)> {
++    #[derive(Clone)]
++    struct Node {
++        state: u64,
++        g: i64,
++        f: i64,
++        parent: usize,
++        leave: u64,
++    }
++    let mut layer: Vec<Node> = vec![Node {
++        state: 0,
++        g: 0,
++        f: 0,
++        parent: 0,
++        leave: 0,
++    }];
++    let mut history: Vec<(Vec<usize>, Vec<usize>, Vec<(usize, u64)>)> = Vec::with_capacity(n);
++    let mut prev_active: Vec<usize> = Vec::new();
++
++    for (step, &v) in order.iter().enumerate() {
++        progress.check()?;
++        let previous = prev_active.len();
++        let kept = &active_at[step];
++        let mut ext = prev_active.clone();
++        ext.push(v);
++        let mut left = Vec::new();
++        let mut keep_map = Vec::with_capacity(ext.len());
++        let mut left_map = Vec::with_capacity(ext.len());
++        for (i, &u) in ext.iter().enumerate() {
++            if let Some(kp) = kept.iter().position(|&x| x == u) {
++                keep_map.push((i, kp));
++            } else {
++                left_map.push((i, left.len()));
++                left.push(u);
++            }
++        }
++        let nk = kept.len();
++        let nl = left.len();
++        let mut terms = Vec::with_capacity(incoming[v].len());
++        for &(u, c) in &incoming[v] {
++            let bp = prev_active.iter().position(|&x| x == u)?;
++            terms.push((bp, c));
++        }
++        let h_v = fields[v];
++
++        let mut next_map: std::collections::HashMap<u64, Node, FastBuildHasher> =
++            std::collections::HashMap::with_capacity_and_hasher(layer.len() * 2, FastBuildHasher);
++        for (pi, nd) in layer.iter().enumerate() {
++            for bv in 0..2u64 {
++                let ext_bits = nd.state | (bv << previous);
++                let sign = if bv == 1 { 1i64 } else { -1i64 };
++                let mut local = h_v * sign;
++                for &(b, c) in &terms {
++                    local += c * sign * if (nd.state >> b) & 1 == 1 { 1 } else { -1 };
++                }
++                let g_new = nd.g + local;
++                let mut keep_bits = 0u64;
++                for &(ei, kp) in &keep_map {
++                    if (ext_bits >> ei) & 1 != 0 {
++                        keep_bits |= 1u64 << kp;
++                    }
++                }
++                let mut leave_bits = 0u64;
++                for &(ei, lp) in &left_map {
++                    if (ext_bits >> ei) & 1 != 0 {
++                        leave_bits |= 1u64 << lp;
++                    }
++                }
++                let c_keep = canon(keep_bits, nk, flip);
++                if flip && nk > 0 && (keep_bits >> (nk - 1)) != 0 {
++                    leave_bits ^= (1u64 << nl) - 1;
++                }
++                let entry = next_map.entry(c_keep);
++                match entry {
++                    std::collections::hash_map::Entry::Vacant(e) => {
++                        let r = eval_suffix_lb(&suffixes[step], c_keep, nk, flip);
++                        e.insert(Node {
++                            state: c_keep,
++                            g: g_new,
++                            f: g_new + r,
++                            parent: pi,
++                            leave: leave_bits,
++                        });
++                    }
++                    std::collections::hash_map::Entry::Occupied(mut e) => {
++                        if g_new < e.get().g {
++                            let r = e.get().f - e.get().g;
++                            e.insert(Node {
++                                state: c_keep,
++                                g: g_new,
++                                f: g_new + r,
++                                parent: pi,
++                                leave: leave_bits,
++                            });
++                        }
++                    }
++                }
++            }
++        }
++        let mut next_vec: Vec<Node> = next_map.into_values().collect();
++        if next_vec.len() > beam_width {
++            next_vec.select_nth_unstable_by_key(beam_width, |x| (x.f, x.g));
++            next_vec.truncate(beam_width);
++        }
++        let back_ptrs: Vec<(usize, u64)> = next_vec.iter().map(|x| (x.parent, x.leave)).collect();
++        history.push((kept.clone(), left, back_ptrs));
++        layer = next_vec;
++        prev_active = kept.clone();
++    }
++
++    let best_idx = (0..layer.len()).min_by_key(|&i| layer[i].g)?;
++    let mut point = vec![0u8; n];
++    let mut idx = best_idx;
++    for (kept, left, ptrs) in history.iter().rev() {
++        let mut state = 0u64;
++        for (b, &u) in kept.iter().enumerate() {
++            state |= u64::from(point[u]) << b;
++        }
++        let invert = flip && !kept.is_empty() && (state >> (kept.len() - 1)) != 0;
++        let (parent, mut leave_bits) = ptrs[idx];
++        if invert {
++            leave_bits ^= (1u64 << left.len()) - 1;
++        }
++        for (b, &u) in left.iter().enumerate() {
++            point[u] = ((leave_bits >> b) & 1) as u8;
++        }
++        idx = parent;
++    }
++
++    // Fast 1-flip local polish directly on exact spin energy.
++    let mut adj: Vec<Vec<(usize, i64)>> = vec![Vec::new(); n];
++    for &(u, v, c) in edges {
++        adj[u].push((v, c));
++        adj[v].push((u, c));
++    }
++    let mut best_val = eval_spin_exact(fields, edges, &point);
++    for _pass in 0..8 {
++        let mut improved = false;
++        for u in 0..n {
++            let su = if point[u] == 1 { 1i64 } else { -1i64 };
++            let mut contrib = fields[u] * su;
++            for &(w, c) in &adj[u] {
++                contrib += c * su * if point[w] == 1 { 1 } else { -1 };
++            }
++            if -2 * contrib < 0 {
++                point[u] ^= 1;
++                best_val -= 2 * contrib;
++                improved = true;
++            }
++        }
++        if !improved {
++            break;
++        }
++    }
++    debug_assert_eq!(best_val, eval_spin_exact(fields, edges, &point));
++    Some((best_val, point))
++}
++
++/// Backward-WMB pruned sparse frontier DP with certified anytime lower bounds (Ch. 38.6).
++pub fn solve_pruned(
++    fields: &[i64],
++    edges: &[(usize, usize, i64)],
++    order: &[usize],
++    seconds: f64,
++    w_b: usize,
++    max_states: usize,
++) -> Option<PrunedSolution> {
++    let began = Instant::now();
++    let n = fields.len();
++    if n < 2 || n > 40000 || edges.is_empty() || edges.len() > 40000 || !seconds.is_finite() || seconds <= 0.0 {
++        return None;
++    }
++    let mut graph = vec![Vec::new(); n];
++    let mut scopes = std::collections::HashSet::new();
++    for &(u, v, c) in edges {
++        if u >= v || v >= n || c == 0 || !scopes.insert((u, v)) {
++            return None;
++        }
++        graph[u].push(v);
++        graph[v].push(u);
++    }
++    let prof = profile(&graph, order)?;
++    if prof.width >= 60 {
++        return None;
++    }
++    let flip = fields.iter().all(|&h| h == 0);
++
++    let mut pos = vec![0usize; n];
++    for (i, &v) in order.iter().enumerate() {
++        pos[v] = i;
++    }
++    let last: Vec<usize> = (0..n)
++        .map(|v| graph[v].iter().fold(pos[v], |a, &u| a.max(pos[u])))
++        .collect();
++    let mut incoming: Vec<Vec<(usize, i64)>> = vec![Vec::new(); n];
++    for &(u, v, c) in edges {
++        let (before, after) = if pos[u] < pos[v] { (u, v) } else { (v, u) };
++        incoming[after].push((before, c));
++    }
++    let mut active_at: Vec<Vec<usize>> = Vec::with_capacity(n);
++    let mut cur_act: Vec<usize> = Vec::new();
++    for (step, &v) in order.iter().enumerate() {
++        cur_act.push(v);
++        cur_act.retain(|&u| last[u] > step);
++        active_at.push(cur_act.clone());
++    }
++
++    let mut progress = Progress { began, seconds };
++    let t_back = Instant::now();
++    let (lb0, suffixes) = build_backward_wmb(n, fields, &incoming, order, &active_at, w_b, &mut progress)?;
++    let back_ms = t_back.elapsed().as_secs_f64() * 1000.0;
++
++    let t_fwd = Instant::now();
++    let (mut incumbent, mut best_point) = run_beam_heuristic(
++        n,
++        fields,
++        edges,
++        &incoming,
++        order,
++        &active_at,
++        &suffixes,
++        flip,
++        256,
++        &mut progress,
++    )?;
++    if eval_spin_exact(fields, edges, &best_point) != incumbent {
++        return None;
++    }
++    let mut best_lb = lb0.min(incumbent);
++    if best_lb >= incumbent {
++        return Some(PrunedSolution {
++            solved: true,
++            lb: incumbent,
++            ub: incumbent,
++            point: best_point,
++            width: prof.width,
++            flip,
++            peak_states: 1,
++            back_ms,
++            fwd_ms: t_fwd.elapsed().as_secs_f64() * 1000.0,
++            stage: n,
++        });
++    }
++
++    // Exact pruned sparse forward frontier DP!
++    let mut states: Vec<(u64, i64)> = vec![(0u64, 0i64)];
++    let mut history: Vec<(Vec<usize>, Vec<usize>, Vec<(usize, u64)>)> = Vec::with_capacity(n);
++    let mut prev_active: Vec<usize> = Vec::new();
++    let mut peak_states: u64 = 1;
++    let mut interrupted = false;
++    let mut done_stage = 0usize;
++
++    for (step, &v) in order.iter().enumerate() {
++        if progress.check().is_none() {
++            interrupted = true;
++            break;
++        }
++        let previous = prev_active.len();
++        let kept = &active_at[step];
++        let mut ext = prev_active.clone();
++        ext.push(v);
++        let mut left = Vec::new();
++        let mut keep_map = Vec::with_capacity(ext.len());
++        let mut left_map = Vec::with_capacity(ext.len());
++        for (i, &u) in ext.iter().enumerate() {
++            if let Some(kp) = kept.iter().position(|&x| x == u) {
++                keep_map.push((i, kp));
++            } else {
++                left_map.push((i, left.len()));
++                left.push(u);
++            }
++        }
++        let nk = kept.len();
++        let nl = left.len();
++        let mut terms = Vec::with_capacity(incoming[v].len());
++        for &(u, c) in &incoming[v] {
++            let bp = prev_active.iter().position(|&x| x == u)?;
++            terms.push((bp, c));
++        }
++        let h_v = fields[v];
++        let suf = &suffixes[step];
++
++        let mut next_map: std::collections::HashMap<u64, (i64, usize, u64), FastBuildHasher> =
++            std::collections::HashMap::with_capacity_and_hasher((states.len() * 2).min(max_states), FastBuildHasher);
++        let mut stage_min_f = i64::MAX;
++
++        for (pi, &(old_state, g_old)) in states.iter().enumerate() {
++            if (pi & 2047) == 0 && progress.check().is_none() {
++                interrupted = true;
++                break;
++            }
++            for bv in 0..2u64 {
++                let ext_bits = old_state | (bv << previous);
++                let sign = if bv == 1 { 1i64 } else { -1i64 };
++                let mut local = h_v * sign;
++                for &(b, c) in &terms {
++                    local += c * sign * if (old_state >> b) & 1 == 1 { 1 } else { -1 };
++                }
++                let g_new = g_old + local;
++                let mut keep_bits = 0u64;
++                for &(ei, kp) in &keep_map {
++                    if (ext_bits >> ei) & 1 != 0 {
++                        keep_bits |= 1u64 << kp;
++                    }
++                }
++                let c_keep = canon(keep_bits, nk, flip);
++                let r = eval_suffix_lb(suf, c_keep, nk, flip);
++                let f_val = g_new + r;
++                if f_val < stage_min_f {
++                    stage_min_f = f_val;
++                }
++                if f_val >= incumbent {
++                    continue;
++                }
++                let mut leave_bits = 0u64;
++                for &(ei, lp) in &left_map {
++                    if (ext_bits >> ei) & 1 != 0 {
++                        leave_bits |= 1u64 << lp;
++                    }
++                }
++                if flip && nk > 0 && (keep_bits >> (nk - 1)) != 0 {
++                    leave_bits ^= (1u64 << nl) - 1;
++                }
++                match next_map.entry(c_keep) {
++                    std::collections::hash_map::Entry::Vacant(e) => {
++                        e.insert((g_new, pi, leave_bits));
++                    }
++                    std::collections::hash_map::Entry::Occupied(mut e) => {
++                        if g_new < e.get().0 {
++                            e.insert((g_new, pi, leave_bits));
++                        }
++                    }
++                }
++            }
++            if next_map.len() > max_states {
++                interrupted = true;
++                break;
++            }
++        }
++        if interrupted {
++            break;
++        }
++
++        if next_map.is_empty() {
++            // Every state pruned -> incumbent is 100% proved optimal!
++            best_lb = incumbent;
++            done_stage = n;
++            states.clear();
++            break;
++        }
++        if stage_min_f < i64::MAX {
++            let cand_lb = stage_min_f.min(incumbent);
++            if cand_lb > best_lb {
++                best_lb = cand_lb;
++            }
++        }
++        if best_lb >= incumbent {
++            done_stage = n;
++            states.clear();
++            break;
++        }
++
++        let mut next_states = Vec::with_capacity(next_map.len());
++        let mut back_ptrs = Vec::with_capacity(next_map.len());
++        for (st, (g_val, pi, lv)) in next_map {
++            next_states.push((st, g_val));
++            back_ptrs.push((pi, lv));
++        }
++        if (next_states.len() as u64) > peak_states {
++            peak_states = next_states.len() as u64;
++        }
++        history.push((kept.clone(), left, back_ptrs));
++        states = next_states;
++        prev_active = kept.clone();
++        done_stage = step + 1;
++    }
++
++    if !interrupted && !states.is_empty() {
++        // Completed all n stages with a strictly improving exact solution!
++        let best_i = (0..states.len()).min_by_key(|&i| states[i].1)?;
++        let dp_val = states[best_i].1;
++        if dp_val < incumbent {
++            let mut point = vec![0u8; n];
++            let mut idx = best_i;
++            for (kept, left, ptrs) in history.iter().rev() {
++                let mut state = 0u64;
++                for (b, &u) in kept.iter().enumerate() {
++                    state |= u64::from(point[u]) << b;
++                }
++                let invert = flip && !kept.is_empty() && (state >> (kept.len() - 1)) != 0;
++                let (parent, mut leave_bits) = ptrs[idx];
++                if invert {
++                    leave_bits ^= (1u64 << left.len()) - 1;
++                }
++                for (b, &u) in left.iter().enumerate() {
++                    point[u] = ((leave_bits >> b) & 1) as u8;
++                }
++                idx = parent;
++            }
++            if eval_spin_exact(fields, edges, &point) != dp_val {
++                return None;
++            }
++            incumbent = dp_val;
++            best_point = point;
++        }
++        best_lb = incumbent;
++        done_stage = n;
++    }
++
++    let solved = !interrupted && best_lb >= incumbent;
++    if solved && eval_spin_exact(fields, edges, &best_point) != incumbent {
++        return None;
++    }
++    Some(PrunedSolution {
++        solved,
++        lb: if solved { incumbent } else { best_lb },
++        ub: incumbent,
++        point: best_point,
++        width: prof.width,
++        flip,
++        peak_states,
++        back_ms,
++        fwd_ms: t_fwd.elapsed().as_secs_f64() * 1000.0,
++        stage: done_stage,
++    })
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/crates/discopt-python/src/boolean_levels.rs b/crates/discopt-python/src/boolean_levels.rs
+index f13c8e3..f10372d 100644
+--- a/crates/discopt-python/src/boolean_levels.rs
++++ b/crates/discopt-python/src/boolean_levels.rs
+@@ -16,3 +16,33 @@ pub fn boolean_levels_solve(
+             .map(|r| (r.value, r.point, r.width, r.flip, r.bytes))
+     })
+ }
++
++/// Backward-WMB pruned sparse frontier DP with certified anytime lower bounds.
++#[pyfunction]
++pub fn boolean_levels_solve_pruned(
++    py: Python<'_>,
++    fields: Vec<i64>,
++    edges: Vec<(usize, usize, i64)>,
++    order: Vec<usize>,
++    seconds: f64,
++    w_b: usize,
++    max_states: usize,
++) -> Option<(bool, i64, i64, Vec<u8>, usize, bool, u64, f64, f64, usize)> {
++    py.allow_threads(move || {
++        discopt_core::boolean_levels::solve_pruned(&fields, &edges, &order, seconds, w_b, max_states)
++            .map(|r| {
++                (
++                    r.solved,
++                    r.lb,
++                    r.ub,
++                    r.point,
++                    r.width,
++                    r.flip,
++                    r.peak_states,
++                    r.back_ms,
++                    r.fwd_ms,
++                    r.stage,
++                )
++            })
++    })
++}
+diff --git a/crates/discopt-python/src/lib.rs b/crates/discopt-python/src/lib.rs
+index 95dbef8..7a89df6 100644
+--- a/crates/discopt-python/src/lib.rs
++++ b/crates/discopt-python/src/lib.rs
+@@ -56,6 +56,7 @@ fn version() -> &'static str {
+ #[pymodule]
+ fn _rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
+     m.add_function(wrap_pyfunction!(boolean_levels::boolean_levels_solve, m)?)?;
++    m.add_function(wrap_pyfunction!(boolean_levels::boolean_levels_solve_pruned, m)?)?;
+     m.add_function(wrap_pyfunction!(version, m)?)?;
+     m.add_function(wrap_pyfunction!(lowdim_api, m)?)?;
+     m.add_function(wrap_pyfunction!(trim_loss_bindings::trim_loss_search, m)?)?;
+diff --git a/python/discopt/solvers/boolean_levels.py b/python/discopt/solvers/boolean_levels.py
+index aa05adb..409e0a5 100644
+--- a/python/discopt/solvers/boolean_levels.py
++++ b/python/discopt/solvers/boolean_levels.py
+@@ -6,6 +6,7 @@ never changes a model or the caller's time and route arguments.
+ """
+ 
+ import math
++import os
+ import sys
+ import time
+ from collections import deque
+@@ -385,9 +386,11 @@ def try_solve_levels(
+                 edges.append((i, j, c / 4))
+         if not edges:
+             raise _Decline("linear")
++        prune_mode = os.environ.get("DISCOPT_BOOLEAN_LEVELS_PRUNE", "0").strip().lower() in ("1", "true", "yes", "on")
++        anytime_mode = os.environ.get("DISCOPT_BOOLEAN_LEVELS_ANYTIME", "1").strip().lower() in ("1", "true", "yes", "on")
+         first, second = _orders(graph, budget)
+-        w1, t1 = _profile(graph, first, budget)
+-        w2, t2 = _profile(graph, second, budget)
++        w1, t1 = _profile(graph, first, budget, counts=not prune_mode)
++        w2, t2 = _profile(graph, second, budget, counts=not prune_mode)
+         own, _ = _profile(graph, list(range(n)), budget, counts=False)
+         if w1 >= own:
+             raise _Decline("original order comparison")
+@@ -441,8 +444,9 @@ def try_solve_levels(
+         l1 = (t1 - 1) // 2 if flip else t1
+         l2 = (t2 - 1) // 2 if flip else t2
+         memory = 2 * entry * (1 << (max(w1, w2) - int(flip))) + ((l1 + 63) // 64) * 8 + 2**26
+-        if memory > 2**30 or l1 + l2 > 8 * (2**30 - 2**26):
+-            raise _Decline("resources")
++        if not prune_mode:
++            if memory > 2**30 or l1 + l2 > 8 * (2**30 - 2**26):
++                raise _Decline("resources")
+         _metadata_bytes(
+             [
+                 source.columns,
+@@ -468,19 +472,110 @@ def try_solve_levels(
+             budget,
+         )
+         activity["applicable"] = True
+-        from discopt._rust import boolean_levels_solve
+-
+         action_seconds = min(max_action_seconds, max(0.0, backstop - time.perf_counter()))
+-        answer = boolean_levels_solve(integer_fields, integer_edges, first, second, action_seconds)
+-        if answer is None:
+-            return None
+-        check_budget = _Budget(backstop)
+-        if (
+-            not _algebraic_source(model, check_budget, max_rows=1)
+-            or model._objective.sense != objective_sense
+-        ):
+-            raise _Decline("source metadata changed during native work")
+-        optimum, point, width, used_flip, allocated = answer
++        pruned_stats = {}
++        if prune_mode:
++            from discopt._rust import boolean_levels_solve_pruned
++
++            w_b = int(os.environ.get("DISCOPT_BOOLEAN_LEVELS_WB", "12"))
++            max_states = int(os.environ.get("DISCOPT_BOOLEAN_LEVELS_MAX_STATES", "4000000"))
++            p_ans = boolean_levels_solve_pruned(
++                integer_fields, integer_edges, first, action_seconds, w_b, max_states
++            )
++            if p_ans is None:
++                return None
++            p_solved, p_lb, p_ub, point, width, used_flip, peak_states, back_ms, fwd_ms, done_stage = p_ans
++            pruned_stats = {
++                "boolean_exact/pruned": 1,
++                "boolean_exact/peak_states": int(peak_states),
++                "boolean_exact/back_ms": float(back_ms),
++                "boolean_exact/fwd_ms": float(fwd_ms),
++                "boolean_exact/stage": int(done_stage),
++                "boolean_exact/wmb_wb": int(w_b),
++            }
++            allocated = int(peak_states) * 32
++            check_budget = _Budget(backstop)
++            if (
++                not _algebraic_source(model, check_budget, max_rows=1)
++                or model._objective.sense != objective_sense
++            ):
++                raise _Decline("source metadata changed during native work")
++            if not p_solved:
++                if not anytime_mode:
++                    return None
++                lb_rat = constant + Fraction(p_lb, denominator)
++                ub_rat = constant + Fraction(p_ub, denominator)
++                values = [Fraction(0)] * len(source.variables)
++                for i, b in zip(coordinates, point):
++                    values[i] = Fraction(b)
++                if carrier is not None:
++                    rest, a = carrier
++                    values[source.auxiliary] = (
++                        -sum(
++                            c * math.prod(values[i] for i in range(len(values)) if mask & (1 << i))
++                            for mask, c in rest.items()
++                        )
++                        / a
++                    )
++                for row in model._constraints:
++                    residual = _exact_tree(source, row.body, values, check_budget)
++                    if (
++                        (row.sense == "==" and residual != 0)
++                        or (row.sense == "<=" and residual > 0)
++                        or (row.sense == ">=" and residual < 0)
++                    ):
++                        raise _Decline("exact original row")
++                actual = _exact_tree(source, model._objective.expression, values, check_budget)
++                if sign * actual != ub_rat:
++                    raise _Decline("exact source objective")
++                flat = np.array([_float_exact(v) for v in values])
++                model.validate()
++                from discopt.solvers._gap import reported_gap
++
++                obj_f = float(sign * ub_rat)
++                bnd_f = float(sign * lb_rat)
++                packed = {}
++                offset = 0
++                for variable in model._variables:
++                    packed[variable.name] = (
++                        flat[offset : offset + variable.size].reshape(variable.shape).copy()
++                    )
++                    offset += variable.size
++                return SolveResult(
++                    status="time_limit",
++                    objective=obj_f,
++                    bound=bnd_f,
++                    gap=reported_gap(obj_f, bnd_f),
++                    x=packed,
++                    wall_time=time.perf_counter() - started,
++                    node_count=0,
++                    gap_certified=False,
++                    bound_valid=True,
++                    bound_source="exact_search",
++                    algorithm_route="exact-boolean-levels-pruned-anytime",
++                    termination="time_limit",
++                    solver_stats={
++                        "boolean_exact/levels": 1,
++                        "boolean_exact/frontier": width,
++                        "boolean_exact/flip": int(used_flip),
++                        "boolean_exact/bytes": allocated,
++                        **pruned_stats,
++                    },
++                )
++            optimum = p_ub
++        else:
++            from discopt._rust import boolean_levels_solve
++
++            answer = boolean_levels_solve(integer_fields, integer_edges, first, second, action_seconds)
++            if answer is None:
++                return None
++            check_budget = _Budget(backstop)
++            if (
++                not _algebraic_source(model, check_budget, max_rows=1)
++                or model._objective.sense != objective_sense
++            ):
++                raise _Decline("source metadata changed during native work")
++            optimum, point, width, used_flip, allocated = answer
+         minimum = constant + Fraction(optimum, denominator)
+         minimum_float = _float_exact(minimum)
+         values = [Fraction(0)] * len(source.variables)
+@@ -561,13 +656,14 @@ def try_solve_levels(
+             gap_certified=True,
+             bound_valid=True,
+             bound_source="exact_search",
+-            algorithm_route="exact-boolean-levels",
++            algorithm_route="exact-boolean-levels-pruned" if prune_mode else "exact-boolean-levels",
+             termination="gap",
+             solver_stats={
+                 "boolean_exact/levels": 1,
+                 "boolean_exact/frontier": width,
+                 "boolean_exact/flip": int(used_flip),
+                 "boolean_exact/bytes": allocated,
++                **pruned_stats,
+             },
+         )
+     except (_Decline, MemoryError, OverflowError, ValueError, ArithmeticError):

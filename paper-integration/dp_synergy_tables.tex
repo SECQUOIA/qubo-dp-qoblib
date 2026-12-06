@@ -1,0 +1,34 @@
+% Drop-in table environments for the preprocessing-plus-DP synergy subsection.
+% Requires booktabs and dp_synergy_macros.tex.
+
+\begin{table}[tbp]
+\centering
+\caption{Exact zero-node closures across \DPCohortTotal{} frozen \texttt{QUBOLib.jl} instances under Raw, Strong, and Weak \texttt{QUBOPreprocessing.jl} (\DPPrepBudgetSec{}~s soft preparation target) followed by the unified DP engine (\DPTimeLimitSec{}~s cap). Strong and Weak totals split empty-residual closures (\texttt{OPTIMAL\_PREPROCESSED}) and nontrivial DP closures (0+DP). Weak Unl.\ counts instances unsolved under Raw that Weak closes, with nontrivial DP unlocks in parentheses. $^{\dagger}$Six additional open \texttt{qplib} instances are closed by checkpointed-traceback OpenMP frontier DP in \Cref{tab:dp-qplib-open11}, raising \texttt{qplib} new proofs to 11 and total new catalogue proofs to \DPNewProofsTotal{} (\DPNewProofsBeyondZero{} beyond empty residuals).}\label{tab:dp-collection}
+\small
+\setlength{\tabcolsep}{3.5pt}
+\input{tables/dp_collection_table.tex}
+\end{table}
+
+\begin{table}[tbp]
+\centering
+\caption{Shifted geometric mean (SGM, 0.01~s shift) runtimes and geometric-mean peak DP state compression on mutually solved Raw and Weak instances across increasing Raw DP difficulty thresholds. Weak Total SGM includes both \texttt{QUBOPreprocessing.jl} preparation time and downstream DP runtime.}\label{tab:dp-speedup}
+\small
+\setlength{\tabcolsep}{4pt}
+\input{tables/dp_speedup_table.tex}
+\end{table}
+
+\begin{table}[tbp]
+\centering
+\caption{Ablation of the $O(n+m)$ thin-level preprocessing guard and pre-preprocessing exact zero-field hub gauge fixing across all 23 \texttt{qplib} and 29 \texttt{minlplib} instances under the same \DPPrepBudgetSec{}~s preparation and \DPTimeLimitSec{}~s DP budgets. Every optimal witness agrees to full precision across all configurations with zero verification errors.}\label{tab:dp-guard-ablation}
+\small
+\setlength{\tabcolsep}{4pt}
+\input{tables/dp_guard_ablation_table.tex}
+\end{table}
+
+\begin{table}[tbp]
+\centering
+\caption{Double-pass exact optimality certificates for all \DPQPLIBOpenTotal{} open \texttt{qplib} \texttt{sporttournament30--50} instances obtained by OpenMP checkpointed-traceback spin-symmetric frontier DP in under 750~MiB RAM. Forward and reversed level traversals agree identically on every objective, and each reconstructed witness is verified in exact \texttt{Rational\{BigInt\}} arithmetic on the stored native QUBO.}\label{tab:dp-qplib-open11}
+\small
+\setlength{\tabcolsep}{4pt}
+\input{tables/dp_qplib_open11_table.tex}
+\end{table}

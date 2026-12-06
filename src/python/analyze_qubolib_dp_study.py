@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""
+Complete verification & statistical analysis of the 3,975-instance QUBOLib + QOBLIB
+Raw vs. Strong vs. Weak DP sweep + 11-instance OpenMP open-QPLIB exact proofs.
+"""
+import csv
+import glob
+import json
+import math
+import os
+import sqlite3
+import sys
+from collections import Counter, defaultdict
+
+SCRATCH = "/home/bernalde/.gemini/antigravity/brain/d0e3815c-3791-4c5f-8bb4-654ab12b2349/scratch"
+SWEEP_DIR = os.path.join(SCRATCH, "qubolib_dp_sweep")
+DB_PATH = "/home/bernalde/.julia/artifacts/db23630c10bf992c60033093eb46067fad78ccaa/index.db"
+CENSUS_TSV = "/home/bernalde/repos/qubo-preprocessing-benchmarks/paper/data/followup_census_20261104/frozen_inputs/census_all_9294.tsv"
+QPLIB_OPEN11 = os.path.join(SCRATCH, "qplib_open11_exact_openmp.jsonl")
+OUT_JSON = os.path.join(SCRATCH, "qubolib_dp_study_summary.json")
+
+def sgm(vals, shift=0.01):
+    if not vals:
+        return None
+    return math.exp(sum(math.log(max(0.0, v) + shift) for v in vals) / len(vals)) - shift
+
+def is_opt(m):
+    return m["status"].startswith("OPTIMAL")
+
+def is_strict_exact_opt(m):
+    return is_opt(m) and bool(m.get("residual_exact", True)) and bool(m.get("exact_int", True))
+
+def main():
+    # Load census metadata (family names)
+    fam_map = {}
+    for r in csv.DictReader(open(CENSUS_TSV), delimiter="\t"):
+        fam_map[int(r["instance_id"])] = (r["collection"], r["family"], r["name"], int(r["n_orig"]), int(r["m_orig"]))
+
+    # Load QUBOLib index.db optimality & best known values
+    con = sqlite3.connect(DB_PATH)
+    sol_info = {}
+    for iid, sense in con.execute("SELECT instance, sense FROM Instances"):
+        sol_info[iid] = {"sense": sense, "proven_opt": False, "best_val": None, "opt_val": None}
+    for iid, val, opt in con.execute("SELECT instance, value, optimal FROM Solutions WHERE value IS NOT NULL"):
+        si = sol_info[iid]
+        if opt == 1:
+            si["proven_opt"] = True
+            si["opt_val"] = val
+        if si["best_val"] is None:
+            si["best_val"] = val
+        else:
+            if si["sense"] == "min":
+                if val < si["best_val"]: si["best_val"] = val
+            else:
+                if val > si["best_val"]: si["best_val"] = val
+    for iid, qval, popt in con.execute("SELECT instance, qubo_value, proven_optimal FROM SolutionRecords WHERE qubo_value IS NOT NULL"):
+        si = sol_info[iid]
+        if popt == 1:
+            si["proven_opt"] = True
+            if si["opt_val"] is None: si["opt_val"] = qval
+        if si["best_val"] is None:
+            si["best_val"] = qval
+        else:
+            if si["sense"] == "min":
+                if qval < si["best_val"]: si["best_val"] = qval
+            else:
+                if qval > si["best_val"]: si["best_val"] = qval
+
+    # Load all sweep JSONL records (deduplicated by instance_id)
+    recs = {}
+    for p in sorted(glob.glob(os.path.join(SWEEP_DIR, "*.jsonl"))):
+        with open(p) as f:
+            for line in f:
+                s = line.strip()
+                if not s: continue
+                try:
+                    o = json.loads(s)
+                    recs[int(o["instance_id"])] = o
+                except Exception:
+                    pass
+
+    # Load cohort manifest
+    cohort_ids = []
+    with open(os.path.join(SWEEP_DIR, "cohort_ids.tsv")) as f:
+        for r in csv.DictReader(f, delimiter="\t"):
+            cohort_ids.append(int(r["instance_id"]))
+
+    missing = [iid for iid in cohort_ids if iid not in recs]
+    print(f"Loaded {len(recs)} / {len(cohort_ids)} sweep records (missing={len(missing)})")
+
+    # Load open11 QPLIB OpenMP proofs
+    qplib_open11 = {}
+    if os.path.exists(QPLIB_OPEN11):
+        with open(QPLIB_OPEN11) as f:
+            for line in f:
+                if line.strip():
+                    o = json.loads(line)
+                    qplib_open11[int(o["instance_id"])] = o
+    print(f"Loaded {len(qplib_open11)} OpenMP QPLIB proofs")
+
+    # --------------------------------------------------------
+    # 1. Correctness & Cross-Mode Consistency Audit
+    # --------------------------------------------------------
+    verify_failures = []
+    cross_mode_exact_mismatches = []
+    cross_mode_rounded_diffs = []
+    qubolib_opt_conflicts = []
+    strict_improvements = []
+
+    for iid, r in sorted(recs.items()):
+        col, fam, name, n_orig, m_orig = fam_map[iid]
+        sense = r["sense"]
+        si = sol_info[iid]
+
+        exact_vals = {}
+        all_vals = {}
+        for mode in ("raw", "strong", "weak"):
+            m = r[mode]
+            if m["obj_verified"] is not None and m["verify_diff"] is not None:
+                tol = 1e-5 * max(1.0, abs(m["obj_verified"]))
+                if m["verify_diff"] > tol:
+                    verify_failures.append((iid, col, fam, name, mode, m["obj_dp"], m["obj_verified"], m["verify_diff"], m["exact_int"], m["residual_exact"]))
+            if is_opt(m) and m["obj_verified"] is not None:
+                all_vals[mode] = m["obj_verified"]
+                if is_strict_exact_opt(m):
+                    exact_vals[mode] = m["obj_verified"]
+
+        # Exact cross-mode consistency
+        if len(exact_vals) >= 2:
+            vs = list(exact_vals.values())
+            if max(vs) - min(vs) > 1e-6 * max(1.0, max(abs(x) for x in vs)):
+                cross_mode_exact_mismatches.append((iid, col, fam, name, exact_vals))
+        elif len(all_vals) >= 2:
+            vs = list(all_vals.values())
+            if max(vs) - min(vs) > 1e-5 * max(1.0, max(abs(x) for x in vs)):
+                cross_mode_rounded_diffs.append((iid, col, fam, name, all_vals, {k: (r[k]["exact_int"], r[k]["residual_exact"]) for k in all_vals}))
+
+        # Compare best proved optimum against QUBOLib stored proven_opt / best_val
+        best_our = None
+        best_mode = None
+        for mode in ("raw", "strong", "weak"):
+            m = r[mode]
+            if is_strict_exact_opt(m) and m["obj_verified"] is not None:
+                best_our = m["obj_verified"]
+                best_mode = mode
+                break
+        if best_our is None:
+            for mode in ("raw", "strong", "weak"):
+                m = r[mode]
+                if is_opt(m) and m["obj_verified"] is not None:
+                    best_our = m["obj_verified"]
+                    best_mode = mode
+                    break
+
+        if best_our is not None:
+            if si["proven_opt"] and si["opt_val"] is not None:
+                diff = abs(best_our - si["opt_val"])
+                if diff > 1e-4 * max(1.0, abs(si["opt_val"])):
+                    # Check if we beat a supposedly "proven_opt" or disagree!
+                    qubolib_opt_conflicts.append((iid, col, fam, name, sense, best_our, si["opt_val"], best_mode))
+            if si["best_val"] is not None:
+                eps = 1e-5 * max(1.0, abs(si["best_val"]))
+                improved = (best_our < si["best_val"] - eps) if sense == "min" else (best_our > si["best_val"] + eps)
+                if improved:
+                    strict_improvements.append((iid, col, fam, name, sense, si["best_val"], best_our, best_mode, si["proven_opt"]))
+
+    print("\n=== VERIFICATION AUDIT ===")
+    print(f"  Verify diff failures (>1e-5 rel): {len(verify_failures)}")
+    for x in verify_failures[:10]: print("   ", x)
+    print(f"  Exact cross-mode mismatches:      {len(cross_mode_exact_mismatches)}")
+    for x in cross_mode_exact_mismatches[:10]: print("   ", x)
+    print(f"  Non-exact/rounded mode diffs:     {len(cross_mode_rounded_diffs)}")
+    for x in cross_mode_rounded_diffs[:10]: print("   ", x)
+    print(f"  QUBOLib proven_opt conflicts:     {len(qubolib_opt_conflicts)}")
+    for x in qubolib_opt_conflicts[:10]: print("   ", x)
+    print(f"  Strict incumbent improvements:    {len(strict_improvements)}")
+    for x in strict_improvements[:20]: print("   ", x)
+
+    # --------------------------------------------------------
+    # 2. Aggregate Breakdown by Collection and by MQLib Family
+    # --------------------------------------------------------
+    def init_bucket():
+        return {
+            "N": 0,
+            "raw_opt": 0, "raw_ve": 0, "raw_dense": 0, "raw_pruned": 0,
+            "str_opt": 0, "str_zero": 0, "str_dp": 0,
+            "wk_opt": 0, "wk_zero": 0, "wk_dp": 0,
+            "union_opt": 0,
+            "str_unlocked": 0, "str_unlocked_dp": 0, "str_unlocked_zero": 0,
+            "wk_unlocked": 0, "wk_unlocked_dp": 0, "wk_unlocked_zero": 0,
+            "raw_only_vs_wk": 0, "raw_only_vs_str": 0,
+            "new_cat_proofs_any": 0, "new_cat_proofs_raw": 0, "new_cat_proofs_str": 0, "new_cat_proofs_wk": 0,
+            "new_cat_proofs_beyond_zero": 0,
+            "hub_fixed_raw": 0, "hub_fixed_wk": 0,
+            "w_drop_str": 0, "w_drop_wk": 0,
+            "comp_split_str": 0, "comp_split_wk": 0,
+            "exact_int_raw": 0,
+        }
+
+    by_col = defaultdict(init_bucket)
+    by_mqfam = defaultdict(init_bucket)
+    by_qobfam = defaultdict(init_bucket)
+    by_minlpfam = defaultdict(init_bucket)
+    by_arxiv_n = defaultdict(init_bucket)
+
+    unlocked_via_dp_examples = []
+    raw_only_examples = []
+
+    # Speedup cohorts: instances solved by DP (n_res > 0) in BOTH raw and strong/weak
+    mut_str_raw_dp, mut_str_dp, mut_str_tot = [], [], []
+    mut_wk_raw_dp, mut_wk_dp, mut_wk_tot = [], [], []
+    # Hard subset where raw_dp_s >= 0.01s
+    hard_wk_raw_dp, hard_wk_dp, hard_wk_tot = [], [], []
+    hard_str_raw_dp, hard_str_dp, hard_str_tot = [], [], []
+    # Width reduction stats (when raw mf_w is finite <= 52 or raw > 52 -> finite)
+    mf_pairs_str, mf_pairs_wk = [], []
+    state_pairs_str, state_pairs_wk = [], []
+
+    def add_to_bucket(b, r, si):
+        rr, rs, rw = r["raw"], r["strong"], r["weak"]
+        ro, so, wo = is_opt(rr), is_opt(rs), is_opt(rw)
+        b["N"] += 1
+        if rr.get("exact_int"): b["exact_int_raw"] += 1
+        if rr.get("hub_fixed", 0) > 0: b["hub_fixed_raw"] += 1
+        if rw.get("hub_fixed", 0) > 0: b["hub_fixed_wk"] += 1
+
+        if ro:
+            b["raw_opt"] += 1
+            if rr["status"] == "OPTIMAL_EXACT_VE": b["raw_ve"] += 1
+            elif rr["status"] == "OPTIMAL_DENSE_FDP": b["raw_dense"] += 1
+            elif rr["status"] == "OPTIMAL_PRUNED_DP": b["raw_pruned"] += 1
+        if so:
+            b["str_opt"] += 1
+            if rs["status"] == "OPTIMAL_PREPROCESSED": b["str_zero"] += 1
+            else: b["str_dp"] += 1
+        if wo:
+            b["wk_opt"] += 1
+            if rw["status"] == "OPTIMAL_PREPROCESSED": b["wk_zero"] += 1
+            else: b["wk_dp"] += 1
+        if ro or so or wo:
+            b["union_opt"] += 1
+
+        if (not ro) and so:
+            b["str_unlocked"] += 1
+            if rs["status"] == "OPTIMAL_PREPROCESSED": b["str_unlocked_zero"] += 1
+            else: b["str_unlocked_dp"] += 1
+        if (not ro) and wo:
+            b["wk_unlocked"] += 1
+            if rw["status"] == "OPTIMAL_PREPROCESSED": b["wk_unlocked_zero"] += 1
+            else: b["wk_unlocked_dp"] += 1
+        if ro and (not wo): b["raw_only_vs_wk"] += 1
+        if ro and (not so): b["raw_only_vs_str"] += 1
+
+        if rs["mf_w"] < rr["mf_w"]: b["w_drop_str"] += 1
+        if rw["mf_w"] < rr["mf_w"]: b["w_drop_wk"] += 1
+        if rs["n_comp"] > rr["n_comp"] and rs["n"] > 0: b["comp_split_str"] += 1
+        if rw["n_comp"] > rr["n_comp"] and rw["n"] > 0: b["comp_split_wk"] += 1
+
+        # New catalogue optimality proofs (QUBOLib had proven_opt == False)
+        if not si["proven_opt"]:
+            if ro or so or wo: b["new_cat_proofs_any"] += 1
+            if ro: b["new_cat_proofs_raw"] += 1
+            if so: b["new_cat_proofs_str"] += 1
+            if wo: b["new_cat_proofs_wk"] += 1
+            # Beyond preprocessing zero-residual alone:
+            if (ro or so or wo) and (rs["status"] != "OPTIMAL_PREPROCESSED") and (rw["status"] != "OPTIMAL_PREPROCESSED"):
+                b["new_cat_proofs_beyond_zero"] += 1
+
+    all_bucket = init_bucket()
+    non_arxiv_bucket = init_bucket()
+
+    for iid, r in sorted(recs.items()):
+        col, fam, name, n_orig, m_orig = fam_map[iid]
+        si = sol_info[iid]
+        add_to_bucket(all_bucket, r, si)
+        add_to_bucket(by_col[col], r, si)
+        if not col.startswith("arXiv"):
+            add_to_bucket(non_arxiv_bucket, r, si)
+        if col == "mqlib":
+            add_to_bucket(by_mqfam[fam], r, si)
+        elif col == "qoblib":
+            add_to_bucket(by_qobfam[fam], r, si)
+        elif col == "minlplib":
+            add_to_bucket(by_minlpfam[fam], r, si)
+        elif col.startswith("arXiv"):
+            add_to_bucket(by_arxiv_n[(col, n_orig)], r, si)
+
+        rr, rs, rw = r["raw"], r["strong"], r["weak"]
+        ro, so, wo = is_opt(rr), is_opt(rs), is_opt(rw)
+
+        if (not ro) and wo and rw["status"] != "OPTIMAL_PREPROCESSED":
+            unlocked_via_dp_examples.append({
+                "id": iid, "col": col, "fam": fam, "name": name, "n_orig": n_orig,
+                "raw_mf": rr["mf_w"], "raw_fw": rr["fw"], "raw_status": rr["status"],
+                "str_n": rs["n"], "str_mf": rs["mf_w"], "str_status": rs["status"],
+                "wk_n": rw["n"], "wk_mf": rw["mf_w"], "wk_fw": rw["fw"], "wk_comp": rw["n_comp"],
+                "wk_status": rw["status"], "wk_prep_s": rw["prep_s"], "wk_dp_s": rw["dp_s"],
+                "was_open": not si["proven_opt"], "obj": rw["obj_verified"],
+            })
+        if ro and (not wo):
+            raw_only_examples.append({
+                "id": iid, "col": col, "fam": fam, "name": name, "n_orig": n_orig,
+                "raw_mf": rr["mf_w"], "raw_fw": rr["fw"], "raw_thin": rr["is_thin"], "raw_status": rr["status"], "raw_dp_s": rr["dp_s"],
+                "wk_n": rw["n"], "wk_mf": rw["mf_w"], "wk_fw": rw["fw"], "wk_thin": rw["is_thin"], "wk_status": rw["status"],
+            })
+
+        # Speedup pairs (mutually solved by DP, or solved by preprocessing->0)
+        if ro and so:
+            mut_str_raw_dp.append(rr["dp_s"])
+            mut_str_dp.append(rs["dp_s"])
+            mut_str_tot.append(rs["total_s"])
+            if rr["dp_s"] >= 0.01:
+                hard_str_raw_dp.append(rr["dp_s"])
+                hard_str_dp.append(rs["dp_s"])
+                hard_str_tot.append(rs["total_s"])
+            if rr["peak_states"] > 0:
+                state_pairs_str.append((rr["peak_states"], rs["peak_states"]))
+        if ro and wo:
+            mut_wk_raw_dp.append(rr["dp_s"])
+            mut_wk_dp.append(rw["dp_s"])
+            mut_wk_tot.append(rw["total_s"])
+            if rr["dp_s"] >= 0.01:
+                hard_wk_raw_dp.append(rr["dp_s"])
+                hard_wk_dp.append(rw["dp_s"])
+                hard_wk_tot.append(rw["total_s"])
+            if rr["peak_states"] > 0:
+                state_pairs_wk.append((rr["peak_states"], rw["peak_states"]))
+
+        if rr["mf_w"] <= 52:
+            mf_pairs_str.append((rr["mf_w"], rs["mf_w"]))
+            mf_pairs_wk.append((rr["mf_w"], rw["mf_w"]))
+
+    print("\n=== SUMMARY BY COLLECTION ===")
+    hdr = f"{'Collection':24s} {'N':>5s} {'RawOpt':>6s} {'StrOpt':>6s} {'(0+DP)':>9s} {'WkOpt':>6s} {'(0+DP)':>9s} {'WkUnlk':>6s} {'(viaDP)':>7s} {'RawOnly':>7s} {'NewCat':>6s} {'(>Zero)':>7s}"
+    print(hdr)
+    print("-" * len(hdr))
+    for label, b in list(sorted(by_col.items())) + [("NON-ARXIV TOTAL", non_arxiv_bucket), ("ALL COHORT", all_bucket)]:
+        print(f"{label:24s} {b['N']:5d} {b['raw_opt']:6d} {b['str_opt']:6d} {b['str_zero']:4d}+{b['str_dp']:<4d} {b['wk_opt']:6d} {b['wk_zero']:4d}+{b['wk_dp']:<4d} {b['wk_unlocked']:6d} {b['wk_unlocked_dp']:7d} {b['raw_only_vs_wk']:7d} {b['new_cat_proofs_any']:6d} {b['new_cat_proofs_beyond_zero']:7d}")
+
+    print("\n=== MQLIB SUB-FAMILIES ===")
+    for fam, b in sorted(by_mqfam.items()):
+        print(f"  {fam:22s} {b['N']:5d} {b['raw_opt']:6d} {b['str_opt']:6d} {b['str_zero']:4d}+{b['str_dp']:<4d} {b['wk_opt']:6d} {b['wk_zero']:4d}+{b['wk_dp']:<4d} {b['wk_unlocked']:6d} {b['wk_unlocked_dp']:7d} {b['raw_only_vs_wk']:7d} {b['new_cat_proofs_any']:6d} {b['new_cat_proofs_beyond_zero']:7d}")
+
+    print("\n=== QOBLIB SUB-FAMILIES ===")
+    for fam, b in sorted(by_qobfam.items()):
+        print(f"  {fam:22s} {b['N']:5d} {b['raw_opt']:6d} {b['str_opt']:6d} {b['str_zero']:4d}+{b['str_dp']:<4d} {b['wk_opt']:6d} {b['wk_zero']:4d}+{b['wk_dp']:<4d} {b['wk_unlocked']:6d} {b['wk_unlocked_dp']:7d} {b['raw_only_vs_wk']:7d} {b['new_cat_proofs_any']:6d} {b['new_cat_proofs_beyond_zero']:7d}")
+
+    print("\n=== MINLPLIB SUB-FAMILIES ===")
+    for fam, b in sorted(by_minlpfam.items()):
+        print(f"  {fam:22s} {b['N']:5d} {b['raw_opt']:6d} {b['str_opt']:6d} {b['str_zero']:4d}+{b['str_dp']:<4d} {b['wk_opt']:6d} {b['wk_zero']:4d}+{b['wk_dp']:<4d} {b['wk_unlocked']:6d} {b['wk_unlocked_dp']:7d} {b['raw_only_vs_wk']:7d} {b['new_cat_proofs_any']:6d} {b['new_cat_proofs_beyond_zero']:7d}")
+
+    print("\n=== ARXIV XORSAT BY SIZE ===")
+    for (col, n), b in sorted(by_arxiv_n.items()):
+        print(f"  {col:22s} n={n:3d}: N={b['N']:3d} raw_opt={b['raw_opt']:3d} wk_opt={b['wk_opt']:3d} (raw_ve={b['raw_ve']}, raw_dense={b['raw_dense']}, raw_pruned={b['raw_pruned']})")
+
+    print("\n=== SPEEDUP & STATE REDUCTION ON MUTUALLY SOLVED INSTANCES ===")
+    print(f"  All mutually solved Raw & Strong ({len(mut_str_raw_dp)}): SGM raw_dp={sgm(mut_str_raw_dp):.5f}s, str_dp={sgm(mut_str_dp):.5f}s (DP speedup={sgm(mut_str_raw_dp)/max(1e-9,sgm(mut_str_dp)):.2f}x), str_tot={sgm(mut_str_tot):.5f}s")
+    print(f"  All mutually solved Raw & Weak   ({len(mut_wk_raw_dp)}): SGM raw_dp={sgm(mut_wk_raw_dp):.5f}s, wk_dp={sgm(mut_wk_dp):.5f}s (DP speedup={sgm(mut_wk_raw_dp)/max(1e-9,sgm(mut_wk_dp)):.2f}x), wk_tot={sgm(mut_wk_tot):.5f}s")
+    if hard_str_raw_dp:
+        print(f"  Non-trivial (raw_dp >= 10ms) Raw & Strong ({len(hard_str_raw_dp)}): SGM raw_dp={sgm(hard_str_raw_dp):.4f}s, str_dp={sgm(hard_str_dp):.4f}s (DP speedup={sgm(hard_str_raw_dp)/max(1e-9,sgm(hard_str_dp)):.2f}x), str_tot={sgm(hard_str_tot):.4f}s (e2e={sgm(hard_str_raw_dp)/max(1e-9,sgm(hard_str_tot)):.2f}x)")
+    if hard_wk_raw_dp:
+        print(f"  Non-trivial (raw_dp >= 10ms) Raw & Weak   ({len(hard_wk_raw_dp)}): SGM raw_dp={sgm(hard_wk_raw_dp):.4f}s, wk_dp={sgm(hard_wk_dp):.4f}s (DP speedup={sgm(hard_wk_raw_dp)/max(1e-9,sgm(hard_wk_dp)):.2f}x), wk_tot={sgm(hard_wk_tot):.4f}s (e2e={sgm(hard_wk_raw_dp)/max(1e-9,sgm(hard_wk_tot)):.2f}x)")
+    if state_pairs_wk:
+        sr_raw = sgm([a for a, b in state_pairs_wk], shift=1.0)
+        sr_wk = sgm([b for a, b in state_pairs_wk], shift=1.0)
+        print(f"  Peak DP table states (Raw vs Weak, n={len(state_pairs_wk)}): SGM raw={sr_raw:.1f} vs weak={sr_wk:.1f} ({sr_raw/max(1.0,sr_wk):.2f}x smaller)")
+
+    print(f"\n=== TOP EXAMPLES UNLOCKED SPECIFICALLY VIA DP BY WEAK ({len(unlocked_via_dp_examples)} total) ===")
+    unlocked_via_dp_examples.sort(key=lambda x: (-x["raw_mf"], -x["n_orig"]))
+    for ex in unlocked_via_dp_examples[:25]:
+        print(f"  id={ex['id']:4d} {ex['col']}/{ex['fam']}/{ex['name']} n={ex['n_orig']} -> wk_n={ex['wk_n']}(comp={ex['wk_comp']}) | mf: {ex['raw_mf']}->{ex['wk_mf']} | wk_dp={ex['wk_dp_s']:.3f}s prep={ex['wk_prep_s']:.2f}s open={ex['was_open']}")
+
+    print(f"\n=== RAW-ONLY EXAMPLES ({len(raw_only_examples)} total) ===")
+    for ex in raw_only_examples[:20]:
+        print(f"  id={ex['id']:4d} {ex['col']}/{ex['fam']}/{ex['name']} n={ex['n_orig']}->{ex['wk_n']} | raw: mf={ex['raw_mf']} fw={ex['raw_fw']} thin={ex['raw_thin']} {ex['raw_status']} ({ex['raw_dp_s']:.3f}s) | wk: mf={ex['wk_mf']} fw={ex['wk_fw']} thin={ex['wk_thin']} {ex['wk_status']}")
+
+    # Save structured JSON summary
+    summary = {
+        "total_loaded": len(recs),
+        "total_cohort": len(cohort_ids),
+        "missing": len(missing),
+        "audit": {
+            "verify_failures": len(verify_failures),
+            "cross_mode_exact_mismatches": len(cross_mode_exact_mismatches),
+            "cross_mode_rounded_diffs": len(cross_mode_rounded_diffs),
+            "qubolib_opt_conflicts": len(qubolib_opt_conflicts),
+            "strict_improvements": strict_improvements,
+        },
+        "all_bucket": all_bucket,
+        "non_arxiv_bucket": non_arxiv_bucket,
+        "by_col": dict(by_col),
+        "by_mqfam": dict(by_mqfam),
+        "by_qobfam": dict(by_qobfam),
+        "by_minlpfam": dict(by_minlpfam),
+        "unlocked_via_dp_examples": unlocked_via_dp_examples,
+        "raw_only_examples": raw_only_examples,
+        "qplib_open11": qplib_open11,
+    }
+    with open(OUT_JSON, "w") as f:
+        json.dump(summary, f, indent=2)
+    print(f"\nSaved summary to {OUT_JSON}")
+
+if __name__ == "__main__":
+    main()
