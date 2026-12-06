@@ -1,0 +1,11 @@
+\begin{table}[tbp]
+\centering
+\caption{%
+Shifted geometric mean (SGM, 0.01~s shift for sub-second DP timings, contrasting with the 1~s shift in \Cref{tab:deadline-exact}) runtimes and geometric-mean peak DP state compression on mutually solved Raw and Weak instances from the full \DPCohortTotal{}-instance cohort across increasing Raw DP difficulty thresholds.
+Weak Tot.\ reports the shifted geometric mean of combined \texttt{QUBOPreprocessing.jl} preparation time and downstream DP runtime.
+Empty-residual closures under Weak have zero DP states and are floored to 1 state when computing geometric-mean state compression.
+}\label{tab:dp-speedup}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\input{\DPTableDir/dp_speedup_table.tex}
+\end{table}

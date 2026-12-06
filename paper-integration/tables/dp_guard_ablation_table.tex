@@ -3,14 +3,19 @@
 \toprule
 Cohort & Configuration & Optimal & Unlocked & Raw Regr. & Mean $n_{\mathrm{res}}$ \\
 \midrule
-\texttt{qplib} (23) & Raw + DP & 10/23 & 0 & 0 & 533.6 \\
+\texttt{QPLIB} (23) & Raw + DP & 10/23 & 0 & 0 & 533.6 \\
  & Weak (vanilla) + DP & 3/23 & 1 & 8 & 490.0 \\
  & Weak + thin-level guard + DP & 11/23 & 1 & 0 & 513.4 \\
  & Hub gauge + Weak + thin-level guard + DP & 11/23 & 1 & 0 & 513.4 \\
 \midrule
-\texttt{minlplib} (29) & Raw + DP & 9/29 & 0 & 0 & 916.3 \\
+\texttt{MINLPLib} (29) & Raw + DP & 9/29 & 0 & 0 & 916.3 \\
  & Weak (vanilla) + DP & 11/29 & 2 & 0 & 589.6 \\
  & Weak + thin-level guard + DP & 11/29 & 2 & 0 & 593.3 \\
  & Hub gauge + Weak + thin-level guard + DP & 13/29 & 4 & 0 & 556.1 \\
+\midrule
+\texttt{MQLib} Raw-only (3) & Raw + DP & 3/3 & 0 & 0 & 11159.3 \\
+ & Weak (vanilla) + DP & 0/3 & 0 & 3 & 4622.7 \\
+ & Weak + thin-level guard + DP & 0/3 & 0 & 3 & 4581.3 \\
+ & Hub gauge + Weak + thin-level guard + DP & 0/3 & 0 & 3 & 4626.0 \\
 \bottomrule
 \end{tabular}

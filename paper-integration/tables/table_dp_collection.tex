@@ -1,0 +1,14 @@
+\begin{table}[tbp]
+\centering
+\caption{%
+Exact closures without branch-and-bound search across \DPCohortTotal{} frozen \texttt{QUBOLib.jl} instances under Raw, Strong, and Weak \texttt{QUBOPreprocessing.jl} (\DPPrepBudgetSec{}~s soft preparation target) followed by the unified DP engine (\DPTimeLimitSec{}~s cap).
+Strong and Weak totals split empty-residual closures (\texttt{OPTIMAL\_PREPROCESSED}) and nontrivial DP closures (0+DP).
+Weak Unl.\ counts instances unsolved under Raw that Weak closes, with nontrivial DP unlocks in parentheses.
+Raw-Only counts instances closed under Raw that vanilla Weak does not close within the time limits.
+New Opt.\ counts solver-certified optimal statuses on entries lacking a \texttt{proven\_optimal = 1} record in \texttt{index.db}, with the count beyond empty-residual closures in parentheses.
+$^{\dagger}$Six additional open \texttt{QPLIB} instances are closed by checkpointed-traceback OpenMP frontier DP in \Cref{tab:dp-qplib-open11}, raising \texttt{QPLIB} new optimal statuses to 11 and the combined total to \DPNewProofsTotal{} (\DPNewProofsBeyondZero{} beyond empty residuals).
+}\label{tab:dp-collection}
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\input{\DPTableDir/dp_collection_table.tex}
+\end{table}

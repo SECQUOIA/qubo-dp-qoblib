@@ -1,0 +1,12 @@
+\begin{table}[tbp]
+\centering
+\caption{%
+Single-process ablation of the $O(n + |E|)$ thin-level preprocessing guard and pre-preprocessing exact zero-field hub gauge fixing across all \DPGuardTotal{} target instances (23 \texttt{QPLIB}, 29 \texttt{MINLPLib}, and the \DPGuardOtherTotal{} remaining \texttt{MQLib} Raw-only regressions) under the \DPPrepBudgetSec{}~s preparation and \DPTimeLimitSec{}~s DP caps.
+Mean $n_{\mathrm{res}}$ denotes the arithmetic mean residual variable count entering DP across each cohort.
+Unlike the six-shard sweep in \Cref{tab:dp-collection}, single-process execution lets \texttt{QPLIB\_3838} finish in 4.90~s under Raw, raising Raw \texttt{QPLIB} closures from 9/23 to 10/23 and vanilla Weak regressions from 7 to 8.
+Every returned optimal witness agrees across configurations with zero exact verification errors.
+}\label{tab:dp-guard-ablation}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\input{\DPTableDir/dp_guard_ablation_table.tex}
+\end{table}

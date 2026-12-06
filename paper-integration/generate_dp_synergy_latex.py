@@ -1,18 +1,15 @@
 #!/usr/bin/env python3
 """
 Deterministically generates LaTeX macros (dp_synergy_macros.tex) and booktabs tables
-(dp_synergy_tables.tex) for the preprocessing-plus-DP synergy subsection of
-qubo-preprocessing-benchmarks, strictly from verified raw benchmark artifacts.
+(dp_synergy_tables.tex and tables/*.tex) for the preprocessing-plus-DP synergy subsection of
+qubo-preprocessing-benchmarks, using only frozen repository artifacts by default.
 """
+import argparse
+import csv
 import glob
 import json
 import math
 import os
-import statistics
-
-SCRATCH = "/home/bernalde/.gemini/antigravity/brain/d0e3815c-3791-4c5f-8bb4-654ab12b2349/scratch"
-OUT_DIR = os.path.join(SCRATCH, "paper_integration")
-os.makedirs(OUT_DIR, exist_ok=True)
 
 
 def fmt_int(v: int) -> str:
@@ -31,48 +28,27 @@ def is_opt(m):
     return str(m.get("status", "")).startswith("OPTIMAL")
 
 
-def main():
-    summary = json.load(open(os.path.join(SCRATCH, "qubolib_dp_study_summary.json")))
-    qubo_w = json.load(open(os.path.join(SCRATCH, "witness_staging/qubolib/qubolib_witness_summary.json")))
-    guard = json.load(open(os.path.join(SCRATCH, "thin_level_hub_guard_results.json")))
-    qplib11 = [json.loads(l) for l in open(os.path.join(SCRATCH, "qplib_open11_exact_openmp.jsonl")) if l.strip()]
-    qplib11.sort(key=lambda r: r["n"])
-
-    # Load raw sweep records to compute exact speedups, state compression, width drops, and hub counts
+def compute_metrics_from_sweep(sweep_dir: str, census_tsv: str) -> dict:
     recs = {}
-    for p in sorted(glob.glob(os.path.join(SCRATCH, "qubolib_dp_sweep/*.jsonl"))):
-        for l in open(p):
+    for p in sorted(glob.glob(os.path.join(sweep_dir, "*.jsonl"))):
+        for l in open(p, encoding="utf-8"):
             s = l.strip()
             if s:
                 r = json.loads(s)
                 recs[int(r["instance_id"])] = r
-    assert len(recs) == 3975
+    assert len(recs) == 3975, f"Expected 3975 sweep records, got {len(recs)}"
 
-    # Read collection map from summary / census
-    import csv
     col_of = {}
-    fam_of = {}
-    name_of = {}
-    with open("/home/bernalde/repos/qubo-preprocessing-benchmarks/paper/data/followup_census_20261104/frozen_inputs/census_all_9294.tsv") as f:
+    with open(census_tsv, encoding="utf-8") as f:
         for row in csv.DictReader(f, delimiter="\t"):
-            iid = int(row["instance_id"])
-            col_of[iid] = row["collection"]
-            fam_of[iid] = row["family"]
-            name_of[iid] = row["name"]
+            col_of[int(row["instance_id"])] = row["collection"]
 
-    # Width-drop statistics among non-arXiv instances reduced by Weak (n_weak < n_orig)
-    na_reduced = 0
-    na_w_drop = 0
-    na_w_same = 0
-    na_w_inc = 0
-    hub_fixed_raw_total = 0
-    hub_fixed_raw_opt = 0
-    wk_beats_str = 0
-    wk_beats_str_zero = 0
-    wk_beats_str_dp = 0
-    str_beats_wk = 0
+    na_reduced = na_w_drop = na_w_same = na_w_inc = 0
+    hub_fixed_raw_total = hub_fixed_raw_opt = 0
+    wk_beats_str = wk_beats_str_zero = wk_beats_str_dp = str_beats_wk = 0
+    str_only_cases = []
 
-    for iid, r in recs.items():
+    for iid, r in sorted(recs.items()):
         rr, rs, rw = r["raw"], r["strong"], r["weak"]
         if rr.get("hub_fixed", 0) > 0:
             hub_fixed_raw_total += 1
@@ -86,51 +62,108 @@ def main():
                 wk_beats_str_dp += 1
         if is_opt(rs) and not is_opt(rw):
             str_beats_wk += 1
-        if not col_of[iid].startswith("arXiv"):
-            if rw["n"] < r["n_orig"]:
-                na_reduced += 1
-                if rw["mf_w"] < rr["mf_w"]:
-                    na_w_drop += 1
-                elif rw["mf_w"] == rr["mf_w"]:
-                    na_w_same += 1
-                else:
-                    na_w_inc += 1
+            str_only_cases.append({
+                "instance_id": iid,
+                "str_prep_s": round(rs["prep_s"], 3),
+                "wk_prep_s": round(rw["prep_s"], 3),
+                "wk_n": rw["n"],
+                "wk_mf": rw["mf_w"],
+            })
+        if not col_of[iid].startswith("arXiv") and rw["n"] < r["n_orig"]:
+            na_reduced += 1
+            if rw["mf_w"] < rr["mf_w"]:
+                na_w_drop += 1
+            elif rw["mf_w"] == rr["mf_w"]:
+                na_w_same += 1
+            else:
+                na_w_inc += 1
 
-    # Mutually solved Weak vs Raw speedup & state-compression cohorts
     def cohort_stats(min_raw_dp_s: float):
         rdp, wdp, wtot, rst, wst = [], [], [], [], []
-        for iid, r in recs.items():
+        n_zero_wk = 0
+        for _, r in recs.items():
             rr, rw = r["raw"], r["weak"]
             if is_opt(rr) and is_opt(rw) and rr["dp_s"] >= min_raw_dp_s:
                 rdp.append(rr["dp_s"])
                 wdp.append(rw["dp_s"])
                 wtot.append(rw["prep_s"] + rw["dp_s"])
+                # Geometric mean of max(1, peak_states) (empty-residual closures floored to 1)
                 rst.append(max(1, int(rr["peak_states"])))
                 wst.append(max(1, int(rw["peak_states"])))
+                if rw["status"] == "OPTIMAL_PREPROCESSED":
+                    n_zero_wk += 1
         sgm_r = sgm(rdp, 0.01)
         sgm_w = sgm(wdp, 0.01)
         sgm_t = sgm(wtot, 0.01)
-        # Geometric mean of state counts (shift=1.0)
         gm_rs = math.exp(sum(math.log(x) for x in rst) / len(rst))
         gm_ws = math.exp(sum(math.log(x) for x in wst) / len(wst))
         return {
             "N": len(rdp),
+            "n_weak_empty_residual": n_zero_wk,
             "sgm_raw_dp": sgm_r,
             "sgm_wk_dp": sgm_w,
             "sgm_wk_tot": sgm_t,
             "dp_speedup": sgm_r / max(1e-9, sgm_w),
             "e2e_speedup": sgm_r / max(1e-9, sgm_t),
             "state_comp": gm_rs / max(1e-9, gm_ws),
-            "sum_raw_states": sum(rst),
-            "sum_wk_states": sum(wst),
         }
 
-    c_all = cohort_stats(0.0)
-    c_10ms = cohort_stats(0.01)
-    c_500ms = cohort_stats(0.5)
-    c_1s = cohort_stats(1.0)
+    return {
+        "source_sweep_n": len(recs),
+        "na_reduced": na_reduced,
+        "na_w_drop": na_w_drop,
+        "na_w_same": na_w_same,
+        "na_w_inc": na_w_inc,
+        "hub_fixed_raw_total": hub_fixed_raw_total,
+        "hub_fixed_raw_opt": hub_fixed_raw_opt,
+        "wk_beats_str": wk_beats_str,
+        "wk_beats_str_zero": wk_beats_str_zero,
+        "wk_beats_str_dp": wk_beats_str_dp,
+        "str_beats_wk": str_beats_wk,
+        "str_only_cases": str_only_cases,
+        "strata": {
+            "all": cohort_stats(0.0),
+            "10ms": cohort_stats(0.01),
+            "500ms": cohort_stats(0.5),
+            "1s": cohort_stats(1.0),
+        },
+    }
 
-    # Guard ablation stats
+
+def main():
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    repo_root = os.path.abspath(os.path.join(script_dir, ".."))
+
+    ap = argparse.ArgumentParser(description="Generate LaTeX macros and tables for the DP synergy study.")
+    ap.add_argument("--results-dir", default=os.path.join(repo_root, "results"))
+    ap.add_argument("--witness-summary", default=os.path.join(repo_root, "witnesses/qubolib/qubolib_witness_summary.json"))
+    ap.add_argument("--out-dir", default=script_dir)
+    ap.add_argument("--sweep-dir", default=None, help="Optional raw sweep JSONL directory to recompute metrics from scratch")
+    ap.add_argument("--census-tsv", default=None, help="Optional frozen census TSV (required if --sweep-dir is set)")
+    args = ap.parse_args()
+
+    os.makedirs(args.out_dir, exist_ok=True)
+    summary = json.load(open(os.path.join(args.results_dir, "qubolib_dp_study_summary.json"), encoding="utf-8"))
+    qubo_w = json.load(open(args.witness_summary, encoding="utf-8"))
+    guard = json.load(open(os.path.join(args.results_dir, "thin_level_hub_guard_results.json"), encoding="utf-8"))
+    qplib11 = [
+        json.loads(l)
+        for l in open(os.path.join(args.results_dir, "qplib_open11_exact_openmp.jsonl"), encoding="utf-8")
+        if l.strip()
+    ]
+    qplib11.sort(key=lambda r: r["n"])
+
+    if args.sweep_dir:
+        assert args.census_tsv, "--census-tsv is required when --sweep-dir is set"
+        computed = compute_metrics_from_sweep(args.sweep_dir, args.census_tsv)
+    else:
+        computed = json.load(open(os.path.join(args.results_dir, "dp_synergy_computed_metrics.json"), encoding="utf-8"))
+
+    c_all = computed["strata"]["all"]
+    c_10ms = computed["strata"]["10ms"]
+    c_500ms = computed["strata"]["500ms"]
+    c_1s = computed["strata"]["1s"]
+
     qplib_ids = set(range(5808, 5831))
     minlp_ids = set(range(6264, 6293))
     other_ids = {8928, 9230, 9242}
@@ -148,9 +181,7 @@ def main():
     ab = summary["all_bucket"]
     nb = summary["non_arxiv_bucket"]
     bc = summary["by_col"]
-    bm = summary["by_mqfam"]
 
-    # Build macro dictionary
     macros = [
         ("DPCohortTotal", fmt_int(ab["N"])),
         ("DPCohortTotalRuns", fmt_int(ab["N"] * 3)),
@@ -173,11 +204,13 @@ def main():
         ("DPNonArxivStrongDP", fmt_int(nb["str_dp"])),
         ("DPNonArxivStrongUnlocked", fmt_int(nb["str_unlocked"])),
         ("DPNonArxivStrongUnlockedDP", fmt_int(nb["str_unlocked_dp"])),
+        ("DPNonArxivStrongNetOverRaw", fmt_int(nb["str_opt"] - nb["raw_opt"])),
         ("DPNonArxivWeakOpt", fmt_int(nb["wk_opt"])),
         ("DPNonArxivWeakZero", fmt_int(nb["wk_zero"])),
         ("DPNonArxivWeakDP", fmt_int(nb["wk_dp"])),
         ("DPNonArxivWeakUnlocked", fmt_int(nb["wk_unlocked"])),
         ("DPNonArxivWeakUnlockedDP", fmt_int(nb["wk_unlocked_dp"])),
+        ("DPNonArxivWeakNetOverRaw", fmt_int(nb["wk_opt"] - nb["raw_opt"])),
         ("DPNonArxivWeakNetOverStrong", fmt_int(nb["wk_opt"] - nb["str_opt"])),
         ("DPNonArxivRawOnly", fmt_int(nb["raw_only_vs_wk"])),
         ("DPNonArxivUnionOpt", fmt_int(nb["union_opt"])),
@@ -192,23 +225,24 @@ def main():
         ("DPAllUnionOpt", fmt_int(ab["union_opt"])),
         ("DPAllWithQPLIBOpenMPOpt", fmt_int(ab["union_opt"] + 6)),
         # Weak vs Strong delta
-        ("DPWeakOnlyOverStrong", fmt_int(wk_beats_str)),
-        ("DPWeakOnlyOverStrongZero", fmt_int(wk_beats_str_zero)),
-        ("DPWeakOnlyOverStrongDP", fmt_int(wk_beats_str_dp)),
-        ("DPStrongOnlyOverWeak", fmt_int(str_beats_wk)),
+        ("DPWeakOnlyOverStrong", fmt_int(computed["wk_beats_str"])),
+        ("DPWeakOnlyOverStrongZero", fmt_int(computed["wk_beats_str_zero"])),
+        ("DPWeakOnlyOverStrongDP", fmt_int(computed["wk_beats_str_dp"])),
+        ("DPStrongOnlyOverWeak", fmt_int(computed["str_beats_wk"])),
         # Width reduction among Weak-reduced non-arXiv instances
-        ("DPNonArxivWeakReduced", fmt_int(na_reduced)),
-        ("DPNonArxivWidthDropped", fmt_int(na_w_drop)),
-        ("DPNonArxivWidthDroppedPct", f"{100.0 * na_w_drop / na_reduced:.1f}\\%"),
-        ("DPNonArxivWidthUnchanged", fmt_int(na_w_same)),
-        ("DPNonArxivWidthIncreased", fmt_int(na_w_inc)),
+        ("DPNonArxivWeakReduced", fmt_int(computed["na_reduced"])),
+        ("DPNonArxivWidthDropped", fmt_int(computed["na_w_drop"])),
+        ("DPNonArxivWidthDroppedPct", f"{100.0 * computed['na_w_drop'] / computed['na_reduced']:.1f}\\%"),
+        ("DPNonArxivWidthUnchanged", fmt_int(computed["na_w_same"])),
+        ("DPNonArxivWidthIncreased", fmt_int(computed["na_w_inc"])),
         # Hub peeling
-        ("DPHubFixedRawCount", fmt_int(hub_fixed_raw_total)),
-        ("DPHubFixedRawOpt", fmt_int(hub_fixed_raw_opt)),
-        # Speedups & state compression (Weak vs Raw mutually solved)
+        ("DPHubFixedRawCount", fmt_int(computed["hub_fixed_raw_total"])),
+        ("DPHubFixedRawOpt", fmt_int(computed["hub_fixed_raw_opt"])),
+        # Speedups & state compression (Weak vs Raw mutually solved across full 3,975 cohort)
         ("DPMutAllN", fmt_int(c_all["N"])),
         ("DPMutAllDPSpeedup", fmt_f(c_all["dp_speedup"], 2)),
         ("DPMutAllStateComp", fmt_f(c_all["state_comp"], 2)),
+        ("DPMutAllWeakTotSGM", fmt_f(c_all["sgm_wk_tot"], 3)),
         ("DPMutTenMsN", fmt_int(c_10ms["N"])),
         ("DPMutTenMsDPSpeedup", fmt_f(c_10ms["dp_speedup"], 2)),
         ("DPMutTenMsStateComp", fmt_f(c_10ms["state_comp"], 2)),
@@ -216,13 +250,14 @@ def main():
         ("DPMutHalfSecDPSpeedup", fmt_f(c_500ms["dp_speedup"], 2)),
         ("DPMutHalfSecStateComp", fmt_f(c_500ms["state_comp"], 2)),
         ("DPMutOneSecN", fmt_int(c_1s["N"])),
+        ("DPMutOneSecWeakZero", str(c_1s["n_weak_empty_residual"])),
         ("DPMutOneSecRawSGM", fmt_f(c_1s["sgm_raw_dp"], 3)),
         ("DPMutOneSecWeakDPSGM", fmt_f(c_1s["sgm_wk_dp"], 3)),
         ("DPMutOneSecWeakTotSGM", fmt_f(c_1s["sgm_wk_tot"], 3)),
         ("DPMutOneSecDPSpeedup", fmt_f(c_1s["dp_speedup"], 2)),
         ("DPMutOneSecETESpeedup", fmt_f(c_1s["e2e_speedup"], 2)),
         ("DPMutOneSecStateComp", fmt_f(c_1s["state_comp"], 2)),
-        # New QUBOLib catalogue proofs & improvements
+        # New QUBOLib optimal statuses & verified incumbent improvements
         ("DPNewProofsSweepTotal", fmt_int(ab["new_cat_proofs_any"])),
         ("DPNewProofsSweepNonArxiv", fmt_int(nb["new_cat_proofs_any"])),
         ("DPNewProofsSweepBeyondZero", fmt_int(ab["new_cat_proofs_beyond_zero"])),
@@ -238,10 +273,13 @@ def main():
         # Open QPLIB OpenMP proofs
         ("DPQPLIBOpenTotal", str(len(qplib11))),
         ("DPQPLIBOpenExtraOverSweep", "6"),
+        ("DPQPLIBOpenThreads", str(qplib11[0]["threads"])),
         ("DPQPLIBOpenWallSec", fmt_f(sum(r["total_s"] for r in qplib11), 1)),
         ("DPQPLIBMaxOptObj", "1,198"),
         ("DPQPLIBMaxPrevObj", "1,190"),
-        # Guard ablation
+        # Guard ablation (55 instances: 23 QPLIB + 29 MINLPLib + 3 MQLib)
+        ("DPGuardTotal", str(len(guard))),
+        ("DPGuardOtherTotal", str(len(g_other))),
         ("DPGuardQPLIBRawOpt", str(gstats(g_qplib, "raw")[0])),
         ("DPGuardQPLIBVanOpt", str(gstats(g_qplib, "weak_vanilla")[0])),
         ("DPGuardQPLIBVanReg", str(gstats(g_qplib, "weak_vanilla")[2])),
@@ -253,20 +291,22 @@ def main():
         ("DPGuardMINLPHubThinUnlocked", str(gstats(g_minlp, "weak_hub_and_thin_guard")[1])),
     ]
 
-    macros_path = os.path.join(OUT_DIR, "dp_synergy_macros.tex")
-    with open(macros_path, "w") as f:
+    macros_path = os.path.join(args.out_dir, "dp_synergy_macros.tex")
+    with open(macros_path, "w", encoding="utf-8") as f:
         f.write("% ==============================================================================\n")
         f.write("% dp_synergy_macros.tex\n")
         f.write("% Deterministically generated by generate_dp_synergy_latex.py from:\n")
-        f.write("%   * qubolib_dp_study_summary.json & qubolib_dp_sweep/*.jsonl (3,975 instances)\n")
-        f.write("%   * qplib_open11_exact_openmp.jsonl (11 open QPLIB sporttournament proofs)\n")
-        f.write("%   * thin_level_hub_guard_results.json (55-instance guard ablation)\n")
-        f.write("%   * qubolib_witness_summary.json (1,619 verified proofs, 219 improvements)\n")
+        f.write("%   * results/qubolib_dp_study_summary.json\n")
+        f.write("%   * results/dp_synergy_computed_metrics.json\n")
+        f.write("%   * results/qplib_open11_exact_openmp.jsonl\n")
+        f.write("%   * results/thin_level_hub_guard_results.json\n")
+        f.write("%   * witnesses/qubolib/qubolib_witness_summary.json\n")
         f.write("% ==============================================================================\n")
+        f.write("\\providecommand{\\DPTableDir}{tables}\n")
         for k, v in macros:
             f.write(f"\\newcommand{{\\{k}}}{{{v}}}\n")
 
-    # Table 1: Collection-level closures (Raw vs Strong vs Weak + new catalogue proofs)
+    # Table 1: Collection-level closures (house casing matching manuscript.tex)
     def col_row(label, b, extra_note=""):
         return (
             f"{label} & {fmt_int(b['N'])} & {fmt_int(b['raw_opt'])} & "
@@ -281,17 +321,17 @@ def main():
         "% Auto-generated by generate_dp_synergy_latex.py",
         "\\begin{tabular}{@{}lrrrrrrr@{}}",
         "\\toprule",
-        "Collection & $N$ & Raw & Strong (0+DP) & Weak (0+DP) & Weak Unl. (DP) & Raw-Only & New Proofs ($>$0-Res) \\\\",
+        "Collection & $N$ & Raw & Strong (0+DP) & Weak (0+DP) & Weak Unl. & Raw-Only & New Opt. \\\\",
         "\\midrule",
-        col_row("\\texttt{minlplib}", bc["minlplib"]),
-        col_row("\\texttt{qplib}$^{\\dagger}$", bc["qplib"], "$^{\\dagger}$"),
-        col_row("\\texttt{qoblib}", bc["qoblib"]),
-        col_row("\\texttt{mqlib}", bc["mqlib"]),
+        col_row("\\texttt{MINLPLib}", bc["minlplib"]),
+        col_row("\\texttt{QPLIB}$^{\\dagger}$", bc["qplib"], "$^{\\dagger}$"),
+        col_row("\\texttt{QOBLIB}", bc["qoblib"]),
+        col_row("\\texttt{MQLib}", bc["mqlib"]),
         "\\midrule",
         col_row("\\textbf{Non-arXiv subtotal}", nb),
-        col_row("\\texttt{arXiv-1903-3r3x}", bc["arXiv-1903-10928-3r3x"]),
-        col_row("\\texttt{arXiv-1903-5r5x}", bc["arXiv-1903-10928-5r5x"]),
-        col_row("\\texttt{arXiv-2103-3r3x}", bc["arXiv-2103-08464-3r3x"]),
+        col_row("\\texttt{arXiv-1903-10928-3r3x}", bc["arXiv-1903-10928-3r3x"]),
+        col_row("\\texttt{arXiv-1903-10928-5r5x}", bc["arXiv-1903-10928-5r5x"]),
+        col_row("\\texttt{arXiv-2103-08464-3r3x}", bc["arXiv-2103-08464-3r3x"]),
         "\\midrule",
         col_row("\\textbf{Sweep total}", ab),
         "\\bottomrule",
@@ -303,7 +343,7 @@ def main():
         "% Auto-generated by generate_dp_synergy_latex.py",
         "\\begin{tabular}{@{}lrrrrrr@{}}",
         "\\toprule",
-        "Mutually Solved Stratum & $N$ & Raw DP SGM (s) & Weak DP SGM (s) & Weak Total SGM (s) & DP Speedup & State Comp. \\\\",
+        "Mutually Solved Stratum & $N$ & Raw DP (s) & Weak DP (s) & Weak Tot. (s) & DP Speedup & State Comp. \\\\",
         "\\midrule",
         f"All mutually solved & {fmt_int(c_all['N'])} & {c_all['sgm_raw_dp']:.3f} & {c_all['sgm_wk_dp']:.3f} & {c_all['sgm_wk_tot']:.3f} & {c_all['dp_speedup']:.2f}$\\times$ & {c_all['state_comp']:.2f}$\\times$ \\\\",
         f"Raw DP $\\ge 0.01$~s & {fmt_int(c_10ms['N'])} & {c_10ms['sgm_raw_dp']:.3f} & {c_10ms['sgm_wk_dp']:.3f} & {c_10ms['sgm_wk_tot']:.3f} & {c_10ms['dp_speedup']:.2f}$\\times$ & {c_10ms['state_comp']:.2f}$\\times$ \\\\",
@@ -313,7 +353,7 @@ def main():
         "\\end{tabular}",
     ]
 
-    # Table 3: Thin-level guard & pre-preprocessing zero-field hub-gauge ablation
+    # Table 3: Thin-level guard & pre-preprocessing zero-field hub-gauge ablation (all 55 instances!)
     def g_row(grp_label, sub, cfg_label, cfg_key):
         opt, unlk, reg, mn = gstats(sub, cfg_key)
         return f"{grp_label} & {cfg_label} & {opt}/{len(sub)} & {unlk} & {reg} & {mn:.1f} \\\\"
@@ -324,25 +364,30 @@ def main():
         "\\toprule",
         "Cohort & Configuration & Optimal & Unlocked & Raw Regr. & Mean $n_{\\mathrm{res}}$ \\\\",
         "\\midrule",
-        g_row("\\texttt{qplib} (23)", g_qplib, "Raw + DP", "raw"),
+        g_row("\\texttt{QPLIB} (23)", g_qplib, "Raw + DP", "raw"),
         g_row("", g_qplib, "Weak (vanilla) + DP", "weak_vanilla"),
         g_row("", g_qplib, "Weak + thin-level guard + DP", "weak_thin_guard"),
         g_row("", g_qplib, "Hub gauge + Weak + thin-level guard + DP", "weak_hub_and_thin_guard"),
         "\\midrule",
-        g_row("\\texttt{minlplib} (29)", g_minlp, "Raw + DP", "raw"),
+        g_row("\\texttt{MINLPLib} (29)", g_minlp, "Raw + DP", "raw"),
         g_row("", g_minlp, "Weak (vanilla) + DP", "weak_vanilla"),
         g_row("", g_minlp, "Weak + thin-level guard + DP", "weak_thin_guard"),
         g_row("", g_minlp, "Hub gauge + Weak + thin-level guard + DP", "weak_hub_and_thin_guard"),
+        "\\midrule",
+        g_row("\\texttt{MQLib} Raw-only (3)", g_other, "Raw + DP", "raw"),
+        g_row("", g_other, "Weak (vanilla) + DP", "weak_vanilla"),
+        g_row("", g_other, "Weak + thin-level guard + DP", "weak_thin_guard"),
+        g_row("", g_other, "Hub gauge + Weak + thin-level guard + DP", "weak_hub_and_thin_guard"),
         "\\bottomrule",
         "\\end{tabular}",
     ]
 
-    # Table 4: Open QPLIB sporttournament30..50 double-pass exact closures
+    # Table 4: Open QPLIB sporttournament30..50 double-pass exact closures (edge count |E|)
     t4_lines = [
         "% Auto-generated by generate_dp_synergy_latex.py",
         "\\begin{tabular}{@{}llrrrrrr@{}}",
         "\\toprule",
-        "Instance & Alias & $n$ & $m$ & Prev. Best & Exact Opt. & $\\Delta$ & Wall (s) \\\\",
+        "Instance & Alias & $n$ & $|E|$ & Prev. Best & Exact Opt. & $\\Delta$ & Wall (s) \\\\",
         "\\midrule",
     ]
     for r in qplib11:
@@ -357,7 +402,7 @@ def main():
         )
     t4_lines += ["\\bottomrule", "\\end{tabular}"]
 
-    tables_dir = os.path.join(OUT_DIR, "tables")
+    tables_dir = os.path.join(args.out_dir, "tables")
     os.makedirs(tables_dir, exist_ok=True)
     for fn, lines in [
         ("dp_collection_table.tex", t1_lines),
@@ -365,34 +410,71 @@ def main():
         ("dp_guard_ablation_table.tex", t3_lines),
         ("dp_qplib_open11_table.tex", t4_lines),
     ]:
-        with open(os.path.join(tables_dir, fn), "w") as f:
+        with open(os.path.join(tables_dir, fn), "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
 
-    # Also write a combined dp_synergy_tables.tex wrapper that includes all four tables cleanly
-    with open(os.path.join(OUT_DIR, "dp_synergy_tables.tex"), "w") as f:
+    # Individual table environment wrappers (one prose sentence per line in EVERY caption!)
+    wrappers = {
+        "table_dp_collection.tex": (
+            "\\begin{table}[tbp]\n\\centering\n"
+            "\\caption{%\n"
+            "Exact closures without branch-and-bound search across \\DPCohortTotal{} frozen \\texttt{QUBOLib.jl} instances under Raw, Strong, and Weak \\texttt{QUBOPreprocessing.jl} (\\DPPrepBudgetSec{}~s soft preparation target) followed by the unified DP engine (\\DPTimeLimitSec{}~s cap).\n"
+            "Strong and Weak totals split empty-residual closures (\\texttt{OPTIMAL\\_PREPROCESSED}) and nontrivial DP closures (0+DP).\n"
+            "Weak Unl.\\ counts instances unsolved under Raw that Weak closes, with nontrivial DP unlocks in parentheses.\n"
+            "Raw-Only counts instances closed under Raw that vanilla Weak does not close within the time limits.\n"
+            "New Opt.\\ counts solver-certified optimal statuses on entries lacking a \\texttt{proven\\_optimal = 1} record in \\texttt{index.db}, with the count beyond empty-residual closures in parentheses.\n"
+            "$^{\\dagger}$Six additional open \\texttt{QPLIB} instances are closed by checkpointed-traceback OpenMP frontier DP in \\Cref{tab:dp-qplib-open11}, raising \\texttt{QPLIB} new optimal statuses to 11 and the combined total to \\DPNewProofsTotal{} (\\DPNewProofsBeyondZero{} beyond empty residuals).\n"
+            "}\\label{tab:dp-collection}\n"
+            "\\footnotesize\n\\setlength{\\tabcolsep}{2.5pt}\n"
+            "\\input{\\DPTableDir/dp_collection_table.tex}\n\\end{table}\n"
+        ),
+        "table_dp_speedup.tex": (
+            "\\begin{table}[tbp]\n\\centering\n"
+            "\\caption{%\n"
+            "Shifted geometric mean (SGM, 0.01~s shift for sub-second DP timings, contrasting with the 1~s shift in \\Cref{tab:deadline-exact}) runtimes and geometric-mean peak DP state compression on mutually solved Raw and Weak instances from the full \\DPCohortTotal{}-instance cohort across increasing Raw DP difficulty thresholds.\n"
+            "Weak Tot.\\ reports the shifted geometric mean of combined \\texttt{QUBOPreprocessing.jl} preparation time and downstream DP runtime.\n"
+            "Empty-residual closures under Weak have zero DP states and are floored to 1 state when computing geometric-mean state compression.\n"
+            "}\\label{tab:dp-speedup}\n"
+            "\\footnotesize\n\\setlength{\\tabcolsep}{3.5pt}\n"
+            "\\input{\\DPTableDir/dp_speedup_table.tex}\n\\end{table}\n"
+        ),
+        "table_dp_guard_ablation.tex": (
+            "\\begin{table}[tbp]\n\\centering\n"
+            "\\caption{%\n"
+            "Single-process ablation of the $O(n + |E|)$ thin-level preprocessing guard and pre-preprocessing exact zero-field hub gauge fixing across all \\DPGuardTotal{} target instances (23 \\texttt{QPLIB}, 29 \\texttt{MINLPLib}, and the \\DPGuardOtherTotal{} remaining \\texttt{MQLib} Raw-only regressions) under the \\DPPrepBudgetSec{}~s preparation and \\DPTimeLimitSec{}~s DP caps.\n"
+            "Mean $n_{\\mathrm{res}}$ denotes the arithmetic mean residual variable count entering DP across each cohort.\n"
+            "Unlike the six-shard sweep in \\Cref{tab:dp-collection}, single-process execution lets \\texttt{QPLIB\\_3838} finish in 4.90~s under Raw, raising Raw \\texttt{QPLIB} closures from 9/23 to 10/23 and vanilla Weak regressions from 7 to 8.\n"
+            "Every returned optimal witness agrees across configurations with zero exact verification errors.\n"
+            "}\\label{tab:dp-guard-ablation}\n"
+            "\\footnotesize\n\\setlength{\\tabcolsep}{4pt}\n"
+            "\\input{\\DPTableDir/dp_guard_ablation_table.tex}\n\\end{table}\n"
+        ),
+        "table_dp_qplib_open11.tex": (
+            "\\begin{table}[tbp]\n\\centering\n"
+            "\\caption{%\n"
+            "Double-pass exact optimality certificates for all \\DPQPLIBOpenTotal{} open \\texttt{QPLIB} \\texttt{sporttournament30--50} maximization instances obtained by checkpointed-traceback spin-symmetric frontier DP across \\DPQPLIBOpenThreads{} OpenMP threads in under 750~MiB RAM.\n"
+            "Columns report variable count $n$, edge count $|E|$, previous stored \\texttt{QUBOLib.jl} best-known value (Prev.\\ Best), certified exact optimum (Exact Opt.), strict objective improvement $\\Delta$, and combined forward-pass, reversed-pass, and traceback wall time (Wall).\n"
+            "Forward and reversed level traversals agree identically on every objective, and each reconstructed witness is verified in exact \\texttt{Rational\\{BigInt\\}} arithmetic on the stored native QUBO.\n"
+            "}\\label{tab:dp-qplib-open11}\n"
+            "\\footnotesize\n\\setlength{\\tabcolsep}{3.5pt}\n"
+            "\\input{\\DPTableDir/dp_qplib_open11_table.tex}\n\\end{table}\n"
+        ),
+    }
+
+    for fn, content in wrappers.items():
+        with open(os.path.join(tables_dir, fn), "w", encoding="utf-8") as f:
+            f.write(content)
+
+    # Combined wrapper file (for standalone preview or grouped inclusion)
+    with open(os.path.join(args.out_dir, "dp_synergy_tables.tex"), "w", encoding="utf-8") as f:
         f.write("% Drop-in table environments for the preprocessing-plus-DP synergy subsection.\n")
-        f.write("% Requires booktabs and dp_synergy_macros.tex.\n\n")
-        f.write("\\begin{table}[tbp]\n\\centering\n")
-        f.write("\\caption{Exact zero-node closures across \\DPCohortTotal{} frozen \\texttt{QUBOLib.jl} instances under Raw, Strong, and Weak \\texttt{QUBOPreprocessing.jl} (\\DPPrepBudgetSec{}~s soft preparation target) followed by the unified DP engine (\\DPTimeLimitSec{}~s cap). Strong and Weak totals split empty-residual closures (\\texttt{OPTIMAL\\_PREPROCESSED}) and nontrivial DP closures (0+DP). Weak Unl.\\ counts instances unsolved under Raw that Weak closes, with nontrivial DP unlocks in parentheses. $^{\\dagger}$Six additional open \\texttt{qplib} instances are closed by checkpointed-traceback OpenMP frontier DP in \\Cref{tab:dp-qplib-open11}, raising \\texttt{qplib} new proofs to 11 and total new catalogue proofs to \\DPNewProofsTotal{} (\\DPNewProofsBeyondZero{} beyond empty residuals).}\\label{tab:dp-collection}\n")
-        f.write("\\small\n\\setlength{\\tabcolsep}{3.5pt}\n")
-        f.write("\\input{tables/dp_collection_table.tex}\n\\end{table}\n\n")
+        f.write("% Requires booktabs and dp_synergy_macros.tex.\n")
+        f.write("% When integrating into qubo-preprocessing-benchmarks/paper/, redefine:\n")
+        f.write("%   \\renewcommand{\\DPTableDir}{data/followup_dp_synergy_20261206/generated}\n\n")
+        for fn in ["table_dp_collection.tex", "table_dp_speedup.tex", "table_dp_guard_ablation.tex", "table_dp_qplib_open11.tex"]:
+            f.write(f"\\input{{\\DPTableDir/{fn}}}\n")
 
-        f.write("\\begin{table}[tbp]\n\\centering\n")
-        f.write("\\caption{Shifted geometric mean (SGM, 0.01~s shift) runtimes and geometric-mean peak DP state compression on mutually solved Raw and Weak instances across increasing Raw DP difficulty thresholds. Weak Total SGM includes both \\texttt{QUBOPreprocessing.jl} preparation time and downstream DP runtime.}\\label{tab:dp-speedup}\n")
-        f.write("\\small\n\\setlength{\\tabcolsep}{4pt}\n")
-        f.write("\\input{tables/dp_speedup_table.tex}\n\\end{table}\n\n")
-
-        f.write("\\begin{table}[tbp]\n\\centering\n")
-        f.write("\\caption{Ablation of the $O(n+m)$ thin-level preprocessing guard and pre-preprocessing exact zero-field hub gauge fixing across all 23 \\texttt{qplib} and 29 \\texttt{minlplib} instances under the same \\DPPrepBudgetSec{}~s preparation and \\DPTimeLimitSec{}~s DP budgets. Every optimal witness agrees to full precision across all configurations with zero verification errors.}\\label{tab:dp-guard-ablation}\n")
-        f.write("\\small\n\\setlength{\\tabcolsep}{4pt}\n")
-        f.write("\\input{tables/dp_guard_ablation_table.tex}\n\\end{table}\n\n")
-
-        f.write("\\begin{table}[tbp]\n\\centering\n")
-        f.write("\\caption{Double-pass exact optimality certificates for all \\DPQPLIBOpenTotal{} open \\texttt{qplib} \\texttt{sporttournament30--50} instances obtained by OpenMP checkpointed-traceback spin-symmetric frontier DP in under 750~MiB RAM. Forward and reversed level traversals agree identically on every objective, and each reconstructed witness is verified in exact \\texttt{Rational\\{BigInt\\}} arithmetic on the stored native QUBO.}\\label{tab:dp-qplib-open11}\n")
-        f.write("\\small\n\\setlength{\\tabcolsep}{4pt}\n")
-        f.write("\\input{tables/dp_qplib_open11_table.tex}\n\\end{table}\n")
-
-    print(f"Wrote {len(macros)} macros to {macros_path} and 4 tables to {tables_dir}")
+    print(f"Wrote {len(macros)} macros to {macros_path} and 4 tables + 4 wrappers to {tables_dir}")
 
 
 if __name__ == "__main__":
