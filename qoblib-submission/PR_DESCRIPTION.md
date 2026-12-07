@@ -1,22 +1,28 @@
 # Prepared (Unposted) Pull Request Runbook for `ZIB-AOPT/QOBLIB`
 
 > **STATUS: PREPARED LOCALLY, NOT YET POSTED.**
-> Per `ZIB-AOPT/QOBLIB` `AI_POLICY.md` and project instructions, this PR has **not** been pushed or opened automatically. The clean public pull request body lives in [`PR_BODY.md`](PR_BODY.md) so internal checklist items are never posted to upstream QOBLIB.
+> Per `ZIB-AOPT/QOBLIB` `AI_POLICY.md` (which prohibits automated agents from opening pull requests) and project instructions, this PR has **not** been pushed or opened automatically. The clean public pull request body lives in [`PR_BODY.md`](PR_BODY.md) using QOBLIB's official `.github/PULL_REQUEST_TEMPLATE/submission_results.md` format so internal checklist items are never posted upstream.
 
-## Pre-Submission Checklist
+## Pre-Submission Checklist (Before Opening Tomorrow, Monday, Dec 7)
 
-1. **Public reference URL:** Every `*_summary.csv` and submission-root `README.md` currently sets `Reference` to `https://github.com/SECQUOIA/qubo-dp-qoblib` (created as a **private** repository). Make `SECQUOIA/qubo-dp-qoblib` public (or replace `Reference` with your public paper or arXiv URL and re-run `generate_qoblib_submission.py`) before opening the public QOBLIB PR.
-2. **Authorship, affiliation, and method name:** Currently set to `David E. Bernal Neira` (`Purdue University`) and `20261206_TwinDP_SpectralOA_Bernal` / `20261206_BitsetDP_Bernal`. Update `SUBMITTER`, `AFFILIATION`, and folder names in `generate_qoblib_submission.py` once coauthors and method naming are finalized, then re-run `qoblib-check-submission --generate-readme --strict-problem-match`.
-3. **Review AI disclosure:** Verify that the `## AI disclosure` block in [`PR_BODY.md`](PR_BODY.md) (and in both submission-root `README.md` files) matches your preference under `ZIB-AOPT/QOBLIB`'s `AI_POLICY.md`.
-4. **Decide single PR or two PRs:** Both `06-portfolio/submissions/20261206_TwinDP_SpectralOA_Bernal` (128 instances) and `07-independentset/submissions/20261206_BitsetDP_Bernal` (30 instances) are validated on the same prepared branch; you may submit them together or cherry-pick `06-portfolio` alone.
+1. **Make `SECQUOIA/qubo-dp-qoblib` public:** Every `*_summary.csv` and submission-root `README.md` sets `Reference` to `https://github.com/SECQUOIA/qubo-dp-qoblib`, which is currently **private**. Switch `SECQUOIA/qubo-dp-qoblib` to public right before opening the QOBLIB PR so maintainers can inspect the code, technical report, and audit logs.
+2. **Confirm coauthor details and method folder names with Sergey Gusev:** Currently configured as:
+   - `Submitter`: `David E. Bernal Neira, Sergey Gusev`
+   - `Affiliation`: `Purdue University, Purdue University` (repeated to match the 2 authors per `CONTRIBUTING.md`)
+   - `Date`: `2026-12-07`
+   - Submission folders: `20261207_TwinDP_SpectralOA_BernalGusev` and `20261207_BitsetDP_BernalGusev`
+   If Sergey selects a different method name (or affiliation/date), regenerate both submission trees in one command using `generate_qoblib_submission.py --portfolio-dir ... --mis-dir ...`, re-run `qoblib-check-submission --generate-readme --strict-problem-match`, and update the paths in `PR_BODY.md`.
+3. **Check forthcoming paper placeholders:** `REPORT.md`, both submission-root `README.md` files, and `PR_BODY.md` carry explicit `[PLACEHOLDER: ...]` entries for the forthcoming QUBO preprocessing manuscript and the forthcoming swarms for MINLP manuscript. Fill in any available titles or leave the clean forthcoming placeholders until arXiv links are ready.
+4. **Confirm AI disclosure wording:** Verify that `### AI disclosure (do not remove)` in [`PR_BODY.md`](PR_BODY.md) and `## AI disclosure` in both submission-root `README.md` files match your preference under `ZIB-AOPT/QOBLIB`'s `AI_POLICY.md` (which requires naming the tool and model version and declaring `none`, `assisted`, or `generated`).
+5. **Decide single PR or two PRs:** Both `06-portfolio` (128 instances) and `07-independentset` (30 instances) are validated together on the prepared branch (`qoblib_submission.patch.gz`). You can open one combined PR or split them by cherry-picking one problem directory per PR. Note that `06-portfolio` already has open community PR `#105` on `ZIB-AOPT/QOBLIB`, while `main` remains at `55384509a6`.
 
 ## Suggested Pull Request Title
 
 `[06-portfolio, 07-independentset] Add exact Twin-DP, Spectral-Shift OA-MILP (46 portfolio closures), and Bitset-DP submissions`
 
-## Commands to Push and Open the PR When Ready
+## Commands to Push and Open the PR When Ready (Human-Executed)
 
-Apply the validated patch cleanly on a fresh fork of `ZIB-AOPT/QOBLIB`, re-verify with QOBLIB's CI tools, push, and open the PR using the clean standalone [`PR_BODY.md`](PR_BODY.md):
+Your fork `bernalde/QOBLIB` already exists on GitHub (currently behind upstream `ZIB-AOPT/QOBLIB` `main`). Apply the validated patch on top of fresh `upstream/main`, re-verify with QOBLIB's CI tools, push to `bernalde/QOBLIB`, and open the PR using the clean standalone [`PR_BODY.md`](PR_BODY.md):
 
 ```bash
 git clone https://github.com/bernalde/QOBLIB.git qoblib-submit
@@ -27,8 +33,8 @@ git checkout -b submission/secquoia-portfolio-mis-dp-oa-2026 upstream/main
 gzip -dc /path/to/qubo-dp-qoblib/qoblib-submission/qoblib_submission.patch.gz | git am
 
 # Re-run official CI validation before pushing
-uv run --project misc qoblib-check-submission --strict-problem-match 06-portfolio/submissions/20261206_TwinDP_SpectralOA_Bernal
-uv run --project misc qoblib-check-submission --strict-problem-match 07-independentset/submissions/20261206_BitsetDP_Bernal
+uv run --project misc qoblib-check-submission --strict-problem-match 06-portfolio/submissions/20261207_TwinDP_SpectralOA_BernalGusev
+uv run --project misc qoblib-check-submission --strict-problem-match 07-independentset/submissions/20261207_BitsetDP_BernalGusev
 uv run --project misc qoblib-check-bkv --warn-only --base upstream/main --head HEAD
 
 # Push to your fork and open the PR against ZIB-AOPT/QOBLIB

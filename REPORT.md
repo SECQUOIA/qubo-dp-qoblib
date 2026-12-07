@@ -1,6 +1,6 @@
 # Exact and Pruned Dynamic Programming for QUBO: QOBLIB Certificates, Open QPLIB Closures, and Synergy with `QUBOPreprocessing.jl`
 
-**Author:** David E. Bernal Neira (SECQUOIA, Purdue University)
+**Authors:** David E. Bernal Neira, Sergey Gusev (SECQUOIA, Purdue University)
 **Date:** 2026-12-06
 **Repository:** `SECQUOIA/qubo-dp-qoblib`
 
@@ -183,3 +183,10 @@ Four concrete limitations bound these results and motivate future work:
 2. **Independent exact replay for nonzero reduction chains:** While every returned primal witness and all 219 strict incumbent improvements are verified in exact `Rational{BigInt}` arithmetic on the stored native QUBO, certifying optimality of nonzero preprocessed residuals at the same assurance level as empty-residual proofs requires replaying the full nonzero reduction chain and integrating exact-rational verification on continuous-weight instances.
 3. **Primal search on high-$\lambda$ `a050` portfolio instances:** On the 40 remaining open `a050_*_b020` instances, short OA-MILP runs substantially tighten dual bounds over 1-hour Gurobi, yet leave high-$\lambda$ primal incumbents at the all-cash fallback; coupling a dedicated twin-count primal heuristic with longer OA-MILP or branch-and-cut runs is a natural next step.
 4. **Targeted treewidth-DP pricing inside maximum independent set (MIS) branch-and-bound:** On large open `07-independentset` graphs ($n = 500$ to $4{,}000$), maximal cliques and odd cycles dominate at the root LP, whereas bounded-treewidth pricing improves bounds on smaller dense cores (`C125-9`), pointing to selective deployment at deeper branch-and-bound nodes where fractional support shrinks below roughly 150 vertices.
+
+## 9. References and Forthcoming Manuscripts
+
+1. T. Koch et al., *Quantum Optimization Benchmarking Library (QOBLIB)*, Zuse Institute Berlin, 2025. Repository: `https://github.com/ZIB-AOPT/QOBLIB`.
+2. `QUBOLib.jl` v0.2.6 (`v0.2.4-data+8`) and `QUBOPreprocessing.jl` v0.2.0, JuliaQUBO ecosystem (`https://github.com/JuliaQUBO`).
+3. **Forthcoming (QUBO Preprocessing):** D. E. Bernal Neira and S. Gusev, *"Certified Polynomial-Time Preprocessing and Coercive-Field Reductions for Binary Quadratic Optimization"*, manuscript in preparation (`[PLACEHOLDER: arXiv / DOI link upon submission]`). Integrates the preprocessing-plus-DP synergy study, thin-level and zero-field hub-gauge guards, and open QPLIB closures summarized in Sections 5 and 6.
+4. **Forthcoming (Swarms for MINLP):** D. E. Bernal Neira et al., *"[PLACEHOLDER: Title of forthcoming manuscript on swarm methods for mixed-integer nonlinear programming (MINLP)]"*, manuscript in preparation (`[PLACEHOLDER: author list, arXiv / DOI link upon submission]`).
