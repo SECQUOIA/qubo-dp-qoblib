@@ -24,7 +24,7 @@
 - **Reference/paper/code link(s)**:
   - Code and technical report: https://github.com/SECQUOIA/qubo-dp-qoblib (see `REPORT.md` for full formulations, hyperparameters, hardware/software specifications, trusted-code boundaries, and audit logs)
   - Forthcoming preprocessing manuscript: D. E. Bernal Neira and S. Gusev, *"Certified Polynomial-Time Preprocessing and Coercive-Field Reductions for Binary Quadratic Optimization"*, manuscript in preparation (`[PLACEHOLDER: arXiv / DOI link upon submission]`)
-  - Forthcoming swarms for MINLP manuscript: D. E. Bernal Neira et al., *"[PLACEHOLDER: Title of forthcoming manuscript on swarm methods for mixed-integer nonlinear programming (MINLP)]"*, manuscript in preparation (`[PLACEHOLDER: author list, arXiv / DOI link upon submission]`)
+  - Forthcoming MINLP agent-swarms manuscript: S. Gusev and D. E. Bernal Neira, *"Automated research on the mathematics and algorithms of MINLP solvers with agent swarms"*, manuscript in preparation (`[PLACEHOLDER: arXiv / DOI link upon submission]`)
 
 ### AI disclosure (do not remove)
 See `AI_POLICY.md`. Tick exactly one, and repeat the declaration in the submission root `README.md`:
