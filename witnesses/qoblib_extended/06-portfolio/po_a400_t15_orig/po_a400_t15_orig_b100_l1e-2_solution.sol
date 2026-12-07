@@ -1,0 +1,28 @@
+instance po_a400_t15_orig
+budget 100
+lambda 1e-2
+objective -22929
+0 GD 1 0
+0 NOC 0 1
+1 TMUS 0 1
+1 RTX 1 0
+1 ADP 1 0
+1 APO 0 1
+1 WM 1 0
+1 CI 1 0
+1 NOC 0 1
+1 RSG 0 1
+1 CVS 0 2
+1 KMB 0 1
+1 PRU 1 0
+1 LHX 1 0
+1 HUM 0 1
+1 MTB 0 1
+1 WTW 0 1
+1 ANSS 1 0
+1 STT 1 0
+1 XYL 0 2
+1 DOW 1 0
+1 FTV 1 0
+1 DVN 1 0
+1 TDY 0 1
