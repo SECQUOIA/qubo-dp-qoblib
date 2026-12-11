@@ -65,8 +65,24 @@ def recompute_census_dedup(dp_witness_gz: str, parent_census_csv: str, census_ts
         for r in exact_overlap
         if parse_rat(r["obj_verified_str"]) == parse_rat(opt_by_id[int(r["instance_id"])]["objective_exact"])
     )
+    exact_overlap_empty = sum(1 for r in exact_overlap if r["status"] == "OPTIMAL_PREPROCESSED")
+    exact_overlap_dp = len(exact_overlap) - exact_overlap_empty
+
+    rounded_empty_overlap = [
+        r for r in overlap_recs
+        if r["status"] == "OPTIMAL_PREPROCESSED" and not (r["exact_int"] and r["residual_exact"])
+    ]
+    rounded_empty_overlap_matches = sum(
+        1
+        for r in rounded_empty_overlap
+        if parse_rat(r["obj_verified_str"]) == parse_rat(opt_by_id[int(r["instance_id"])]["objective_exact"])
+    )
 
     float_ve_overlap = [r for r in overlap_recs if r["status"] == "OPTIMAL_EXACT_VE" and not r["exact_int"]]
+    assert len(exact_overlap) + len(rounded_empty_overlap) + len(float_ve_overlap) == len(overlap_recs), (
+        f"Unclassified overlap records: {len(exact_overlap)} + {len(rounded_empty_overlap)} + "
+        f"{len(float_ve_overlap)} != {len(overlap_recs)}"
+    )
     disagreements = []
     for r in float_ve_overlap:
         iid = int(r["instance_id"])
@@ -114,6 +130,9 @@ def recompute_census_dedup(dp_witness_gz: str, parent_census_csv: str, census_ts
         "overlap_non_planted": sum(1 for r in overlap_recs if not r["collection"].startswith("arXiv")),
         "overlap_planted": sum(1 for r in overlap_recs if r["collection"].startswith("arXiv")),
         "overlap_exact_int_exact_matches": exact_overlap_matches,
+        "overlap_exact_int_dp": exact_overlap_dp,
+        "overlap_exact_int_empty_residual": exact_overlap_empty,
+        "overlap_rounded_empty_exact_matches": rounded_empty_overlap_matches,
         "outside_census_total": len(outside_recs),
         "outside_census_planted": len(outside_arxiv),
         "outside_census_non_planted": len(outside_na),
@@ -124,8 +143,8 @@ def recompute_census_dedup(dp_witness_gz: str, parent_census_csv: str, census_ts
         "outside_census_non_planted_rounded_ve": sum(1 for r in outside_na if not r["residual_exact"]),
         "overlap_float_ve_comparable": len(float_ve_overlap),
         "overlap_float_ve_disagreements_count": len(disagreements),
-        "overlap_float_ve_disagreements_min_rel_gap": min(d["rel_gap"] for d in disagreements),
-        "overlap_float_ve_disagreements_max_rel_gap": max(d["rel_gap"] for d in disagreements),
+        "overlap_float_ve_disagreements_min_rel_gap": min((d["rel_gap"] for d in disagreements), default=0.0),
+        "overlap_float_ve_disagreements_max_rel_gap": max((d["rel_gap"] for d in disagreements), default=0.0),
         "overlap_float_ve_disagreements": disagreements,
         "mqlib_selection_only_via_historical_n_weak": mq_only_nw,
         "mqlib_excluded_from_3002": mq_total - mq_sel,
@@ -364,6 +383,7 @@ def main():
         ("DPNewFloatOutsideCensus", fmt_int(dedup["outside_census_non_planted_float_or_rounded"])),
         ("DPNewRoundedVEOutsideCensus", fmt_int(dedup["outside_census_non_planted_rounded_ve"])),
         ("DPOverlapExactIntMatch", fmt_int(dedup["overlap_exact_int_exact_matches"])),
+        ("DPOverlapRoundedEmptyMatch", str(dedup["overlap_rounded_empty_exact_matches"])),
         ("DPOverlapFloatVEComparable", str(dedup["overlap_float_ve_comparable"])),
         ("DPOverlapFloatVEDisagree", str(dedup["overlap_float_ve_disagreements_count"])),
     ]

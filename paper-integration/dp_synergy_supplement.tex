@@ -12,7 +12,7 @@ The 14 named families are \texttt{SteinLib}, \texttt{GlasgowIsomorphism}, \textt
 Because the third clause depends on a historical Weak run, its scope was checked directly: \DPMQLibOnlyWeakFilter{} instances enter solely through that clause (98 \texttt{NetworkX} and 2 \texttt{Culberson} models), and those two families contribute zero Weak gains and zero losses.
 As a negative control with known ground states, the cohort also includes \DPPlantedTotal{} planted XORSAT instances~\cite{hen2019equation,kowalsky2022xorsat} across all three packaged collections: 415 from \texttt{arXiv-1903-10928-3r3x} (all $n \le 64$ plus the first five manifest entries each at $n \in \{80, 96, 128\}$), 65 from \texttt{arXiv-1903-10928-5r5x} (all $n \le 64$ plus the first five entries at $n = 96$), and 400 from \texttt{arXiv-2103-08464-3r3x} (all $n \le 64$).
 
-Strong and Weak run the budgeted schedule of \texttt{QUBOPreprocessing.jl} \QUBOPreprocessingSolverVersion{} (\Cref{sec:corpus}) with a \DPPrepBudgetSec{}~s soft preparation target, direct lossless conversion, and nearest-value materialization (which rounds a residual coefficient only when binary64 cannot represent it exactly).
+Strong and Weak run the budgeted schedule of \texttt{QUBOPreprocessing.jl} \QUBOPreprocessingSolverVersion{} (\Cref{sec:corpus}) with a \DPPrepBudgetSec{}~s soft preparation target, without decimal-integerization scaling (converting spin models to binary64 boolean form before preprocessing), and with nearest-value materialization (which rounds a residual coefficient only when binary64 cannot represent it exactly).
 Each raw or reduced model enters the same C++20 DP solver compiled with GCC 13.3.0 (\DPTimeLimitSec{}~s internal wall-clock limit per mode, starting after input parsing) under Julia 1.10.11 and \texttt{QUBOTools.jl} \QUBOToolsVersion{}.
 All main-sweep runs execute once on an Intel Xeon w5-2565X workstation (18 physical cores, 39~GiB RAM) across six concurrent single-threaded worker processes.
 A memory watchdog pauses half the active workers whenever available RAM falls below 7~GiB, while monotonic wall-clock timers continue running.
@@ -23,7 +23,7 @@ Consistency audits check lifted rational objectives against reported solver valu
 The solver runs the same four stages across Raw, Strong, and Weak under a shared \DPTimeLimitSec{}~s internal timer.
 All width, vertex-count, ordering-time, table-entry, memory, and state caps in Stages~2--4 are benchmark resource limits chosen for the six-worker, \DPTimeLimitSec{}~s setup (roughly 256~MiB per worker).
 The variable-elimination width, pruned-DP frontier width, mini-bucket width, and per-layer state limits are configurable solver parameters; all remaining Stage~2--4 width, size, time, and memory cutoffs are fixed per-worker guards so infeasible components exit or hand off to later stages early.
-Before component dispatch, the wrapper chooses one arithmetic mode for the entire model: it uses exact 64-bit scaled integers whenever a multiplier $S \in \{1, 2, 4, 8, 10, 20, 10^2, 10^3, 10^4, 10^5, 10^6\}$ makes every coefficient integral within $10^{-9}\max(1,\abs{Sc})$ and keeps $\abs{Sc} \le 10^{11}$, and otherwise falls back to IEEE~754 binary64 arithmetic for the whole model.
+Before component dispatch, the wrapper chooses one arithmetic mode for the entire model: it uses 64-bit scaled integers whenever a multiplier $S \in \{1, 2, 4, 8, 10, 20, 10^2, 10^3, 10^4, 10^5, 10^6\}$ makes every coefficient integral within $10^{-9}\max(1,\abs{Sc})$ and keeps $\abs{Sc} \le 10^{11}$, and otherwise falls back to IEEE~754 binary64 arithmetic for the whole model.
 
 \paragraph{Stage 1: Zero-field hub symmetry breaking.}
 High-degree hubs link their neighbors into large elimination cliques.
@@ -46,7 +46,7 @@ Dense frontier DP runs when the effective frontier width (reduced by one under z
 Remaining scaled-integer components within the configured frontier-width cap (\DPPrunedMaxFW{}) and per-worker size guard (2,500 variables) enter pruned sparse frontier DP.
 The solver first computes admissible suffix lower bounds using backward min-sum mini-bucket elimination with min-marginal cost shifting (moment matching)~\cite{dechter2003minibuckets,ihler2012join} in fixed-point integer arithmetic.
 The mini-bucket width bound is $W_b = 10$ and increases to $W_b = 12$ whenever the frontier width is at least 24.
-Forward sparse frontier DP then expands up to 500,000 states per frontier layer, pruning any partial state whose cost plus suffix bound cannot improve on a warm-started primal incumbent (obtained by randomized greedy starts, beam search, and one-flip local search).
+Forward sparse frontier DP then expands up to 500,000 states per frontier layer, pruning any partial state whose cost plus suffix bound cannot improve on a warm-started primal incumbent (obtained by random restarts with one-flip local search and beam search).
 Components exceeding all stage limits or the timer remain unsolved.
 
 \subsection{Runtime Trade-Offs and Targeted Guard Ablation}

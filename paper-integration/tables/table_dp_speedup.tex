@@ -10,7 +10,7 @@ Preparation overhead makes Weak slower in combined time across the first three r
 
 \smallskip
 \parbox{\linewidth}{\footnotesize
-\emph{Notes:} Rows are nested cumulative subsets selected by Raw DP runtime from the full \DPCohortTotal{}-instance cohort; row~1 includes the \DPPlantedSolved{} solved planted XORSAT controls.
+\emph{Notes:} Rows are nested cumulative subsets selected by Raw DP runtime from the full \DPCohortTotal{}-instance cohort; rows~1--3 include \DPPlantedSolved{}, 7, and 1 solved planted XORSAT controls, respectively, while row~4 contains none.
 Runtimes use a 0.01~s shift because most DP runs finish in milliseconds, unlike the \DeadlineFollowupSGMShiftSec{}~s shift in \Cref{tab:deadline-exact}.
 ``Weak empty'' counts instances reduced to zero variables under Weak (counted as 0~s of DP time).
 ``Weak total'' sums preprocessing preparation and internal C++ DP solver time, excluding instance loading, coefficient transfer, solution lifting, and primal verification.

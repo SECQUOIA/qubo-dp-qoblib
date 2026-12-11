@@ -30,7 +30,7 @@ Seven of the \DPNonPlantedWeakLost{} lost instances are \texttt{QPLIB} sports to
 Removing those degree-2 boundary vertices raises graph degeneracy from 2 to 4 and leaves minimum fill-in width unchanged, yet prevents the solver from detecting the thin-level ordering.
 On \texttt{QPLIB\_3506}, Weak removes 32 of 496 variables, keeps minimum fill-in width at 28, and widens the solver's active frontier from 17 to 35.
 The other three losses occur in \texttt{MQLib}.
-Two continuous-weight \texttt{ImageSegmentation} graphs rise in minimum fill-in width from 22 to 23 and 24, exceeding the configured variable-elimination width cap of \DPVEMaxWidth{} with no frontier-DP fallback because frontier DP requires scaled-integer weights.
+Two continuous-weight \texttt{ImageSegmentation} graphs rise in minimum fill-in width from 22 to 23 and 24, exceeding the configured variable-elimination width cap of \DPVEMaxWidth{}, and neither is eligible for frontier DP (which requires scaled-integer weights and also caps frontier width at \DPPrunedMaxFW{}, well below their Weak frontier widths of 2,965 and 550).
 The third, a 50-variable \texttt{OR-Library} model, hits the configured per-layer 500,000-state cap in pruned frontier DP even though its elimination width remains 23 and its frontier narrows from 34 to 31.
 
 To test targeted remedies, we evaluated two guards designed after inspecting these failures on \texttt{QPLIB}, \texttt{MINLPLib}, and the three \texttt{MQLib} losses under single-process execution (\Cref{tab:dp-guard-ablation}).
@@ -40,14 +40,14 @@ Second, breaking global spin-flip symmetry (\Cref{prop:gauge}) by fixing one zer
 Neither guard triggers on the three \texttt{MQLib} losses, which remain unsolved under Weak.
 
 Every returned assignment is lifted to the original variables and evaluated in exact rational arithmetic on the stored native QUBO.
-Unlike the replay-certified proofs in \Cref{sec:census-refresh}, this study uses direct lossless conversion (\Cref{sec:verification}) and nearest-value materialization (rounding only coefficients unrepresentable in binary64, occurring on nine retained witnesses) without independent reduction-chain replay.
+Unlike the replay-certified proofs in \Cref{sec:census-refresh}, this study runs preprocessing without decimal-integerization scaling (\Cref{sec:verification}; converting spin models to binary64 boolean form before preprocessing) and exports residuals via nearest-value materialization (rounding only coefficients unrepresentable in binary64, occurring on nine retained witnesses) without independent reduction-chain replay.
 Optimality statuses on reduced models therefore trust both residual export and the DP solver.
 
 Across all modes, \DPSweepNoFlagTotal{} entries lacked a stored optimality flag in QUBOLib.
 Excluding the \DPCensusOverlap{} entries already certified in \Cref{sec:census-refresh} (which include four planted controls) and the \DPPlantedOutsideCensus{} remaining planted XORSAT controls leaves \DPNewNonPlantedOutsideCensus{} additional non-planted entries (\DPNewOutsideRawRetained{} retained from Raw and \DPNewOutsideWeakRetained{} from Weak).
 These comprise \DPNewExactIntOutsideCensus{} scaled-integer statuses (340 integer-objective DP solves, one zero-variable Weak reduction, and one decimal-scaled binary64 model rounded within $10^{-9}$ tolerance) and \DPNewFloatOutsideCensus{} binary64 variable-elimination statuses (including \DPNewRoundedVEOutsideCensus{} rounded exports).
-In the census overlap, all \DPOverlapExactIntMatch{} scaled-integer witnesses match the replay-certified rational optimum identically.
-Among the \DPOverlapFloatVEComparable{} overlapping Raw binary64 variable-elimination witnesses, five match identically and \DPOverlapFloatVEDisagree{} return strictly suboptimal assignments (relative gaps of $5.6 \times 10^{-19}$ to $5.2 \times 10^{-16}$).
+In the \DPCensusOverlap{}-instance census overlap, all \DPOverlapExactIntMatch{} exact-residual integer-classified witnesses (148 DP solves and 113 empty-residual reductions) and all \DPOverlapRoundedEmptyMatch{} rounded empty-residual witnesses match the replay-certified rational optimum identically.
+Among the remaining \DPOverlapFloatVEComparable{} overlapping Raw binary64 variable-elimination witnesses, five match identically and \DPOverlapFloatVEDisagree{} return strictly suboptimal assignments (relative gaps of $5.6 \times 10^{-19}$ to $5.2 \times 10^{-16}$).
 We therefore treat binary64 variable-elimination statuses as numerical solutions without a certified error bound rather than exact optima.
 
 \FloatBarrier
