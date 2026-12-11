@@ -1,11 +1,19 @@
 \begin{table}[tbp]
 \centering
 \caption{%
-Shifted geometric mean (SGM, 0.01~s shift for sub-second DP timings, contrasting with the 1~s shift in \Cref{tab:deadline-exact}) runtimes and geometric-mean peak DP state compression on mutually solved Raw and Weak instances from the full \DPCohortTotal{}-instance cohort across increasing Raw DP difficulty thresholds.
-Weak Tot.\ reports the shifted geometric mean of combined \texttt{QUBOPreprocessing.jl} preparation time and downstream DP runtime.
-Empty-residual closures under Weak have zero DP states and are floored to 1 state when computing geometric-mean state compression.
+Shifted geometric mean runtimes across nested cumulative subsets of instances solved by both Raw and Weak.
+Preparation overhead makes Weak slower in combined time across the first three reported subsets and faster only on the \DPMutOneSecN{} jointly solved instances taking at least 1.00~s under Raw DP.
 }\label{tab:dp-speedup}
-\footnotesize
-\setlength{\tabcolsep}{3.5pt}
+\small
+\setlength{\tabcolsep}{5pt}
 \input{\DPTableDir/dp_speedup_table.tex}
+
+\smallskip
+\parbox{\linewidth}{\footnotesize
+\emph{Notes:} Rows are nested cumulative subsets selected by Raw DP runtime from the full \DPCohortTotal{}-instance cohort; row~1 includes the \DPPlantedSolved{} solved planted XORSAT controls.
+Runtimes use a 0.01~s shift because most DP runs finish in milliseconds, unlike the \DeadlineFollowupSGMShiftSec{}~s shift in \Cref{tab:deadline-exact}.
+``Weak empty'' counts instances reduced to zero variables under Weak (counted as 0~s of DP time).
+``Weak total'' sums preprocessing preparation and internal C++ DP solver time, excluding instance loading, coefficient transfer, solution lifting, and primal verification.
+Ratios divide unrounded Raw DP time by Weak DP time (``DP'') or by Weak total time (``Total''), so values above $1\times$ favor Weak and values below $1\times$ favor Raw.
+}
 \end{table}

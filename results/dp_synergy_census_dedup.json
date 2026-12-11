@@ -1,0 +1,98 @@
+{
+  "source_dp_witnesses": "witnesses/qubolib/qubolib_1619_new_proofs.jsonl.gz",
+  "source_parent_census": "qubo-preprocessing-benchmarks/paper/data/followup_census_20261104/canonical/witnesses.csv",
+  "sweep_total_without_catalog_flag": 1613,
+  "overlap_with_parent_census": 280,
+  "overlap_non_planted": 276,
+  "overlap_planted": 4,
+  "overlap_exact_int_exact_matches": 261,
+  "outside_census_total": 1333,
+  "outside_census_planted": 870,
+  "outside_census_non_planted": 463,
+  "outside_census_non_planted_raw_retained": 398,
+  "outside_census_non_planted_weak_retained": 65,
+  "outside_census_non_planted_exact_int": 342,
+  "outside_census_non_planted_float_or_rounded": 121,
+  "outside_census_non_planted_rounded_ve": 3,
+  "overlap_float_ve_comparable": 13,
+  "overlap_float_ve_disagreements_count": 8,
+  "overlap_float_ve_disagreements_min_rel_gap": 5.55222104549686e-19,
+  "overlap_float_ve_disagreements_max_rel_gap": 5.183135936689151e-16,
+  "overlap_float_ve_disagreements": [
+    {
+      "instance_id": 6861,
+      "name": "g000331.txt",
+      "sense": "max",
+      "mode": "raw",
+      "status": "OPTIMAL_EXACT_VE",
+      "strict_incumbent_improvement": true,
+      "rel_gap": 1.2668388430919355e-18
+    },
+    {
+      "instance_id": 6970,
+      "name": "g000468.txt",
+      "sense": "max",
+      "mode": "raw",
+      "status": "OPTIMAL_EXACT_VE",
+      "strict_incumbent_improvement": true,
+      "rel_gap": 5.55222104549686e-19
+    },
+    {
+      "instance_id": 7509,
+      "name": "g001152.txt",
+      "sense": "max",
+      "mode": "raw",
+      "status": "OPTIMAL_EXACT_VE",
+      "strict_incumbent_improvement": true,
+      "rel_gap": 7.213356774380137e-19
+    },
+    {
+      "instance_id": 7584,
+      "name": "g001242.txt",
+      "sense": "max",
+      "mode": "raw",
+      "status": "OPTIMAL_EXACT_VE",
+      "strict_incumbent_improvement": true,
+      "rel_gap": 4.940643994992454e-18
+    },
+    {
+      "instance_id": 8107,
+      "name": "g001897.txt",
+      "sense": "max",
+      "mode": "raw",
+      "status": "OPTIMAL_EXACT_VE",
+      "strict_incumbent_improvement": true,
+      "rel_gap": 5.727533653209715e-19
+    },
+    {
+      "instance_id": 8461,
+      "name": "g002356.txt",
+      "sense": "max",
+      "mode": "raw",
+      "status": "OPTIMAL_EXACT_VE",
+      "strict_incumbent_improvement": true,
+      "rel_gap": 7.006250627075269e-18
+    },
+    {
+      "instance_id": 9175,
+      "name": "imgseg_100075.txt",
+      "sense": "max",
+      "mode": "raw",
+      "status": "OPTIMAL_EXACT_VE",
+      "strict_incumbent_improvement": false,
+      "rel_gap": 3.0179698598861843e-16
+    },
+    {
+      "instance_id": 9252,
+      "name": "imgseg_374020.txt",
+      "sense": "max",
+      "mode": "raw",
+      "status": "OPTIMAL_EXACT_VE",
+      "strict_incumbent_improvement": false,
+      "rel_gap": 5.183135936689151e-16
+    }
+  ],
+  "mqlib_selection_only_via_historical_n_weak": 100,
+  "mqlib_excluded_from_3002": 392,
+  "max_n_orig_in_cohort": 38418
+}
