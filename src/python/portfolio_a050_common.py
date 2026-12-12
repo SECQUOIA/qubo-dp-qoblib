@@ -97,13 +97,23 @@ class VerifiedA050Instance:
         return val
 
 
-def floor_bound(val: float, digits: int) -> float:
-    """Round a minimization lower bound conservatively toward -infinity."""
+def floor_bound_decimal(val: float, digits: int) -> Decimal:
+    """Round a minimization lower bound conservatively toward -infinity as exact Decimal."""
     if not math.isfinite(val):
         raise ValueError(f"Non-finite lower bound: {val}")
-    d = Decimal(str(val))
+    d = Decimal(val)
     quant = Decimal(1).scaleb(-digits)
-    return float(d.quantize(quant, rounding=ROUND_FLOOR))
+    return d.quantize(quant, rounding=ROUND_FLOOR)
+
+
+def floor_bound(val: float, digits: int) -> float:
+    """Round a minimization lower bound conservatively toward -infinity."""
+    return float(floor_bound_decimal(val, digits))
+
+
+def compute_global_qubo_lb(oa_lb: float, infeas_lb: float) -> float:
+    """Global raw-QUBO lower bound is min(L_OA, L_infeas) across feasible and infeasible branches."""
+    return min(float(oa_lb), float(infeas_lb))
 
 
 def _parse_exact_int_token(tok: str, label: str) -> int:
@@ -449,7 +459,7 @@ def parse_and_verify_a050_qubo(
                 M[g, h_idx] = qgh
                 M[h_idx, g] = qgh
         ev = float(eigvalsh(M)[0])
-        delta = (-ev + 1e-3) if ev < 0.0 else 0.0
+        delta = (max(0.0, -ev) + 1e-3) if ev < 1e-3 else 0.0
         if delta > 0.0:
             M = M + delta * np.eye(G)
         M_list.append(M)

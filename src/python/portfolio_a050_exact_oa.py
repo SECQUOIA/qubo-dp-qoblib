@@ -1,3 +1,5 @@
+from decimal import Decimal
+import math
 import os
 import sys
 import time
@@ -8,7 +10,9 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from portfolio_a050_common import (  # noqa: E402
     VALID_MIP_DUAL_STATUSES,
+    compute_global_qubo_lb,
     floor_bound,
+    floor_bound_decimal,
     parse_and_verify_a050_qubo,
     resolve_qs_path,
 )
@@ -205,8 +209,10 @@ def solve_a050_exact_oa(path, time_lim_total=30.0, threads=4, verbose=False):
             if raw_val < best_int_ub:
                 best_int_ub = raw_val
                 best_k = k_int.copy()
-            if int(np.ceil(best_milp_lb - 1e-5)) >= best_int_ub:
-                break
+            if np.isfinite(best_milp_lb) and best_milp_lb > -1e29:
+                cur_global_dec = floor_bound_decimal(compute_global_qubo_lb(best_milp_lb, infeas_lb), 4)
+                if (cur_global_dec - Decimal(int(best_int_ub) - 1)) >= Decimal("0.75") and (infeas_lb > best_int_ub):
+                    break
             added = 0
             max_viol = 0.0
             for t in range(T):
@@ -235,19 +241,31 @@ def solve_a050_exact_oa(path, time_lim_total=30.0, threads=4, verbose=False):
 
     sec = time.perf_counter() - t0
     has_lb = np.isfinite(best_milp_lb) and best_milp_lb > -1e29
-    cert_lb_floored = floor_bound(best_milp_lb, 4) if has_lb else None
+    oa_lb_dec = floor_bound_decimal(best_milp_lb, 4) if has_lb else None
+    cert_lb_dec = (
+        floor_bound_decimal(compute_global_qubo_lb(best_milp_lb, infeas_lb), 4)
+        if has_lb
+        else None
+    )
+    cert_lb_floored = float(cert_lb_dec) if cert_lb_dec is not None else None
     lp_lb_floored = floor_bound(lp_lb, 4) if (np.isfinite(lp_lb) and lp_lb > -1e29) else None
-    ceil_lb = int(np.ceil(best_milp_lb - 1e-5)) if has_lb else None
-    closed = (ceil_lb is not None) and (ceil_lb >= best_int_ub) and (infeas_lb > best_int_ub)
+    ceil_lb = int(math.ceil(cert_lb_dec)) if cert_lb_dec is not None else None
+    closed = (
+        cert_lb_dec is not None
+        and (cert_lb_dec - Decimal(int(best_int_ub) - 1) >= Decimal("0.75"))
+        and (infeas_lb > best_int_ub)
+    )
     return {
         "n": n,
         "T": T,
         "lp_lb": lp_lb_floored,
+        "oa_lb": float(oa_lb_dec) if oa_lb_dec is not None else None,
         "cert_lb": cert_lb_floored,
         "ceil_lb": ceil_lb,
         "raw_ub": int(best_int_ub),
         "infeas_lb": floor_bound(infeas_lb, 1),
         "closed": bool(closed),
+        "bound_is_floored": True,
         "rounds": rounds,
         "sec": round(sec, 2),
     }

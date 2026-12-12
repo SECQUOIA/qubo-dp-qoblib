@@ -1,3 +1,4 @@
+from decimal import Decimal
 import json
 import os
 import sys
@@ -10,7 +11,9 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from portfolio_a050_common import (  # noqa: E402
     VALID_MIP_DUAL_STATUSES,
+    compute_global_qubo_lb,
     floor_bound,
+    floor_bound_decimal,
     parse_and_verify_a050_qubo,
     resolve_qs_path,
 )
@@ -211,9 +214,12 @@ def certify_one(rel, qob_obj, gur_lb, tlim=120.0, qoblib_root=None):
         if raw_val < best_int_ub:
             best_int_ub = raw_val
             best_k = k_int.copy()
-        # Require STRICT margin: best_milp_lb > best_int_ub - 0.25 (at least 0.75 units above best_int_ub - 1).
-        if best_milp_lb > best_int_ub - 0.25:
-            break
+        # Require STRICT margin on global QUBO bound min(best_milp_lb, infeas_lb):
+        # floored global LB must exceed best_int_ub - 1 by at least 0.75 units.
+        if np.isfinite(best_milp_lb) and best_milp_lb > -1e29:
+            cur_global_dec = floor_bound_decimal(compute_global_qubo_lb(best_milp_lb, infeas_lb), 4)
+            if (cur_global_dec - Decimal(int(best_int_ub) - 1)) >= Decimal("0.75") and (infeas_lb > best_int_ub + 1e6):
+                break
         added = 0
         for t in range(T):
             kt = k_int[t].astype(np.float64)
@@ -229,11 +235,18 @@ def certify_one(rel, qob_obj, gur_lb, tlim=120.0, qoblib_root=None):
             rounds = len(schedule)
 
     sec = time.perf_counter() - t0
-    cert_lb_floored = floor_bound(best_milp_lb, 4) if np.isfinite(best_milp_lb) and best_milp_lb > -1e29 else None
-    margin_above_prev_int = (cert_lb_floored - (best_int_ub - 1)) if cert_lb_floored is not None else -1e30
+    has_oa_lb = np.isfinite(best_milp_lb) and best_milp_lb > -1e29
+    oa_lb_dec = floor_bound_decimal(best_milp_lb, 4) if has_oa_lb else None
+    global_lb_dec = (
+        floor_bound_decimal(compute_global_qubo_lb(best_milp_lb, infeas_lb), 4)
+        if has_oa_lb
+        else None
+    )
+    cert_lb_floored = float(global_lb_dec) if global_lb_dec is not None else None
+    margin_dec = (global_lb_dec - Decimal(int(best_int_ub) - 1)) if global_lb_dec is not None else None
     strictly_proved = (
-        cert_lb_floored is not None
-        and (margin_above_prev_int >= 0.75)
+        margin_dec is not None
+        and (margin_dec >= Decimal("0.75"))
         and (infeas_lb > best_int_ub + 1e6)
     )
     return {
@@ -242,16 +255,31 @@ def certify_one(rel, qob_obj, gur_lb, tlim=120.0, qoblib_root=None):
         "n": n,
         "T": T,
         "cert_lb": cert_lb_floored,
+        "oa_lb": float(oa_lb_dec) if oa_lb_dec is not None else None,
         "raw_ub": int(best_int_ub),
         "qob_obj": qob_obj,
         "gur_lb": gur_lb,
         "infeas_lb": floor_bound(infeas_lb, 1),
-        "margin_above_prev_int": floor_bound(margin_above_prev_int, 4) if cert_lb_floored is not None else None,
+        "margin_above_prev_int": float(margin_dec) if margin_dec is not None else None,
         "strictly_proved": bool(strictly_proved),
+        "bound_is_floored": True,
         "rounds": rounds,
         "sec": round(sec, 2),
         "best_k": best_k.tolist() if best_k is not None else None,
     }
+
+
+def format_cert_summary_line(r: dict) -> str:
+    lb_str = f"{r['cert_lb']:11.4f}" if r.get("cert_lb") is not None else f"{'N/A':>11s}"
+    margin_val = r.get("margin_above_prev_int")
+    margin_str = f"{margin_val:+.4f}" if margin_val is not None else "N/A"
+    qob_str = f"{r['qob_obj']:8d}" if r.get("qob_obj") is not None else f"{'N/A':>8s}"
+    return (
+        f"  CERT {r['name']:40s} | n={r['n']} | LB={lb_str} | "
+        f"RAW_UB={r['raw_ub']:8d} (QOB={qob_str}) | "
+        f"margin_vs_(opt-1)={margin_str} | "
+        f"infeas_lb={r['infeas_lb']/1e6:+.2f}M | strict={r['strictly_proved']} | {r['sec']:.1f}s"
+    )
 
 
 if __name__ == "__main__":
@@ -272,13 +300,7 @@ if __name__ == "__main__":
         for fut in as_completed(futs):
             r = fut.result()
             out.append(r)
-            print(
-                f"  CERT {r['name']:40s} | n={r['n']} | LB={r['cert_lb']:11.3f} | "
-                f"RAW_UB={r['raw_ub']:8d} (QOB={r['qob_obj']:8d}) | "
-                f"margin_vs_(opt-1)=+{r['margin_above_prev_int']:.3f} | "
-                f"infeas_lb=+{r['infeas_lb']/1e6:.2f}M | strict={r['strictly_proved']} | {r['sec']:.1f}s",
-                flush=True,
-            )
+            print(format_cert_summary_line(r), flush=True)
     out.sort(key=lambda x: x["name"])
     os.makedirs(OUT_DIR, exist_ok=True)
     with open(os.path.join(OUT_DIR, "a050_8_strict_certs.json"), "w", encoding="utf-8") as f:

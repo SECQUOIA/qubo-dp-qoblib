@@ -9,8 +9,10 @@ with exact verified integer objectives, and emits 1-based active-node .sol files
 """
 import argparse
 import csv
+from decimal import Decimal, ROUND_FLOOR
 import json
 import lzma
+import math
 import os
 from pathlib import Path
 import re
@@ -38,37 +40,77 @@ DEFAULT_PORTFOLIO_DIR = "20261211_TwinDP_SpectralOA_BernalGusev"
 DEFAULT_MIS_DIR = "20261211_BitsetDP_BernalGusev"
 HW_SPEC = "Intel(R) Xeon(R) w5-2565X (18 cores, 36 threads), 39 GiB RAM, Ubuntu Linux x86_64"
 
-_SAFE_SUB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_SAFE_SUB_NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+
+
+def floor_bound_decimal(val: float | int | str | Decimal, digits: int) -> Decimal:
+    """Round a minimization lower bound conservatively toward -infinity as exact Decimal."""
+    if isinstance(val, Decimal):
+        d = val
+    elif isinstance(val, float):
+        if not math.isfinite(val):
+            raise ValueError(f"Non-finite lower bound: {val}")
+        d = Decimal(val)
+    else:
+        d = Decimal(str(val))
+    if not d.is_finite():
+        raise ValueError(f"Non-finite lower bound: {val}")
+    quant = Decimal(1).scaleb(-digits)
+    return d.quantize(quant, rounding=ROUND_FLOOR)
+
+
+def format_floored_bound(val: float | int | str | Decimal, digits: int) -> str:
+    """Format a conservatively floored minimization bound to exactly `digits` decimals."""
+    return f"{floor_bound_decimal(val, digits):.{digits}f}"
 
 
 def validate_sub_name(name: str, *, flag: str = "--sub-name") -> str:
-    """Validate that a submission directory name is a single safe path component."""
+    """Validate that a submission directory or instance name is a single safe path component."""
     if not name or name in {".", ".."}:
         raise ValueError(f"{flag} must be a non-empty single directory name, got {name!r}")
     if "/" in name or "\\" in name or os.path.basename(name) != name:
         raise ValueError(f"{flag} must not contain path separators or traversal segments, got {name!r}")
-    if not _SAFE_SUB_NAME_RE.match(name):
+    if not _SAFE_SUB_NAME_RE.fullmatch(name):
         raise ValueError(
-            f"{flag} must match ^[A-Za-z0-9][A-Za-z0-9._-]*$, got {name!r}"
+            f"{flag} must match \\A[A-Za-z0-9][A-Za-z0-9._-]*\\Z, got {name!r}"
         )
     return name
 
 
-def prepare_submission_root(parent_dir: str, sub_name: str, *, flag: str, overwrite: bool) -> str:
-    """Validate sub_name, verify containment under parent_dir, and prepare target directory safely."""
+def check_submission_root_target(parent_dir: str, sub_name: str, *, flag: str, overwrite: bool) -> tuple[Path, Path]:
+    """Inspect unresolved submission target before any filesystem writes or deletions."""
     safe_name = validate_sub_name(sub_name, flag=flag)
     parent_resolved = Path(parent_dir).resolve()
-    target = (parent_resolved / safe_name).resolve()
-    if target.parent != parent_resolved:
-        raise ValueError(f"Resolved submission path {target} escapes parent {parent_resolved}")
-    if target.exists():
+    candidate = parent_resolved / safe_name
+    if candidate.parent != parent_resolved:
+        raise ValueError(f"Submission path {candidate} escapes parent {parent_resolved}")
+    # Inspect unresolved path FIRST so symlinks (live or dangling) and regular files are rejected!
+    if candidate.is_symlink():
+        raise ValueError(
+            f"Refusing to use or overwrite symlink submission path: {candidate}"
+        )
+    if candidate.exists():
+        if not candidate.is_dir():
+            raise ValueError(
+                f"Refusing to overwrite non-directory path: {candidate}"
+            )
         if not overwrite:
             raise FileExistsError(
-                f"Submission directory already exists: {target}. Pass --overwrite to replace it."
+                f"Submission directory already exists: {candidate}. Pass --overwrite to replace it."
             )
-        shutil.rmtree(target)
-    target.mkdir(parents=True, exist_ok=True)
-    return str(target)
+    resolved = candidate.resolve()
+    if resolved.parent != parent_resolved or resolved.name != safe_name:
+        raise ValueError(f"Resolved submission path {resolved} escapes parent {parent_resolved}")
+    return parent_resolved, candidate
+
+
+def prepare_submission_root(parent_dir: str, sub_name: str, *, flag: str, overwrite: bool) -> str:
+    """Validate sub_name, verify containment under parent_dir, and prepare target directory safely."""
+    _, candidate = check_submission_root_target(parent_dir, sub_name, flag=flag, overwrite=overwrite)
+    if candidate.exists():
+        shutil.rmtree(candidate)
+    candidate.mkdir(parents=True, exist_ok=True)
+    return str(candidate)
 
 
 def resolve_portfolio_qs_path(qoblib_root: str, po_group: str, po_inst: str) -> str | None:
@@ -102,10 +144,9 @@ def resolve_portfolio_qs_path(qoblib_root: str, po_group: str, po_inst: str) -> 
     return None
 
 
-def compute_expanded_qubo_coeff_range(qs_xz_path: str) -> tuple[int, int]:
-    """Compute exact signed (min, max) of non-zero expanded QUBO coefficients (lin_i and 2*v_ij)."""
-    cmin = None
-    cmax = None
+def compute_expanded_qubo_coeff_stats(qs_xz_path: str) -> tuple[int, int, int]:
+    """Compute exact aggregated (signed_min, signed_max, nnz) of expanded QUBO coefficients (lin_i and 2*v_ij)."""
+    agg: dict[tuple[int, int], int] = {}
     with lzma.open(qs_xz_path, "rt", encoding="utf-8") as f:
         seen_hdr = False
         for line in f:
@@ -116,18 +157,26 @@ def compute_expanded_qubo_coeff_range(qs_xz_path: str) -> tuple[int, int]:
                 seen_hdr = True
                 continue
             toks = s.split()
-            if len(toks) < 3:
-                continue
+            if len(toks) != 3:
+                raise ValueError(f"Malformed .qs entry in {qs_xz_path}: {s!r}")
             i, j, v = int(toks[0]), int(toks[1]), int(toks[2])
             if v == 0:
                 continue
-            coeff = v if i == j else 2 * v
-            if cmin is None or coeff < cmin:
-                cmin = coeff
-            if cmax is None or coeff > cmax:
-                cmax = coeff
-    if cmin is None or cmax is None:
-        return (0, 0)
+            if i == j:
+                key = (i, i)
+                agg[key] = agg.get(key, 0) + v
+            else:
+                key = (i, j) if i < j else (j, i)
+                agg[key] = agg.get(key, 0) + 2 * v
+    nz = [val for val in agg.values() if val != 0]
+    if not nz:
+        return (0, 0, 0)
+    return (min(nz), max(nz), len(nz))
+
+
+def compute_expanded_qubo_coeff_range(qs_xz_path: str) -> tuple[int, int]:
+    """Backward-compatible wrapper returning aggregated signed (min, max) coefficients."""
+    cmin, cmax, _ = compute_expanded_qubo_coeff_stats(qs_xz_path)
     return (cmin, cmax)
 
 
@@ -203,14 +252,16 @@ def build_portfolio_submission(
         )
 
         qs_path = resolve_portfolio_qs_path(qoblib_root, po_group, po_inst)
-        if qs_path is not None:
-            cmin, cmax = compute_expanded_qubo_coeff_range(qs_path)
-            coeff_range = f"{cmin} - {cmax}"
-        else:
-            coeff_range = f"{rec['coeff_min']} - {rec['coeff_max']}"
+        if qs_path is None:
+            raise FileNotFoundError(
+                f"Missing QUBO .qs.xz model file for {po_inst} under {qoblib_root}"
+            )
+        cmin, cmax, nnz_agg = compute_expanded_qubo_coeff_stats(qs_path)
+        coeff_range = f"{cmin} - {cmax}"
 
         is_a010 = rec["instance"].startswith("a010_")
         proved = bool(rec["proved_optimal"])
+        best_obj_int = int(rec["best_obj"])
         if is_a010:
             modeling = "QUBO (exact twin-count layered state formulation)"
             workflow = (
@@ -223,6 +274,7 @@ def build_portfolio_submission(
             succ_thr = "0.0"
             tts_str = f"{float(rec['runtime_s']):.4f}"
             cpu_str = f"{float(rec['runtime_s']):.4f}"
+            opt_bound_str = f"{best_obj_int}.0"
             infeas_str = (
                 f"infeasibility exclusion LB={rec['infeas_lb']}"
                 if "infeas_lb" in rec
@@ -230,8 +282,9 @@ def build_portfolio_submission(
             )
             remarks = (
                 f"Exact global QUBO optimum proved by Twin-Count Layered DP (|S|={rec['state_space']}, "
-                f"T={rec['T']}); {infeas_str}; variable counts and signed Coefficients Range refer to the "
-                "expanded raw QUBO; canonical .sol generated via 06-portfolio/misc/lp_sol_to_canonical.py."
+                f"T={rec['T']}); {infeas_str}; variable counts, # Non-Zero Coefficients, and signed "
+                "Coefficients Range refer to the aggregated expanded raw QUBO; canonical .sol generated "
+                "via 06-portfolio/misc/lp_sol_to_canonical.py."
             )
         else:
             modeling = "QUBO (exact twin-symmetry spectral-shift outer-approximation MILP)"
@@ -244,34 +297,76 @@ def build_portfolio_submission(
             # of the algorithm's own best feasible solution (1/1 for a 1-run deterministic solve).
             succ_runs = 1
             succ_thr = "0.0"
-            tts_str = f"{float(rec['runtime_s']):.4f}" if proved else "N/A"
+            # Per QOBLIB CONTRIBUTING.md, Time to Solution is time to find the best solution;
+            # incumbent discovery timestamps were not logged separately from proof/sweep runtime.
+            tts_str = "N/A"
             # Multi-threaded (4-thread) HiGHS runs report wall-clock in Total Runtime; thread-summed CPU time not logged.
             cpu_str = "N/A"
             T_val = int(rec["T"])
+            infeas_val = float(rec["infeas_lb"])
             oa_dim_note = (
-                f"Variable counts and signed Coefficients Range refer to the expanded raw QUBO "
-                f"(n={rec['n_vars']} binaries); the OA-MILP reformulation uses {T_val * 100} twin-count "
-                f"variables, {(T_val - 1) * 100} L1 transition variables, {T_val} epigraph variables, "
-                "plus 300 binary unary-shift variables per non-PSD period."
+                f"Variable counts, # Non-Zero Coefficients, and signed Coefficients Range refer to the "
+                f"aggregated expanded raw QUBO (n={rec['n_vars']} binaries); the OA-MILP reformulation uses "
+                f"{T_val * 100} twin-count variables, {(T_val - 1) * 100} L1 transition variables, {T_val} "
+                "epigraph variables, plus 300 binary unary-shift variables per non-PSD period."
             )
             if proved:
+                raw_cert_val = min(float(rec["raw_cert_lb"]), infeas_val)
+                raw_cert_dec = floor_bound_decimal(raw_cert_val, 4)
+                # Guard against up to 0.0001 rounding if legacy manifest used round(..., 4)
+                legacy_guard = Decimal("0") if rec.get("bound_is_floored") else Decimal("0.0001")
+                safe_cert_dec = floor_bound_decimal(raw_cert_dec - legacy_guard, 4)
+                safe_margin_dec = safe_cert_dec - Decimal(best_obj_int - 1)
+                if safe_margin_dec < Decimal("0.75") or infeas_val <= best_obj_int:
+                    raise ValueError(
+                        f"Proved a050 record {rec['instance']} fails strict certification guard: "
+                        f"safe_cert_dec={safe_cert_dec}, best_obj={best_obj_int}, infeas_lb={infeas_val}"
+                    )
+                opt_bound_str = f"{best_obj_int}.0"
                 remarks = (
                     f"Global QUBO optimality certified via HiGHS 1.14.0 floating-point OA-MILP dual bound "
                     f"(without an independently replayable exact rational dual certificate; "
-                    f"{rec['oa_rounds']} OA rounds, HiGHS dual LB={rec['raw_cert_lb']}, "
-                    f"margin above UB*-1={rec['strict_margin_above_prev_int']}, "
-                    f"infeasibility exclusion LB={rec['infeas_lb']}). {oa_dim_note}"
+                    f"{rec['oa_rounds']} OA rounds, conservative HiGHS dual LB={safe_cert_dec:.4f}, "
+                    f"margin above UB*-1={safe_margin_dec:.4f}, "
+                    f"infeasibility exclusion LB={format_floored_bound(infeas_val, 1)}; "
+                    f"incumbent timestamp not separately logged, Time to Solution=N/A). {oa_dim_note}"
                 )
             else:
+                raw_open_val = min(float(rec["opt_bound"]), infeas_val)
+                raw_open_dec = floor_bound_decimal(raw_open_val, 4)
+                # Archived manifest open bounds came from legacy round(..., 2) (max upward error 0.005);
+                # subtract a conservative 0.01 guard unless the record was emitted by the floored solver.
+                legacy_open_guard = Decimal("0") if rec.get("bound_is_floored") else Decimal("0.01")
+                safe_open_dec = floor_bound_decimal(raw_open_dec - legacy_open_guard, 4)
+                opt_bound_str = f"{safe_open_dec:.4f}"
                 prev_bqp = rec.get("prev_bqp_obj")
-                primal_note = (
-                    f"Dual-bound-focused run: OA-MILP primal ({rec['best_obj']}) is worse than archived "
-                    f"QOBLIB BKV ({prev_bqp}); incumbent timestamp not separately logged (Time to Solution=N/A)."
-                )
+                uqo_best = rec.get("uqo_best")
+                bkv_candidates = []
+                if prev_bqp is not None:
+                    bkv_candidates.append(int(prev_bqp))
+                if uqo_best is not None:
+                    bkv_candidates.append(-int(uqo_best))
+                if bkv_candidates:
+                    bkv_val = min(bkv_candidates)
+                    if best_obj_int > bkv_val:
+                        primal_note = (
+                            f"Dual-bound-focused run: OA-MILP primal ({best_obj_int}) is worse than archived "
+                            f"QOBLIB BKV ({bkv_val}); incumbent timestamp not separately logged (Time to Solution=N/A)."
+                        )
+                    else:
+                        primal_note = (
+                            f"OA-MILP primal ({best_obj_int}) vs archived QOBLIB BKV ({bkv_val}); "
+                            "incumbent timestamp not separately logged (Time to Solution=N/A)."
+                        )
+                else:
+                    primal_note = (
+                        f"Dual-bound-focused run (primal {best_obj_int}); "
+                        "incumbent timestamp not separately logged (Time to Solution=N/A)."
+                    )
                 remarks = (
                     f"Time-limited Spectral-Shift OA-MILP (HiGHS 1.14.0, 4 threads, {rec['oa_rounds']} OA rounds); "
-                    f"HiGHS floating-point dual lower bound {rec['opt_bound']} strictly tightens 1-hour Gurobi bound "
-                    f"({rec['prev_gur_lb']}); infeasibility exclusion LB={rec['infeas_lb']}. "
+                    f"conservatively floored HiGHS dual lower bound {opt_bound_str} strictly tightens 1-hour Gurobi bound "
+                    f"({rec['prev_gur_lb']}); infeasibility exclusion LB={format_floored_bound(infeas_val, 1)}. "
                     f"{primal_note} {oa_dim_note}"
                 )
 
@@ -281,14 +376,14 @@ def build_portfolio_submission(
             "Affiliation": affiliation,
             "Date": date_str,
             "Reference": reference,
-            "Best Objective Value": f"{float(rec['best_obj']):.1f}",
-            "Optimality Bound": f"{float(rec['opt_bound']):.4f}" if not proved else f"{float(rec['opt_bound']):.1f}",
+            "Best Objective Value": f"{best_obj_int}.0",
+            "Optimality Bound": opt_bound_str,
             "Modeling Approach": modeling,
             "# Decision Variables": str(rec["n_vars"]),
             "# Binary Variables": str(rec["n_vars"]),
             "# Integer Variables": "0",
             "# Continuous Variables": "0",
-            "# Non-Zero Coefficients": str(rec["nnz_raw"]),
+            "# Non-Zero Coefficients": str(nnz_agg),
             "Coefficients Type": "Integer",
             "Coefficients Range": coeff_range,
             "Workflow": workflow,
@@ -335,27 +430,31 @@ def build_portfolio_submission(
             "$\\delta_t = \\max(0, -\\lambda_{\\min}(M_t) + 10^{-3})$ and linearizing the diagonal shift "
             "exactly over $k \\in \\{0, 1, 2, 3\\}$ yields a convex integer quadratic program solved by "
             "Kelley LP cuts and iterative OA-MILP rounds. This certifies optimality on all 16 `l0`/`l1e-6` "
-            "instances (0.63-5.52 s each) and closes all 8 open `l1e-5` instances (4.93-88.12 s each, each "
-            "with a HiGHS dual lower bound exceeding $\\text{UB}^* - 1$ by at least 0.8583 units), while strictly "
-            "tightening the optimality bound over the archived 1-hour Gurobi baseline on all 48/48 open `a050` "
-            "instances (the 40 remaining open $\\lambda \\ge 5 \\times 10^{-5}$ instances run in 25.8-36.7 s each).\n\n"
+            "instances (`results/a050_easy16_certs.json`, 0.63-5.52 s each, margins >= 0.9617) and closes all "
+            "8 open `l1e-5` instances (`results/a050_8_strict_certs.json`, 4.93-88.12 s each, margins >= 0.8583 "
+            "above $\\text{UB}^* - 1$), while strictly tightening the optimality bound over the archived 1-hour "
+            "Gurobi baseline on all 48/48 open `a050` instances (the 40 remaining open $\\lambda \\ge 5 \\times 10^{-5}$ "
+            "instances run in 25.8-36.7 s each, with a conservative `-0.01` downward guard applied to archived "
+            "2-decimal bounds so serialized bounds never round upward).\n\n"
             "## Certification Scope and Open-Instance Primal Disclosure\n\n"
             "- **Certification boundary (`a050`):** The 24 `a050` optimality claims rely on HiGHS 1.14.0 "
-            "floating-point MILP dual bounds (minimum margin `0.8583` above $\\text{UB}^* - 1$ at "
+            "floating-point MILP dual bounds (minimum margin `0.8582` after conservative `-0.0001` rounding guard "
+            "across all 16 `a050_easy16_certs.json` and 8 `a050_8_strict_certs.json` records at "
             "$|\\text{obj}| \\approx 6 \\times 10^5$, together with spectral infeasibility-exclusion bounds "
             "$> \\text{UB}^* + 8.2 \\times 10^6$) without an independently replayable exact rational dual certificate.\n"
             "- **Dual-bound-focused open `a050` entries (40 instances):** All 40 open `a050` OA-MILP primal "
             "solutions are strictly worse than the archived QOBLIB best-known values (13 remain at the all-cash "
             "`-1000`/`-1500` portfolio; primal gaps range from `0.12%` to `5,031%` relative to archived BKVs). "
-            "They are valid, feasible solutions submitted alongside strictly tighter HiGHS dual lower bounds and "
-            "do not overwrite existing best-known primal values.\n"
-            "- **Model and runtime reporting conventions:** CSV `# Decision Variables`, `# Binary Variables`, and "
-            "signed `Coefficients Range` report the expanded raw QUBO (`n = 710` / `1,065` for `a010`; `n = 3,110` / "
-            "`4,665` for `a050`); OA-MILP reformulation dimensions are noted in `Remarks`. Single-threaded `a010` "
-            "runs report `CPU Runtime = Total Runtime`; 4-thread `a050` runs report wall-clock `Total Runtime` and "
-            "`CPU Runtime = N/A` (with `Time to Solution = N/A` on time-limited open runs where per-incumbent "
-            "timestamps were not separately logged). Per QOBLIB `CONTRIBUTING.md`, `# Successful Runs = 1` reflects "
-            "the 1/1 deterministic run matching its own best feasible objective.\n\n"
+            "They are valid, feasible solutions submitted alongside strictly tighter conservatively floored HiGHS "
+            "dual lower bounds and do not overwrite existing best-known primal values.\n"
+            "- **Model and runtime reporting conventions:** CSV `# Decision Variables`, `# Binary Variables`, "
+            "`# Non-Zero Coefficients`, and signed `Coefficients Range` report the aggregated expanded raw QUBO "
+            "(`n = 710` / `1,065` for `a010`; `n = 3,110` / `4,665` for `a050`); OA-MILP reformulation dimensions "
+            "are noted in `Remarks`. Single-threaded `a010` runs report `CPU Runtime = Time to Solution = Total Runtime`; "
+            "4-thread `a050` runs report wall-clock `Total Runtime`, `CPU Runtime = N/A`, and `Time to Solution = N/A` "
+            "(since incumbent discovery timestamps were not logged separately from proof/sweep runtime). Per QOBLIB "
+            "`CONTRIBUTING.md`, `# Successful Runs = 1` reflects the 1/1 deterministic run matching its own best "
+            "feasible objective.\n\n"
             "## Verification\n\n"
             "Every solution was converted to QOBLIB canonical position-line format with "
             "`06-portfolio/misc/lp_sol_to_canonical.py` and verified by `06-portfolio/check` (`check_portfolio`) "
@@ -403,8 +502,10 @@ def build_mis_submission(
     sub_root = prepare_submission_root(sub_parent, sub_name, flag="--mis-dir", overwrite=overwrite)
 
     for rec in mis_recs:
-        inst = rec["instance"]
+        inst = validate_sub_name(str(rec["instance"]), flag="manifest MIS instance")
         inst_out = os.path.join(sub_root, inst)
+        if Path(inst_out).resolve().parent != Path(sub_root).resolve():
+            raise ValueError(f"MIS instance output path {inst_out} escapes {sub_root}")
         os.makedirs(inst_out, exist_ok=True)
 
         # Convert x#i 0/1 witness -> QOBLIB check_stableset 1-based active node index list
@@ -432,26 +533,26 @@ def build_mis_submission(
         mis_qs = os.path.join(
             qoblib_root, "07-independentset", "models", "binary_unconstrained", "qs_files", f"{inst}.qs.xz"
         )
-        if os.path.isfile(mis_qs):
-            cmin, cmax = compute_expanded_qubo_coeff_range(mis_qs)
-            coeff_range = f"{cmin} - {cmax}"
-        else:
-            coeff_range = "-1 - 2"
+        if not os.path.isfile(mis_qs):
+            raise FileNotFoundError(f"Missing MIS QUBO .qs.xz model file: {mis_qs}")
+        cmin, cmax, nnz_agg = compute_expanded_qubo_coeff_stats(mis_qs)
+        coeff_range = f"{cmin} - {cmax}"
 
+        best_obj_int = int(rec["best_obj"])
         row = {
             "Problem": inst,
             "Submitter": submitter,
             "Affiliation": affiliation,
             "Date": date_str,
             "Reference": reference,
-            "Best Objective Value": f"{float(rec['best_obj']):.1f}",
-            "Optimality Bound": f"{float(rec['opt_bound']):.1f}",
+            "Best Objective Value": f"{best_obj_int}.0",
+            "Optimality Bound": f"{best_obj_int}.0",
             "Modeling Approach": "QUBO / Maximum Independent Set (unblocked suffix bitset DP)",
             "# Decision Variables": str(rec["n_vars"]),
             "# Binary Variables": str(rec["n_vars"]),
             "# Integer Variables": "0",
             "# Continuous Variables": "0",
-            "# Non-Zero Coefficients": str(rec["n_vars"] + rec["m_edges"]),
+            "# Non-Zero Coefficients": str(nnz_agg),
             "Coefficients Type": "Integer",
             "Coefficients Range": coeff_range,
             "Workflow": (
@@ -467,15 +568,17 @@ def build_mis_submission(
             "Success Threshold": "0.0",
             "Hardware Specifications": HW_SPEC,
             "Total Runtime": f"{float(rec['runtime_s']):.6f}",
-            "Time to Solution": f"{float(rec['runtime_s']):.6f}",
+            "Time to Solution": "N/A",
             "CPU Runtime": f"{float(rec['runtime_s']):.6f}",
             "GPU Runtime": "N/A",
             "QPU Runtime": "N/A",
             "Other HW Runtime": "N/A",
             "Remarks": (
                 f"Exact global optimum proved via state-merged search with clique-cover bounding "
-                f"(peak DP states={rec['peak_states']}); signed Coefficients Range refers to expanded QUBO "
-                "(-sum x_v + 2 sum_{(u,v) in E} x_u x_v); verified by 07-independentset/check (check_stableset)."
+                f"(peak DP states={rec['peak_states']}); incumbent discovery timestamp not separately "
+                "logged (Time to Solution=N/A); # Non-Zero Coefficients and signed Coefficients Range "
+                "refer to aggregated expanded QUBO (-sum x_v + 2 sum_{(u,v) in E} x_u x_v); "
+                "verified by 07-independentset/check (check_stableset)."
             ),
         }
         csv_path = os.path.join(inst_out, f"{inst}_summary.csv")
@@ -538,6 +641,21 @@ def main():
 
     with open(os.path.join(args.witness_root, "qoblib_witness_manifest.json"), encoding="utf-8") as f:
         manifest = json.load(f)
+
+    # Pre-validate both submission targets before writing any output to avoid half-written state.
+    check_submission_root_target(
+        os.path.join(args.qoblib_root, "06-portfolio", "submissions"),
+        args.portfolio_dir,
+        flag="--portfolio-dir",
+        overwrite=args.overwrite,
+    )
+    if manifest.get("independentset_exact"):
+        check_submission_root_target(
+            os.path.join(args.qoblib_root, "07-independentset", "submissions"),
+            args.mis_dir,
+            flag="--mis-dir",
+            overwrite=args.overwrite,
+        )
     p_root = build_portfolio_submission(
         args.qoblib_root,
         args.witness_root,

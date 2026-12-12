@@ -1,10 +1,6 @@
-=== QOBLIB SUBMISSION VALIDATION LOG (Base: ZIB-AOPT/QOBLIB main 55384509a6) ===
+=== QOBLIB Official Validation Log (regenerated 2026-12-11 off ZIB-AOPT/QOBLIB main 55384509a6) ===
 
->>> 1. 06-portfolio/submissions/20261211_TwinDP_SpectralOA_BernalGusev
-   Building qoblib-tools @ file:///tmp/qoblib-regen-issue4/misc
-      Built qoblib-tools @ file:///tmp/qoblib-regen-issue4/misc
-Uninstalled 1 package in 2ms
-Installed 1 package in 3ms
+--- 06-portfolio: qoblib-check-submission --generate-readme --strict-problem-match ---
 =============================
 [po_a010_t10_orig_b004_l0] OK
 =============================
@@ -1160,7 +1156,7 @@ INFO: Checker ran successfully for solution po_a050_t15_s02_b020_l5e-5_solution.
 Summary: 128/128 instances passed, 0 failed.
 Overall: OK
 
->>> 2. 07-independentset/submissions/20261211_BitsetDP_BernalGusev
+--- 07-independentset: qoblib-check-submission --generate-readme --strict-problem-match ---
 ========================
 [aves-sparrow-social] OK
 ========================
@@ -1434,5 +1430,5 @@ INFO: Checker ran successfully for solution sloane_2dc_128_solution.sol.
 Summary: 30/30 instances passed, 0 failed.
 Overall: OK
 
->>> 3. qoblib-check-bkv --warn-only --base main --head HEAD
+--- qoblib-check-bkv --warn-only --base 55384509a6 --head HEAD ---
 Best-known-value check passed.

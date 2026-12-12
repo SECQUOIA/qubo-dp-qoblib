@@ -205,6 +205,58 @@ class TestIssue4StructuralVerification(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "budget slack slot .* non-zero quadratic"):
             self._parse_text(build_synthetic_portfolio_qs(mutate=mut_q))
 
+    def test_valid_single_period_t1_and_duplicate_entry_aggregation(self):
+        # Single period T == 1 and duplicate off-diagonal entries summing to exact expected values
+        txt_t1 = build_synthetic_portfolio_qs(T=1)
+        inst = self._parse_text(txt_t1)
+        self.assertEqual(inst.T, 1)
+        self.assertEqual(inst.cross_q.shape, (0, inst.G))
+
+        # Duplicate entry splitting: split first non-zero off-diagonal line into two half-entries
+        lines = txt_t1.splitlines()
+        new_lines = []
+        split_done = False
+        for ln in lines:
+            if not split_done and ln and not ln.startswith("#"):
+                parts = ln.split()
+                if len(parts) == 3 and parts[0] != parts[1]:
+                    v = int(parts[2])
+                    if v % 2 == 0 and v != 0:
+                        new_lines.append(f"{parts[0]} {parts[1]} {v // 2}")
+                        new_lines.append(f"{parts[0]} {parts[1]} {v // 2}")
+                        split_done = True
+                        continue
+            new_lines.append(ln)
+        self.assertTrue(split_done)
+        # Update declared entry count in header
+        for idx, ln in enumerate(new_lines):
+            if ln and not ln.startswith("#"):
+                n_s, m_s = ln.split()
+                new_lines[idx] = f"{n_s} {int(m_s) + 1}"
+                break
+        inst_dup = self._parse_text("\n".join(new_lines) + "\n")
+        self.assertEqual(inst_dup.T, 1)
+        self.assertEqual(inst_dup.infeas_lb, inst.infeas_lb)
+
+    def test_infeas_branch_caps_global_qubo_lower_bound(self):
+        """Regression for Round-1 B2: global QUBO LB must be min(L_OA, L_infeas)."""
+        # Build 1-period n_assets=50 synthetic instance where infeasible point beats feasible optimum:
+        # B=4, C=10, huge negative non-penalty asset linear (-2e6 on all 300 asset slots -> -6e8 << -P7).
+        def mut_huge_neg(lin, Q, bsz, n_asset_slots, y_slots, s2_slots):
+            for i in range(n_asset_slots):
+                lin[i] -= 2_000_000
+
+        txt = build_synthetic_portfolio_qs(T=1, n_assets=50, B_MAX=4, C_CASH=10, mutate=mut_huge_neg)
+        with tempfile.TemporaryDirectory() as td:
+            qs_p = Path(td) / "infeas_beats.qs"
+            qs_p.write_text(txt, encoding="utf-8")
+            import portfolio_a050_exact_oa as oa
+            res = oa.solve_a050_exact_oa(str(qs_p), time_lim_total=10.0, threads=4)
+            # Infeasible bound is strictly below OA feasible bound: global cert_lb must be capped at infeas_lb!
+            self.assertLess(res["infeas_lb"], res["oa_lb"])
+            self.assertLessEqual(res["cert_lb"], res["infeas_lb"] + 0.1)
+            self.assertFalse(res["closed"])
+
     def test_rejects_cash_slack_non_proportional_and_quadratic(self):
         def mut_prop(lin, Q, bsz, n_asset_slots, y_slots, s2_slots):
             s_idx = y_slots[1][0]  # weight 2
@@ -223,15 +275,28 @@ class TestIssue4StructuralVerification(unittest.TestCase):
 
 class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
     def test_floor_bound_toward_negative_infinity(self):
+        from decimal import Decimal
         # Negative values must floor away from 0 (more negative), never round toward 0!
         self.assertEqual(common.floor_bound(-417944.6401, 2), -417944.65)
         self.assertEqual(common.floor_bound(-478956.00001, 4), -478956.0001)
         self.assertEqual(common.floor_bound(-100.0, 2), -100.0)
         self.assertEqual(common.floor_bound(12.3499, 2), 12.34)
+        # Exact binary float Decimal(val) flooring never rounds upward even by < 1 ULP:
+        # binary64(-594866.1417) is -594866.1417000000365..., so exact flooring yields -594866.1418.
+        v = -417944.64
+        self.assertLessEqual(Decimal(str(common.floor_bound(v, 4))), Decimal(v))
+        self.assertEqual(common.floor_bound_decimal(-594866.1417, 4), Decimal("-594866.1418"))
+        # Exact Decimal margin arithmetic preserves 0.8583 instead of losing 0.0001 to float subtraction:
+        # float(-594866.14169) floors to Decimal("-594866.1417"), and Decimal subtraction gives exact 0.8583!
+        cert_dec = common.floor_bound_decimal(-594866.14169, 4)
+        self.assertEqual(cert_dec, Decimal("-594866.1417"))
+        self.assertEqual(cert_dec - Decimal(-594867), Decimal("0.8583"))
+        # Generator conservatively floors unproved bounds
+        self.assertEqual(gen.format_floored_bound(-417944.64004, 4), "-417944.6401")
 
     def test_validate_sub_name_and_safe_overwrite_guard(self):
         self.assertEqual(gen.validate_sub_name("20261211_TwinDP_SpectralOA_BernalGusev"), "20261211_TwinDP_SpectralOA_BernalGusev")
-        for bad in ("", ".", "..", "../escape", "a/b", "a\\b", "/tmp/evil", "bad name"):
+        for bad in ("", ".", "..", "../escape", "a/b", "a\\b", "/tmp/evil", "bad name", "trailing_nl\n"):
             with self.assertRaises(ValueError, msg=f"Should reject {bad!r}"):
                 gen.validate_sub_name(bad)
 
@@ -245,7 +310,172 @@ class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
             gen.prepare_submission_root(tmpdir, "valid_sub", flag="--portfolio-dir", overwrite=True)
             self.assertFalse(sentinel.exists())
 
+            # Round-1 B1: symlink to sibling directory must NEVER be deleted via --overwrite!
+            sibling = Path(tmpdir) / "existing_sibling"
+            sibling.mkdir()
+            sib_keep = sibling / "precious.txt"
+            sib_keep.write_text("do not delete", encoding="utf-8")
+            sym = Path(tmpdir) / "sym_sub"
+            sym.symlink_to(sibling)
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                gen.prepare_submission_root(tmpdir, "sym_sub", flag="--portfolio-dir", overwrite=True)
+            self.assertTrue(sib_keep.exists())
+
+            # Dangling symlink must also be rejected even with overwrite=False
+            dangling = Path(tmpdir) / "dangling_sub"
+            dangling.symlink_to(Path(tmpdir) / "nonexistent_target")
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                gen.prepare_submission_root(tmpdir, "dangling_sub", flag="--portfolio-dir", overwrite=False)
+
+            # Regular file collision must raise ValueError cleanly (never NotADirectoryError)
+            reg_file = Path(tmpdir) / "README.md"
+            reg_file.write_text("hello", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "non-directory"):
+                gen.prepare_submission_root(tmpdir, "README.md", flag="--portfolio-dir", overwrite=True)
+            self.assertTrue(reg_file.exists())
+
+    def test_mocked_highs_invalid_status_and_none_bound_cli_formatting(self):
+        """Regression for Round-1 B4: invalid HiGHS statuses produce cert_lb=None and format cleanly as N/A."""
+        from unittest import mock
+        import highspy
+        import certify_a050_8 as cert
+        import portfolio_a050_exact_oa as oa
+        import sweep_a050_all48 as sweep
+
+        class FakeInfo:
+            objective_function_value = 12345.0
+            mip_dual_bound = 12345.0
+
+        class FakeSol:
+            col_value = []
+
+        class FakeHighs:
+            def __init__(self):
+                self._ncols = 0
+
+            def setOptionValue(self, *args, **kwargs):
+                pass
+
+            def passModel(self, lp):
+                self._ncols = lp.num_col_
+
+            def addCol(self, *args, **kwargs):
+                self._ncols += 1
+
+            def addRow(self, *args, **kwargs):
+                pass
+
+            def changeColIntegrality(self, *args, **kwargs):
+                pass
+
+            def run(self):
+                pass
+
+            def getModelStatus(self):
+                return highspy.HighsModelStatus.kModelError
+
+            def getInfo(self):
+                return FakeInfo()
+
+            def getSolution(self):
+                return FakeSol()
+
+        txt = build_synthetic_portfolio_qs(T=1, n_assets=50, B_MAX=4, C_CASH=10)
+        with tempfile.TemporaryDirectory() as td:
+            qs_dir = Path(td) / "06-portfolio" / "models" / "unconstrained_quadratic_optimization" / "qs_files"
+            qs_dir.mkdir(parents=True)
+            qs_p = qs_dir / "mock.qs"
+            qs_p.write_text(txt, encoding="utf-8")
+            with mock.patch.object(highspy, "Highs", FakeHighs):
+                r_cert = cert.certify_one("mock.qs", -100, -200.0, tlim=1.0, qoblib_root=td)
+                self.assertIsNone(r_cert["cert_lb"])
+                self.assertIsNone(r_cert["margin_above_prev_int"])
+                self.assertFalse(r_cert["strictly_proved"])
+                line = cert.format_cert_summary_line(r_cert)
+                self.assertIn("N/A", line)
+
+                r_oa = oa.solve_a050_exact_oa(str(qs_p), time_lim_total=1.0, threads=1)
+                self.assertIsNone(r_oa["cert_lb"])
+                self.assertIsNone(r_oa["ceil_lb"])
+                self.assertFalse(r_oa["closed"])
+
+                # Also verify sweep_a050_all48 returns consistent floored cert_lb / ceil_lb / closed
+                with mock.patch.object(sweep, "QOBLIB", td):
+                    r_sw = sweep.solve_one(("mock.qs", -100, "TIME_LIMIT", -200.0, 100, 1.0, 1))
+                self.assertIsNone(r_sw["cert_lb"])
+                self.assertFalse(r_sw["closed"])
+                self.assertFalse(r_sw["beats_gur_lb"])
+
+    def test_ceil_lb_and_closed_never_contradict_floored_cert_lb(self):
+        """Regression for Round-1 B4: if HiGHS LB is UB - 0.995, cert_lb floors below UB - 0.995 and closed=False."""
+        from unittest import mock
+        import highspy
+        import portfolio_a050_exact_oa as oa
+
+        txt = build_synthetic_portfolio_qs(T=1, n_assets=50, B_MAX=4, C_CASH=10)
+        inst = self._parse_text_helper(txt, n_assets=50)
+        ub_zero = inst.eval_raw_from_k(common.np.zeros((inst.T, inst.G), dtype=int), raise_on_infeasible=False)
+        target_dual = (ub_zero - 0.995) - inst.const_term
+
+        class FakeInfo:
+            objective_function_value = target_dual
+            mip_dual_bound = target_dual
+
+        class FakeSol:
+            def __init__(self, n):
+                self.col_value = [0.0] * n
+
+        class FakeHighs:
+            def __init__(self):
+                self._ncols = 0
+                self._mip = False
+
+            def setOptionValue(self, *args, **kwargs):
+                pass
+
+            def passModel(self, lp):
+                self._ncols = lp.num_col_
+
+            def addCol(self, *args, **kwargs):
+                self._ncols += 1
+
+            def addRow(self, *args, **kwargs):
+                pass
+
+            def changeColIntegrality(self, *args, **kwargs):
+                self._mip = True
+
+            def run(self):
+                pass
+
+            def getModelStatus(self):
+                return highspy.HighsModelStatus.kOptimal
+
+            def getInfo(self):
+                return FakeInfo()
+
+            def getSolution(self):
+                return FakeSol(self._ncols)
+
+        with tempfile.TemporaryDirectory() as td:
+            qs_p = Path(td) / "border.qs"
+            qs_p.write_text(txt, encoding="utf-8")
+            with mock.patch.object(highspy, "Highs", FakeHighs):
+                r = oa.solve_a050_exact_oa(str(qs_p), time_lim_total=5.0, threads=1)
+            self.assertFalse(r["closed"])
+            self.assertLessEqual(r["cert_lb"], ub_zero - 0.995)
+
+    def _parse_text_helper(self, text: str, n_assets: int = 50):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "tmp.qs"
+            p.write_text(text, encoding="utf-8")
+            return common.parse_and_verify_a050_qubo(str(p), n_assets=n_assets)
+
     def test_submission_artifacts_clean_of_placeholders_and_mismatches(self):
+        import csv
+        import io
+        import json
+
         files_to_check = [
             REPO_ROOT / "qoblib-submission" / "generate_qoblib_submission.py",
             REPO_ROOT / "qoblib-submission" / "PR_BODY.md",
@@ -258,7 +488,9 @@ class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
             self.assertNotIn("without branch-and-bound search", txt, msg=f"Stale B&B claim in {fp.name}")
             self.assertNotIn("mip_abs_gap = 0.20", txt, msg=f"Stale mip_abs_gap in {fp.name}")
             self.assertNotIn("mip_abs_gap=0.20", txt, msg=f"Stale mip_abs_gap in {fp.name}")
+            self.assertNotIn('"mip_abs_gap", 0.20', txt, msg=f"Stale setOptionValue 0.20 in {fp.name}")
             self.assertNotIn("20261207", txt, msg=f"Stale 20261207 date in {fp.name}")
+            self.assertNotIn("2026-12-07", txt, msg=f"Stale 2026-12-07 ISO date in {fp.name}")
             self.assertNotIn("Dec 7", txt, msg=f"Stale Dec 7 reference in {fp.name}")
 
         patch_path = REPO_ROOT / "qoblib-submission" / "qoblib_submission.patch.gz"
@@ -268,10 +500,56 @@ class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
         self.assertNotIn("without branch-and-bound search", patch_txt)
         self.assertNotIn("mip_abs_gap = 0.20", patch_txt)
         self.assertNotIn("20261207", patch_txt)
+        self.assertNotIn("2026-12-07", patch_txt)
         self.assertIn("20261211_TwinDP_SpectralOA_BernalGusev", patch_txt)
         self.assertIn("20261211_BitsetDP_BernalGusev", patch_txt)
         self.assertIn("without an independently replayable exact rational dual certificate", patch_txt)
         self.assertIn("Dual-bound-focused", patch_txt)
+
+        # Parse every *_summary.csv added in qoblib_submission.patch.gz and verify conservative bounds!
+        manifest = json.loads((REPO_ROOT / "witnesses" / "qoblib" / "qoblib_witness_manifest.json").read_text(encoding="utf-8"))
+        manifest_by_live = {}
+        for rec in manifest["portfolio_a010"] + manifest["portfolio_a050"]:
+            _, po_inst, _, _, _ = gen.to_live_portfolio_names(rec["instance"], rec["group"])
+            manifest_by_live[po_inst] = rec
+        for rec in manifest["independentset_exact"]:
+            manifest_by_live[rec["instance"]] = rec
+
+        csv_rows = {}
+        cur_csv = None
+        cur_lines = []
+        for ln in patch_txt.splitlines():
+            if ln.startswith("+++ b/"):
+                if cur_csv and cur_lines:
+                    rows = list(csv.DictReader(io.StringIO("\n".join(cur_lines))))
+                    self.assertEqual(len(rows), 1, cur_csv)
+                    csv_rows[rows[0]["Problem"]] = rows[0]
+                path_b = ln[6:]
+                cur_csv = path_b if path_b.endswith("_summary.csv") else None
+                cur_lines = []
+            elif cur_csv is not None and ln.startswith("+") and not ln.startswith("+++"):
+                cur_lines.append(ln[1:])
+        if cur_csv and cur_lines:
+            rows = list(csv.DictReader(io.StringIO("\n".join(cur_lines))))
+            self.assertEqual(len(rows), 1, cur_csv)
+            csv_rows[rows[0]["Problem"]] = rows[0]
+
+        self.assertEqual(len(csv_rows), 158)  # 128 portfolio + 30 MIS
+        for prob, row in csv_rows.items():
+            rec = manifest_by_live[prob]
+            self.assertEqual(row["Date"], "2026-12-11")
+            bov = float(row["Best Objective Value"])
+            ob = float(row["Optimality Bound"])
+            if rec.get("proved_optimal", True):
+                self.assertEqual(ob, bov, f"Proved row {prob} OB={ob} != BOV={bov}")
+            else:
+                # Open a050 row must be strictly <= archived round(...,2) bound - 0.0099 (conservative floor!)
+                self.assertLessEqual(ob, float(rec["opt_bound"]) - 0.0099, f"Open row {prob} OB={ob} not conservatively guarded")
+                self.assertEqual(row["Time to Solution"], "N/A")
+            # Signed range format must be "<neg_int> - <pos_int>" (negative min for all portfolio & MIS QUBOs)
+            cmin_s, cmax_s = row["Coefficients Range"].split(" - ")
+            self.assertLess(int(cmin_s), 0, f"Expected negative signed min coeff for {prob}: {row['Coefficients Range']}")
+            self.assertGreater(int(cmax_s), 0, f"Expected positive signed max coeff for {prob}: {row['Coefficients Range']}")
 
         pr_body = (REPO_ROOT / "qoblib-submission" / "PR_BODY.md").read_text(encoding="utf-8")
         self.assertIn("without an independently replayable exact rational dual certificate", pr_body)
