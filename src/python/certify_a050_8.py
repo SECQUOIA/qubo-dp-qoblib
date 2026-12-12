@@ -1,17 +1,23 @@
-import os, json, time, glob, csv
+import argparse, os, json, time, glob, csv
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
 import numpy as np
 import highspy
 import sys
-sys.path.insert(0, "/home/bernalde/.gemini/antigravity/brain/d0e3815c-3791-4c5f-8bb4-654ab12b2349/scratch")
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parents[1]
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
 import sweep_a050_all48 as sw
 
 # Monkey-tighten mip_abs_gap in a clean wrapper that certifies LB > UB - 0.25 (at least 0.75-unit margin above UB - 1!)
-def certify_one(rel, qob_obj, gur_lb, tlim=120.0):
+def certify_one(rel, qob_obj, gur_lb, tlim=120.0, qoblib_dir=None):
     # Read source and modify solve_one logic with mip_abs_gap=0.20 and exact ceiling check at -0.25!
     import lzma
     from scipy.linalg import eigvalsh
-    path = os.path.join(sw.QOBLIB, "06-portfolio/models/unconstrained_quadratic_optimization/qs_files", rel)
+    qoblib_root = qoblib_dir or sw.QOBLIB or os.environ.get("QOBLIB_DIR", "")
+    path = sw.resolve_portfolio_qs_path(qoblib_root, rel)
     t0 = time.perf_counter()
     offset = 0
     with lzma.open(path, "rt") as f:
@@ -262,24 +268,33 @@ def certify_one(rel, qob_obj, gur_lb, tlim=120.0):
     }
 
 if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description="Strict 0.75-unit-margin certification of the 8 l=1e-5 open a050 instances.")
+    ap.add_argument("--qoblib-dir", default=os.environ.get("QOBLIB_DIR"), required=not bool(os.environ.get("QOBLIB_DIR")), help="Path to local QOBLIB checkout")
+    ap.add_argument("--out-json", default=str(REPO_ROOT / "results" / "a050_8_strict_certs.json"), help="Output JSON path")
+    ap.add_argument("--time-limit", type=float, default=120.0)
+    ap.add_argument("--workers", type=int, default=4)
+    args = ap.parse_args()
+    sw.QOBLIB = args.qoblib_dir
+
     targets = [
-        ("a050_t10_orig_b020/uqo_a050_t10_orig_b020_l0.00001.qs.xz", -478956, -486617.2),
-        ("a050_t10_s00_b020/uqo_a050_t10_s00_b020_l0.00001.qs.xz",   -484396, -525581.7),
-        ("a050_t10_s01_b020/uqo_a050_t10_s01_b020_l0.00001.qs.xz",   -402742, -423770.9),
-        ("a050_t10_s02_b020/uqo_a050_t10_s02_b020_l0.00001.qs.xz",   -594866, -608187.5),
-        ("a050_t15_orig_b020/uqo_a050_t15_orig_b020_l0.00001.qs.xz", -736833, -736919.0),
-        ("a050_t15_s00_b020/uqo_a050_t15_s00_b020_l0.00001.qs.xz",   -819899, -887265.4),
-        ("a050_t15_s01_b020/uqo_a050_t15_s01_b020_l0.00001.qs.xz",   -626762, -677225.0),
-        ("a050_t15_s02_b020/uqo_a050_t15_s02_b020_l0.00001.qs.xz",   -830838, -833108.3),
+        ("a050_t10_orig_b020/uqo_a050_t10_orig_b020_l1e-5.qs.xz", -478956, -486617.2),
+        ("a050_t10_s00_b020/uqo_a050_t10_s00_b020_l1e-5.qs.xz",   -484396, -525581.7),
+        ("a050_t10_s01_b020/uqo_a050_t10_s01_b020_l1e-5.qs.xz",   -402742, -423770.9),
+        ("a050_t10_s02_b020/uqo_a050_t10_s02_b020_l1e-5.qs.xz",   -594866, -608187.5),
+        ("a050_t15_orig_b020/uqo_a050_t15_orig_b020_l1e-5.qs.xz", -736833, -736919.0),
+        ("a050_t15_s00_b020/uqo_a050_t15_s00_b020_l1e-5.qs.xz",   -819899, -887265.4),
+        ("a050_t15_s01_b020/uqo_a050_t15_s01_b020_l1e-5.qs.xz",   -626762, -677225.0),
+        ("a050_t15_s02_b020/uqo_a050_t15_s02_b020_l1e-5.qs.xz",   -830838, -833108.3),
     ]
-    print("Strict 0.75-unit-margin certification of ALL 8 l=0.00001 open a050 instances...", flush=True)
+    print("Strict 0.75-unit-margin certification of ALL 8 l=1e-5 open a050 instances...", flush=True)
     out = []
-    with ProcessPoolExecutor(max_workers=4) as ex:
-        futs = [ex.submit(certify_one, r, q, g, 120.0) for r, q, g in targets]
+    with ProcessPoolExecutor(max_workers=args.workers) as ex:
+        futs = [ex.submit(certify_one, r, q, g, args.time_limit, args.qoblib_dir) for r, q, g in targets]
         for fut in as_completed(futs):
             r = fut.result(); out.append(r)
             print(f"  CERT {r['name']:40s} | n={r['n']} | LB={r['cert_lb']:11.3f} | RAW_UB={r['raw_ub']:8d} (QOB={r['qob_obj']:8d}) | margin_vs_(opt-1)=+{r['margin_above_prev_int']:.3f} | infeas_lb=+{r['infeas_lb']/1e6:.2f}M | strict={r['strictly_proved']} | {r['sec']:.1f}s", flush=True)
     out.sort(key=lambda x: x["name"])
-    with open(f"{sw.SCR}/a050_8_strict_certs.json", "w") as f:
+    os.makedirs(os.path.dirname(os.path.abspath(args.out_json)), exist_ok=True)
+    with open(args.out_json, "w", encoding="utf-8") as f:
         json.dump(out, f, indent=2)
     print(f"STRICTLY PROVED: {sum(1 for r in out if r['strictly_proved'])} / 8", flush=True)

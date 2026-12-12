@@ -3,17 +3,22 @@
 Safe, single-instance-locked, memory-bounded launcher for the 3,975-instance
 QUBOLib + QOBLIB Raw vs. Strong vs. Weak DP sweep.
   - Exclusive fcntl.flock lock prevents duplicate launchers.
+  - Validates solver binary SHA-256 and sweep hyperparameters on resume so mixed
+    configurations are never silently merged (unless --force-resume is passed).
   - Preserves & deduplicates all previously completed valid JSONL records.
   - Runs 6 workers (staggered 2s startup, --heap-size-hint=800M, GC + malloc_trim).
   - Live /proc/meminfo watchdog throttles (SIGSTOP/SIGCONT) if MemAvailable < 7 GiB
     and aborts cleanly if < 3.5 GiB; cleans up all children on exit/SIGTERM.
 """
+import argparse
 import atexit
 import csv
 import fcntl
 import glob
+import hashlib
 import json
 import os
+from pathlib import Path
 import random
 import signal
 import subprocess
@@ -21,253 +26,369 @@ import sys
 import time
 from collections import Counter
 
-SCRATCH = "/home/bernalde/.gemini/antigravity/brain/d0e3815c-3791-4c5f-8bb4-654ab12b2349/scratch"
-CENSUS_TSV = "/home/bernalde/repos/qubo-preprocessing-benchmarks/paper/data/followup_census_20261104/frozen_inputs/census_all_9294.tsv"
-H5_PATH = "/home/bernalde/.julia/artifacts/db23630c10bf992c60033093eb46067fad78ccaa/archive.h5"
-DP_BIN = os.path.join(SCRATCH, "qubo_dp_unified")
-WORKER_JL = os.path.join(SCRATCH, "run_qubolib_dp_worker.jl")
-PROJ = "/home/bernalde/repos/qubo-preprocessing-benchmarks"
-RUN_DIR = os.path.join(SCRATCH, "qubolib_dp_sweep")
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CONFIG_FILENAME = "sweep_run_config.json"
 
-NUM_SHARDS = 6
-PREP_BUDGET = "5.0"
-VE_MAX_W = "22"
-PRUNED_MAX_FW = "48"
-WMB_WB = "10"
-MAX_STATES = "500000"
-DP_TL = "6.0"
-SAVE_WITNESS = "1"
 
-os.makedirs(RUN_DIR, exist_ok=True)
+def sha256_file(path: str | Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1 << 20)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
 
-# 1. Single-instance exclusive lock
-lock_path = os.path.join(RUN_DIR, "sweep.lock")
-lock_fd = open(lock_path, "w")
-try:
-    fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-except BlockingIOError:
-    print("ERROR: Another launch_qubolib_dp_sweep.py is already running; refusing duplicate launch.", file=sys.stderr, flush=True)
-    sys.exit(2)
-lock_fd.write(f"{os.getpid()}\n")
-lock_fd.flush()
 
-# 2. Preserve & deduplicate any valid records from prior partial shards
-preserved_path = os.path.join(RUN_DIR, "preserved_completed.jsonl")
-preserved = {}
-for p in sorted(glob.glob(os.path.join(RUN_DIR, "*.jsonl"))):
-    with open(p, "r") as f:
-        for line in f:
-            s = line.strip()
-            if not s:
-                continue
-            try:
-                obj = json.loads(s)
-                iid = int(obj["instance_id"])
-                if iid not in preserved and "raw" in obj and "strong" in obj and "weak" in obj:
-                    preserved[iid] = s
-            except Exception:
-                pass
+def build_run_config(
+    *,
+    dp_bin: str,
+    worker_jl: str,
+    prep_budget: str,
+    ve_max_w: str,
+    pruned_max_fw: str,
+    wmb_wb: str,
+    max_states: str,
+    dp_tl: str,
+    save_witness: str,
+) -> dict:
+    return {
+        "dp_bin_sha256": sha256_file(dp_bin),
+        "worker_jl_sha256": sha256_file(worker_jl),
+        "prep_budget": str(prep_budget),
+        "ve_max_w": str(ve_max_w),
+        "pruned_max_fw": str(pruned_max_fw),
+        "wmb_wb": str(wmb_wb),
+        "max_states": str(max_states),
+        "dp_tl": str(dp_tl),
+        "save_witness": str(save_witness),
+    }
 
-# Rewrite preserved_completed.jsonl cleanly and remove old shard files
-tmp_pres = preserved_path + ".tmp"
-with open(tmp_pres, "w") as f:
-    for iid in sorted(preserved):
-        f.write(preserved[iid] + "\n")
-os.replace(tmp_pres, preserved_path)
 
-for p in glob.glob(os.path.join(RUN_DIR, "shard_*")):
-    os.remove(p)
-
-# 3. Build full 3,975-instance cohort
-rows = list(csv.DictReader(open(CENSUS_TSV), delimiter="\t"))
-selected = []
-arxiv_extra = Counter()
-by_col = Counter()
-for r in rows:
-    col = r["collection"]
-    fam = r["family"]
-    n = int(r["n_orig"])
-    m = int(r["m_orig"])
-    nw = int(r["historical_n_weak"])
-    deg = 2.0 * m / max(1, n)
-    keep = False
-    if col in ("minlplib", "qplib", "qoblib"):
-        keep = True
-    elif col == "mqlib":
-        if (
-            nw <= 600
-            or deg <= 12.0
-            or fam in (
-                "SteinLib", "GlasgowIsomorphism", "ImageSegmentation", "BiqMac",
-                "GKA", "OR-Library", "Beasley", "Rudy", "Dharwadker", "DIMACS",
-                "Literature", "TSPLIB95", "spin-glass", "torus",
+def validate_or_write_resume_config(
+    run_dir: str | Path,
+    current_config: dict,
+    *,
+    has_prior_records: bool,
+    force_resume: bool = False,
+) -> None:
+    """Ensure resumed sweep runs match prior solver binary hashes and hyperparameters."""
+    cfg_path = Path(run_dir) / CONFIG_FILENAME
+    if cfg_path.is_file():
+        prior = json.loads(cfg_path.read_text(encoding="utf-8"))
+        mismatches = {
+            k: (prior.get(k), current_config.get(k))
+            for k in sorted(set(prior) | set(current_config))
+            if prior.get(k) != current_config.get(k)
+        }
+        if mismatches and not force_resume:
+            details = ", ".join(f"{k}: prior={v[0]!r} vs current={v[1]!r}" for k, v in mismatches.items())
+            raise RuntimeError(
+                f"Refusing to resume in {run_dir}: solver binary or sweep configuration changed "
+                f"({details}). Pass --force-resume to override."
             )
-        ):
-            keep = True
-    elif col.startswith("arXiv"):
-        if n <= 64:
-            keep = True
-        elif col == "arXiv-1903-10928-3r3x" and n in (80, 96, 128) and arxiv_extra[(col, n)] < 5:
-            keep = True
-            arxiv_extra[(col, n)] += 1
-        elif col == "arXiv-1903-10928-5r5x" and n == 96 and arxiv_extra[(col, n)] < 5:
-            keep = True
-            arxiv_extra[(col, n)] += 1
-    if keep:
-        selected.append((n, int(r["instance_id"]), col, fam))
-        by_col[col] += 1
+    elif has_prior_records and not force_resume:
+        raise RuntimeError(
+            f"Refusing to resume in {run_dir}: found existing completed JSONL records without "
+            f"{CONFIG_FILENAME} provenance metadata. Pass --force-resume to override."
+        )
+    tmp_cfg = cfg_path.with_suffix(".json.tmp")
+    tmp_cfg.write_text(json.dumps(current_config, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp_cfg, cfg_path)
 
-cohort_manifest = os.path.join(RUN_DIR, "cohort_ids.tsv")
-with open(cohort_manifest, "w") as f:
-    f.write("instance_id\tn_orig\tcollection\tfamily\n")
-    for n, iid, col, fam in sorted(selected, key=lambda t: (-t[0], t[1])):
-        f.write(f"{iid}\t{n}\t{col}\t{fam}\n")
 
-remaining = [item for item in selected if item[1] not in preserved]
-remaining.sort(key=lambda t: (-t[0], t[1]))
-shards = [[] for _ in range(NUM_SHARDS)]
-for idx, item in enumerate(remaining):
-    block = idx // NUM_SHARDS
-    slot = idx % NUM_SHARDS
-    s = slot if (block % 2 == 0) else (NUM_SHARDS - 1 - slot)
-    shards[s].append(item[1])
-
-rng = random.Random(20261206)
-for s in range(NUM_SHARDS):
-    rng.shuffle(shards[s])
-
-print(
-    f"Cohort={len(selected)}, preserved={len(preserved)}, remaining={len(remaining)} across {NUM_SHARDS} shards -> {dict(sorted(by_col.items()))}",
-    flush=True,
-)
-
-# 4. Clean child tracking & signal handling (each child in its own process group)
-active_procs = []  # list of [s, Popen, logf, out_path, target_cnt, paused_bool]
-
-def cleanup_children():
-    for entry in active_procs:
-        p = entry[1]
-        if p.poll() is None:
-            try:
-                os.killpg(p.pid, signal.SIGTERM)
-            except Exception:
-                pass
-    time.sleep(0.5)
-    for entry in active_procs:
-        p = entry[1]
-        if p.poll() is None:
-            try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except Exception:
-                pass
-
-atexit.register(cleanup_children)
-
-def handle_sig(signum, frame):
-    cleanup_children()
-    sys.exit(128 + signum)
-
-signal.signal(signal.SIGTERM, handle_sig)
-signal.signal(signal.SIGINT, handle_sig)
-
-def mem_avail_gib():
-    with open("/proc/meminfo") as f:
+def mem_avail_gib() -> float:
+    with open("/proc/meminfo", encoding="utf-8") as f:
         for line in f:
             if line.startswith("MemAvailable:"):
                 return int(line.split()[1]) / (1024.0 * 1024.0)
     return 100.0
 
-env = os.environ.copy()
-env["OPENBLAS_NUM_THREADS"] = "1"
-env["OMP_NUM_THREADS"] = "1"
-env["MKL_NUM_THREADS"] = "1"
-env["JULIA_NUM_THREADS"] = "1"
 
-t0 = time.time()
-for s in range(NUM_SHARDS):
-    if not shards[s]:
-        continue
-    ids_path = os.path.join(RUN_DIR, f"shard_{s:02d}_ids.txt")
-    out_path = os.path.join(RUN_DIR, f"shard_{s:02d}.jsonl")
-    log_path = os.path.join(RUN_DIR, f"shard_{s:02d}.log")
-    with open(ids_path, "w") as f:
-        for iid in shards[s]:
-            f.write(f"{iid}\n")
-    cmd = [
-        "julia", "+1.10", "--heap-size-hint=800M", f"--project={PROJ}", WORKER_JL,
-        H5_PATH, DP_BIN, ids_path, out_path,
-        PREP_BUDGET, VE_MAX_W, PRUNED_MAX_FW, WMB_WB, MAX_STATES, DP_TL, SAVE_WITNESS,
-    ]
-    logf = open(log_path, "w")
-    p = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, env=env, start_new_session=True)
-    active_procs.append([s, p, logf, out_path, len(shards[s]), False])
-    print(f"Launched shard {s:02d} ({len(shards[s])} remaining, pid={p.pid}, avail={mem_avail_gib():.1f}GiB)", flush=True)
-    time.sleep(2.0)
+def build_cohort(census_tsv: str) -> tuple[list[tuple[int, int, str, str]], Counter]:
+    with open(census_tsv, newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f, delimiter="\t"))
+    selected: list[tuple[int, int, str, str]] = []
+    arxiv_extra: Counter = Counter()
+    by_col: Counter = Counter()
+    for r in rows:
+        col = r["collection"]
+        fam = r["family"]
+        n = int(r["n_orig"])
+        m = int(r["m_orig"])
+        nw = int(r["historical_n_weak"])
+        deg = 2.0 * m / max(1, n)
+        keep = False
+        if col in ("minlplib", "qplib", "qoblib"):
+            keep = True
+        elif col == "mqlib":
+            if (
+                nw <= 600
+                or deg <= 12.0
+                or fam in (
+                    "SteinLib", "GlasgowIsomorphism", "ImageSegmentation", "BiqMac",
+                    "GKA", "OR-Library", "Beasley", "Rudy", "Dharwadker", "DIMACS",
+                    "Literature", "TSPLIB95", "spin-glass", "torus",
+                )
+            ):
+                keep = True
+        elif col.startswith("arXiv"):
+            if n <= 64:
+                keep = True
+            elif col == "arXiv-1903-10928-3r3x" and n in (80, 96, 128) and arxiv_extra[(col, n)] < 5:
+                keep = True
+                arxiv_extra[(col, n)] += 1
+            elif col == "arXiv-1903-10928-5r5x" and n == 96 and arxiv_extra[(col, n)] < 5:
+                keep = True
+                arxiv_extra[(col, n)] += 1
+        if keep:
+            selected.append((n, int(r["instance_id"]), col, fam))
+            by_col[col] += 1
+    return selected, by_col
 
-# 5. Watchdog monitoring loop
-last_report = time.time()
-while True:
-    alive = [e for e in active_procs if e[1].poll() is None]
-    if not alive:
-        break
-    avail = mem_avail_gib()
-    if avail < 3.5:
-        print(f"CRITICAL: MemAvailable={avail:.2f}GiB < 3.5GiB — aborting safely to prevent OOM!", flush=True)
-        cleanup_children()
-        sys.exit(3)
-    elif avail < 7.0:
-        # Pause half of running workers until memory rises back above 10 GiB
-        running = [e for e in alive if not e[5]]
-        for e in running[max(1, len(running) // 2):]:
-            try:
-                os.killpg(e[1].pid, signal.SIGSTOP)
-                e[5] = True
-                print(f"Watchdog: paused shard {e[0]:02d} (MemAvailable={avail:.1f}GiB)", flush=True)
-            except Exception:
-                pass
-    elif avail > 10.0:
-        for e in alive:
-            if e[5]:
+
+def main():
+    ap = argparse.ArgumentParser(description="Memory-bounded sharded launcher for the QUBOLib DP synergy sweep.")
+    ap.add_argument("--h5-path", default=os.environ.get("QUBOLIB_H5_PATH"), required=not bool(os.environ.get("QUBOLIB_H5_PATH")), help="Path to QUBOLib archive.h5")
+    ap.add_argument("--census-tsv", default=os.environ.get("QUBOLIB_CENSUS_TSV"), help="Path to census_all_9294.tsv (or omit to use --cohort-tsv)")
+    ap.add_argument("--cohort-tsv", default=str(REPO_ROOT / "results" / "qubolib_dp_sweep_cohort_ids.tsv"), help="Pre-built cohort TSV used when --census-tsv is not provided")
+    ap.add_argument("--dp-bin", default=os.environ.get("QUBO_DP_BIN", str(REPO_ROOT / "build" / "qubo_dp_unified")), help="Path to compiled qubo_dp_unified binary")
+    ap.add_argument("--worker-jl", default=str(REPO_ROOT / "src" / "julia" / "run_qubolib_dp_worker.jl"), help="Path to run_qubolib_dp_worker.jl")
+    ap.add_argument("--julia-project", default=os.environ.get("JULIA_PROJECT_DIR", str(REPO_ROOT)), help="Julia project directory with Project.toml")
+    ap.add_argument("--julia-bin", default=os.environ.get("JULIA_BIN", "julia"), help="Julia executable")
+    ap.add_argument("--run-dir", default=os.environ.get("QUBOLIB_SWEEP_RUN_DIR", str(REPO_ROOT / "build" / "qubolib_dp_sweep")), help="Output directory for shards, logs, and lock")
+    ap.add_argument("--num-shards", type=int, default=6)
+    ap.add_argument("--prep-budget", default="5.0")
+    ap.add_argument("--ve-max-w", default="22")
+    ap.add_argument("--pruned-max-fw", default="48")
+    ap.add_argument("--wmb-wb", default="10")
+    ap.add_argument("--max-states", default="500000")
+    ap.add_argument("--dp-tl", default="6.0")
+    ap.add_argument("--save-witness", default="1")
+    ap.add_argument("--force-resume", action="store_true", help="Allow resuming despite solver binary or parameter changes")
+    args = ap.parse_args()
+
+    if not os.path.isfile(args.dp_bin):
+        raise FileNotFoundError(f"Missing DP binary {args.dp_bin}. Build it first with `make all`.")
+    if not os.path.isfile(args.worker_jl):
+        raise FileNotFoundError(f"Missing Julia worker script {args.worker_jl}.")
+
+    run_dir = args.run_dir
+    os.makedirs(run_dir, exist_ok=True)
+
+    # 1. Single-instance exclusive lock
+    lock_path = os.path.join(run_dir, "sweep.lock")
+    lock_fd = open(lock_path, "w", encoding="utf-8")
+    try:
+        fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("ERROR: Another launch_qubolib_dp_sweep.py is already running; refusing duplicate launch.", file=sys.stderr, flush=True)
+        sys.exit(2)
+    lock_fd.write(f"{os.getpid()}\n")
+    lock_fd.flush()
+
+    # 2. Preserve & deduplicate any valid records from prior partial shards
+    preserved_path = os.path.join(run_dir, "preserved_completed.jsonl")
+    preserved: dict[int, str] = {}
+    for p in sorted(glob.glob(os.path.join(run_dir, "*.jsonl"))):
+        with open(p, "r", encoding="utf-8") as f:
+            for line in f:
+                s = line.strip()
+                if not s:
+                    continue
                 try:
-                    os.killpg(e[1].pid, signal.SIGCONT)
-                    e[5] = False
-                    print(f"Watchdog: resumed shard {e[0]:02d} (MemAvailable={avail:.1f}GiB)", flush=True)
+                    obj = json.loads(s)
+                    iid = int(obj["instance_id"])
+                    if iid not in preserved and "raw" in obj and "strong" in obj and "weak" in obj:
+                        preserved[iid] = s
                 except Exception:
                     pass
 
-    now = time.time()
-    if now - last_report >= 60.0:
-        done_new = 0
-        for e in active_procs:
-            if os.path.exists(e[3]):
-                with open(e[3]) as f:
-                    done_new += sum(1 for _ in f)
-        tot_done = len(preserved) + done_new
-        elapsed = now - t0
-        rate = done_new / max(1.0, elapsed)
-        eta_min = (len(selected) - tot_done) / max(1e-6, rate) / 60.0 if done_new > 10 else float("nan")
-        print(
-            f"[{elapsed:5.0f}s] progress={tot_done}/{len(selected)} ({100.0*tot_done/len(selected):.1f}%), "
-            f"alive={len(alive)}, avail={avail:.1f}GiB, rate={rate:.2f}/s, ETA={eta_min:.1f}m",
-            flush=True,
-        )
-        last_report = now
-    time.sleep(5.0)
+    # Validate solver binary SHA-256 and hyperparameter consistency BEFORE mutating or resuming
+    current_cfg = build_run_config(
+        dp_bin=args.dp_bin,
+        worker_jl=args.worker_jl,
+        prep_budget=args.prep_budget,
+        ve_max_w=args.ve_max_w,
+        pruned_max_fw=args.pruned_max_fw,
+        wmb_wb=args.wmb_wb,
+        max_states=args.max_states,
+        dp_tl=args.dp_tl,
+        save_witness=args.save_witness,
+    )
+    validate_or_write_resume_config(
+        run_dir,
+        current_cfg,
+        has_prior_records=bool(preserved),
+        force_resume=args.force_resume,
+    )
 
-failed = []
-total_new = 0
-for s, p, logf, out_path, cnt, _ in active_procs:
-    rc = p.wait()
-    logf.close()
-    n_done = sum(1 for _ in open(out_path)) if os.path.exists(out_path) else 0
-    total_new += n_done
-    print(f"Shard {s:02d} exited rc={rc} ({n_done}/{cnt} done) at t={time.time()-t0:.1f}s", flush=True)
-    if rc != 0 or n_done != cnt:
-        failed.append((s, rc, n_done, cnt))
+    tmp_pres = preserved_path + ".tmp"
+    with open(tmp_pres, "w", encoding="utf-8") as f:
+        for iid in sorted(preserved):
+            f.write(preserved[iid] + "\n")
+    os.replace(tmp_pres, preserved_path)
 
-print(
-    f"ALL SHARDS FINISHED in {time.time()-t0:.1f}s. Total records={len(preserved)+total_new}/{len(selected)}. Failed={failed}",
-    flush=True,
-)
-if failed:
-    sys.exit(1)
+    for p in glob.glob(os.path.join(run_dir, "shard_*")):
+        os.remove(p)
+
+    # 3. Build or load 3,975-instance cohort
+    if args.census_tsv:
+        selected, by_col = build_cohort(args.census_tsv)
+    else:
+        selected = []
+        by_col = Counter()
+        with open(args.cohort_tsv, newline="", encoding="utf-8") as f:
+            for r in csv.DictReader(f, delimiter="\t"):
+                selected.append((int(r["n_orig"]), int(r["instance_id"]), r["collection"], r["family"]))
+                by_col[r["collection"]] += 1
+
+    cohort_manifest = os.path.join(run_dir, "cohort_ids.tsv")
+    with open(cohort_manifest, "w", encoding="utf-8") as f:
+        f.write("instance_id\tn_orig\tcollection\tfamily\n")
+        for n, iid, col, fam in sorted(selected, key=lambda t: (-t[0], t[1])):
+            f.write(f"{iid}\t{n}\t{col}\t{fam}\n")
+
+    remaining = [item for item in selected if item[1] not in preserved]
+    remaining.sort(key=lambda t: (-t[0], t[1]))
+    shards: list[list[int]] = [[] for _ in range(args.num_shards)]
+    for idx, item in enumerate(remaining):
+        block = idx // args.num_shards
+        slot = idx % args.num_shards
+        s = slot if (block % 2 == 0) else (args.num_shards - 1 - slot)
+        shards[s].append(item[1])
+
+    rng = random.Random(20261206)
+    for s in range(args.num_shards):
+        rng.shuffle(shards[s])
+
+    print(
+        f"Cohort={len(selected)}, preserved={len(preserved)}, remaining={len(remaining)} across {args.num_shards} shards -> {dict(sorted(by_col.items()))}",
+        flush=True,
+    )
+
+    active_procs: list = []
+
+    def cleanup_children():
+        for entry in active_procs:
+            p = entry[1]
+            if p.poll() is None:
+                try:
+                    os.killpg(p.pid, signal.SIGTERM)
+                except Exception:
+                    pass
+        time.sleep(0.5)
+        for entry in active_procs:
+            p = entry[1]
+            if p.poll() is None:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except Exception:
+                    pass
+
+    atexit.register(cleanup_children)
+
+    def handle_sig(signum, frame):
+        cleanup_children()
+        sys.exit(128 + signum)
+
+    signal.signal(signal.SIGTERM, handle_sig)
+    signal.signal(signal.SIGINT, handle_sig)
+
+    env = os.environ.copy()
+    env["OPENBLAS_NUM_THREADS"] = "1"
+    env["OMP_NUM_THREADS"] = "1"
+    env["MKL_NUM_THREADS"] = "1"
+    env["JULIA_NUM_THREADS"] = "1"
+
+    t0 = time.time()
+    for s in range(args.num_shards):
+        if not shards[s]:
+            continue
+        ids_path = os.path.join(run_dir, f"shard_{s:02d}_ids.txt")
+        out_path = os.path.join(run_dir, f"shard_{s:02d}.jsonl")
+        log_path = os.path.join(run_dir, f"shard_{s:02d}.log")
+        with open(ids_path, "w", encoding="utf-8") as f:
+            for iid in shards[s]:
+                f.write(f"{iid}\n")
+        cmd = [
+            args.julia_bin, "--heap-size-hint=800M", f"--project={args.julia_project}", args.worker_jl,
+            args.h5_path, args.dp_bin, ids_path, out_path,
+            args.prep_budget, args.ve_max_w, args.pruned_max_fw, args.wmb_wb, args.max_states, args.dp_tl, args.save_witness,
+        ]
+        logf = open(log_path, "w", encoding="utf-8")
+        p = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+        active_procs.append([s, p, logf, out_path, len(shards[s]), False])
+        print(f"Launched shard {s:02d} ({len(shards[s])} remaining, pid={p.pid}, avail={mem_avail_gib():.1f}GiB)", flush=True)
+        time.sleep(2.0)
+
+    last_report = time.time()
+    while True:
+        alive = [e for e in active_procs if e[1].poll() is None]
+        if not alive:
+            break
+        avail = mem_avail_gib()
+        if avail < 3.5:
+            print(f"CRITICAL: MemAvailable={avail:.2f}GiB < 3.5GiB — aborting safely to prevent OOM!", flush=True)
+            cleanup_children()
+            sys.exit(3)
+        elif avail < 7.0:
+            running = [e for e in alive if not e[5]]
+            for e in running[max(1, len(running) // 2):]:
+                try:
+                    os.killpg(e[1].pid, signal.SIGSTOP)
+                    e[5] = True
+                    print(f"Watchdog: paused shard {e[0]:02d} (MemAvailable={avail:.1f}GiB)", flush=True)
+                except Exception:
+                    pass
+        elif avail > 10.0:
+            for e in alive:
+                if e[5]:
+                    try:
+                        os.killpg(e[1].pid, signal.SIGCONT)
+                        e[5] = False
+                        print(f"Watchdog: resumed shard {e[0]:02d} (MemAvailable={avail:.1f}GiB)", flush=True)
+                    except Exception:
+                        pass
+
+        now = time.time()
+        if now - last_report >= 60.0:
+            done_new = 0
+            for e in active_procs:
+                if os.path.exists(e[3]):
+                    with open(e[3], encoding="utf-8") as f:
+                        done_new += sum(1 for _ in f)
+            tot_done = len(preserved) + done_new
+            elapsed = now - t0
+            rate = done_new / max(1.0, elapsed)
+            eta_min = (len(selected) - tot_done) / max(1e-6, rate) / 60.0 if done_new > 10 else float("nan")
+            print(
+                f"[{elapsed:5.0f}s] progress={tot_done}/{len(selected)} ({100.0*tot_done/len(selected):.1f}%), "
+                f"alive={len(alive)}, avail={avail:.1f}GiB, rate={rate:.2f}/s, ETA={eta_min:.1f}m",
+                flush=True,
+            )
+            last_report = now
+        time.sleep(5.0)
+
+    failed = []
+    total_new = 0
+    for s, p, logf, out_path, cnt, _ in active_procs:
+        rc = p.wait()
+        logf.close()
+        n_done = sum(1 for _ in open(out_path, encoding="utf-8")) if os.path.exists(out_path) else 0
+        total_new += n_done
+        print(f"Shard {s:02d} exited rc={rc} ({n_done}/{cnt} done) at t={time.time()-t0:.1f}s", flush=True)
+        if rc != 0 or n_done != cnt:
+            failed.append((s, rc, n_done, cnt))
+
+    print(
+        f"ALL SHARDS FINISHED in {time.time()-t0:.1f}s. Total records={len(preserved)+total_new}/{len(selected)}. Failed={failed}",
+        flush=True,
+    )
+    if failed:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

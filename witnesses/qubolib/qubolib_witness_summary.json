@@ -1,11 +1,18 @@
 {
-  "total_new_catalogue_proofs": 1619,
-  "new_proofs_non_arxiv": 745,
-  "new_proofs_arxiv": 874,
-  "new_proofs_beyond_zero_residual": 1339,
-  "new_proofs_strict_exact_int_non_arxiv": 605,
-  "new_proofs_float64_ve_non_arxiv": 140,
+  "total_new_solver_optimal_statuses": 1619,
+  "solver_optimal_statuses_non_arxiv": 745,
+  "exact_integer_proofs_total": 1479,
+  "exact_integer_proofs_non_arxiv": 605,
+  "exact_integer_proofs_arxiv": 874,
+  "continuous_weight_statuses_non_arxiv": 140,
+  "binary64_ve_statuses_non_arxiv": 134,
+  "binary64_ve_exact_residual_non_arxiv": 131,
+  "binary64_ve_rounded_residual_non_arxiv": 3,
+  "rounded_empty_residual_statuses_non_arxiv": 6,
+  "statuses_beyond_zero_residual": 1339,
   "total_strict_incumbent_improvements": 219,
+  "exact_integer_incumbent_improvements": 105,
+  "continuous_weight_incumbent_improvements": 114,
   "by_collection": {
     "arXiv-1903-10928-3r3x": 413,
     "arXiv-1903-10928-5r5x": 61,
@@ -22,5 +29,5 @@
     "mqlib:SteinLib": 90,
     "qplib:qplib": 3
   },
-  "proofs_gz_bytes": 244177
+  "proofs_gz_bytes": 245126
 }

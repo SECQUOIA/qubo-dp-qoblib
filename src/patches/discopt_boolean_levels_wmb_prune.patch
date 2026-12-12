@@ -1,3 +1,6 @@
+# Prototype WMB-MM pruning + anytime certified lower-bound extension for discopt-dev.
+# Compatible base commit: 594f7935e85dcebd5b03cb6d29e9d524c7730833
+#
 diff --git a/crates/discopt-core/src/boolean_levels.rs b/crates/discopt-core/src/boolean_levels.rs
 index f08969f..9d20f35 100644
 --- a/crates/discopt-core/src/boolean_levels.rs
@@ -929,19 +932,34 @@ index aa05adb..409e0a5 100644
          own, _ = _profile(graph, list(range(n)), budget, counts=False)
          if w1 >= own:
              raise _Decline("original order comparison")
-@@ -441,8 +444,9 @@ def try_solve_levels(
-         l1 = (t1 - 1) // 2 if flip else t1
-         l2 = (t2 - 1) // 2 if flip else t2
-         memory = 2 * entry * (1 << (max(w1, w2) - int(flip))) + ((l1 + 63) // 64) * 8 + 2**26
+@@ -441,8 +444,21 @@ def try_solve_levels(
+-        l1 = (t1 - 1) // 2 if flip else t1
+-        l2 = (t2 - 1) // 2 if flip else t2
+-        memory = 2 * entry * (1 << (max(w1, w2) - int(flip))) + ((l1 + 63) // 64) * 8 + 2**26
 -        if memory > 2**30 or l1 + l2 > 8 * (2**30 - 2**26):
 -            raise _Decline("resources")
++        w_b = 12
++        max_states = 4_000_000
 +        if not prune_mode:
++            if t1 is None or t2 is None:
++                raise _Decline("missing profile counts")
++            l1 = (t1 - 1) // 2 if flip else t1
++            l2 = (t2 - 1) // 2 if flip else t2
++            memory = 2 * entry * (1 << (max(w1, w2) - int(flip))) + ((l1 + 63) // 64) * 8 + 2**26
 +            if memory > 2**30 or l1 + l2 > 8 * (2**30 - 2**26):
++                raise _Decline("resources")
++        else:
++            w_b = int(os.environ.get("DISCOPT_BOOLEAN_LEVELS_WB", "12"))
++            max_states = int(os.environ.get("DISCOPT_BOOLEAN_LEVELS_MAX_STATES", "4000000"))
++            if w_b < 0 or w_b > 20 or max_states <= 0:
++                raise _Decline("invalid pruned parameters")
++            pruned_memory = max_states * 64 + (1 << (w_b + 1)) * 16 + 2**26
++            if pruned_memory > 2**31:
 +                raise _Decline("resources")
          _metadata_bytes(
              [
                  source.columns,
-@@ -468,19 +472,110 @@ def try_solve_levels(
+@@ -468,19 +484,120 @@ def try_solve_levels(
              budget,
          )
          activity["applicable"] = True
@@ -962,8 +980,6 @@ index aa05adb..409e0a5 100644
 +        if prune_mode:
 +            from discopt._rust import boolean_levels_solve_pruned
 +
-+            w_b = int(os.environ.get("DISCOPT_BOOLEAN_LEVELS_WB", "12"))
-+            max_states = int(os.environ.get("DISCOPT_BOOLEAN_LEVELS_MAX_STATES", "4000000"))
 +            p_ans = boolean_levels_solve_pruned(
 +                integer_fields, integer_edges, first, action_seconds, w_b, max_states
 +            )
@@ -1017,8 +1033,20 @@ index aa05adb..409e0a5 100644
 +                model.validate()
 +                from discopt.solvers._gap import reported_gap
 +
-+                obj_f = float(sign * ub_rat)
-+                bnd_f = float(sign * lb_rat)
++                obj_rat = sign * ub_rat
++                bnd_rat = sign * lb_rat
++                obj_f = float(obj_rat)
++                bnd_f = float(bnd_rat)
++                if math.isfinite(bnd_f):
++                    if sign > 0 and Fraction(bnd_f) > bnd_rat:
++                        bnd_f = math.nextafter(bnd_f, -math.inf)
++                    elif sign < 0 and Fraction(bnd_f) < bnd_rat:
++                        bnd_f = math.nextafter(bnd_f, math.inf)
++                bound_is_valid = math.isfinite(bnd_f) and (
++                    (Fraction(bnd_f) <= bnd_rat) if sign > 0 else (Fraction(bnd_f) >= bnd_rat)
++                )
++                if not (math.isfinite(obj_f) and bound_is_valid):
++                    raise _Decline("non-finite or invalid directed-rounded bound")
 +                packed = {}
 +                offset = 0
 +                for variable in model._variables:
@@ -1035,7 +1063,7 @@ index aa05adb..409e0a5 100644
 +                    wall_time=time.perf_counter() - started,
 +                    node_count=0,
 +                    gap_certified=False,
-+                    bound_valid=True,
++                    bound_valid=bound_is_valid,
 +                    bound_source="exact_search",
 +                    algorithm_route="exact-boolean-levels-pruned-anytime",
 +                    termination="time_limit",
@@ -1064,7 +1092,7 @@ index aa05adb..409e0a5 100644
          minimum = constant + Fraction(optimum, denominator)
          minimum_float = _float_exact(minimum)
          values = [Fraction(0)] * len(source.variables)
-@@ -561,13 +656,14 @@ def try_solve_levels(
+@@ -561,13 +678,14 @@ def try_solve_levels(
              gap_certified=True,
              bound_valid=True,
              bound_source="exact_search",

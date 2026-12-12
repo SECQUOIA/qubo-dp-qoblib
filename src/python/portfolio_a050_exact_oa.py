@@ -1,9 +1,35 @@
-import lzma, os, time, glob
+import argparse, lzma, os, time, glob
+from pathlib import Path
 import numpy as np
 from scipy.linalg import eigvalsh
 import highspy
 
-QOBLIB = "/home/bernalde/repos/QOBLIB"
+QOBLIB = os.environ.get("QOBLIB_DIR", "")
+
+
+def _resolve_qs_file(qoblib_root: str, rel: str) -> str:
+    qs_root = os.path.join(qoblib_root, "06-portfolio/models/unconstrained_quadratic_optimization/qs_files")
+    p = os.path.join(qs_root, rel)
+    if os.path.isfile(p):
+        return p
+    for a, b in (
+        ("_l0.000001.qs.xz", "_l1e-6.qs.xz"),
+        ("_l0.00001.qs.xz", "_l1e-5.qs.xz"),
+        ("_l0.00005.qs.xz", "_l5e-5.qs.xz"),
+        ("_l0.0001.qs.xz", "_l1e-4.qs.xz"),
+        ("_l0.0005.qs.xz", "_l5e-4.qs.xz"),
+        ("_l0.001.qs.xz", "_l1e-3.qs.xz"),
+        ("_l0.01.qs.xz", "_l1e-2.qs.xz"),
+    ):
+        if rel.endswith(a):
+            cand = os.path.join(qs_root, rel[: -len(a)] + b)
+            if os.path.isfile(cand):
+                return cand
+        elif rel.endswith(b):
+            cand = os.path.join(qs_root, rel[: -len(b)] + a)
+            if os.path.isfile(cand):
+                return cand
+    raise FileNotFoundError(f"Could not locate {rel} under {qs_root}")
 
 def solve_a050_exact_oa(path, time_lim_total=30.0, threads=4, verbose=False):
     """
@@ -333,15 +359,21 @@ def solve_a050_exact_oa(path, time_lim_total=30.0, threads=4, verbose=False):
     }
 
 if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description="Single-instance prototype Spectral-Shift OA-MILP for 06-portfolio a050.")
+    ap.add_argument("--qoblib-dir", default=os.environ.get("QOBLIB_DIR"), required=not bool(os.environ.get("QOBLIB_DIR")), help="Path to local QOBLIB checkout")
+    ap.add_argument("--time-limit", type=float, default=25.0)
+    ap.add_argument("--threads", type=int, default=4)
+    args = ap.parse_args()
+    QOBLIB = args.qoblib_dir
     tests = [
-        ("a050_t10_orig_b020/uqo_a050_t10_orig_b020_l0.00001.qs.xz", -478956, -486617.2),
-        ("a050_t10_orig_b020/uqo_a050_t10_orig_b020_l0.00005.qs.xz", -417218, -443163.4),
-        ("a050_t10_orig_b020/uqo_a050_t10_orig_b020_l0.0001.qs.xz",  -370869, -378750.5),
-        ("a050_t15_orig_b020/uqo_a050_t15_orig_b020_l0.00001.qs.xz", -736833, -736919.0),
+        ("a050_t10_orig_b020/uqo_a050_t10_orig_b020_l1e-5.qs.xz", -478956, -486617.2),
+        ("a050_t10_orig_b020/uqo_a050_t10_orig_b020_l5e-5.qs.xz", -417218, -443163.4),
+        ("a050_t10_orig_b020/uqo_a050_t10_orig_b020_l1e-4.qs.xz", -370869, -378750.5),
+        ("a050_t15_orig_b020/uqo_a050_t15_orig_b020_l1e-5.qs.xz", -736833, -736919.0),
     ]
     for rel, qob, gur in tests:
-        p = os.path.join(QOBLIB, "06-portfolio/models/unconstrained_quadratic_optimization/qs_files", rel)
-        r = solve_a050_exact_oa(p, time_lim_total=25.0, threads=4, verbose=True)
+        p = _resolve_qs_file(QOBLIB, rel)
+        r = solve_a050_exact_oa(p, time_lim_total=args.time_limit, threads=args.threads, verbose=True)
         gap = 100.0 * max(0.0, r["raw_ub"] - r["cert_lb"]) / max(1.0, abs(r["raw_ub"]))
         tag = " *** CLOSED PROVED OPTIMAL!! ***" if r["closed"] else ""
         print(f"RESULT {os.path.basename(rel):40s} | LP={r['lp_lb']:10.1f} | CERT_LB={r['cert_lb']:10.1f} (ceil={r['ceil_lb']:8d}) | RAW_UB={r['raw_ub']:8d} (QOB={qob:8d}, Gur1h={gur:10.1f}) | gap={gap:5.2f}% | rd={r['rounds']} | {r['sec']:.2f}s{tag}", flush=True)

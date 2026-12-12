@@ -1,15 +1,105 @@
-import lzma, os, glob, csv, json, time
+import argparse, lzma, os, glob, csv, json, re, time
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
 import numpy as np
 from scipy.linalg import eigvalsh
 import highspy
 
-QOBLIB = "/home/bernalde/repos/QOBLIB"
-SCR = "/home/bernalde/.gemini/antigravity/brain/d0e3815c-3791-4c5f-8bb4-654ab12b2349/scratch"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+QOBLIB = os.environ.get("QOBLIB_DIR", "")
+SCR = os.environ.get("RESULTS_DIR", str(REPO_ROOT / "results"))
+
+_LAMBDA_PAIRS = (
+    ("_l0.000001.qs.xz", "_l1e-6.qs.xz"),
+    ("_l0.00001.qs.xz", "_l1e-5.qs.xz"),
+    ("_l0.00005.qs.xz", "_l5e-5.qs.xz"),
+    ("_l0.0001.qs.xz", "_l1e-4.qs.xz"),
+    ("_l0.0005.qs.xz", "_l5e-4.qs.xz"),
+    ("_l0.001.qs.xz", "_l1e-3.qs.xz"),
+    ("_l0.01.qs.xz", "_l1e-2.qs.xz"),
+)
+
+
+def resolve_portfolio_qs_path(qoblib_root: str, rel: str) -> str:
+    qs_root = os.path.join(qoblib_root, "06-portfolio/models/unconstrained_quadratic_optimization/qs_files")
+    p = os.path.join(qs_root, rel)
+    if os.path.isfile(p):
+        return p
+    for dec_sfx, sci_sfx in _LAMBDA_PAIRS:
+        if rel.endswith(dec_sfx):
+            cand = os.path.join(qs_root, rel[: -len(dec_sfx)] + sci_sfx)
+            if os.path.isfile(cand):
+                return cand
+        elif rel.endswith(sci_sfx):
+            cand = os.path.join(qs_root, rel[: -len(sci_sfx)] + dec_sfx)
+            if os.path.isfile(cand):
+                return cand
+    raise FileNotFoundError(f"Could not locate portfolio QUBO {rel} under {qs_root}")
+
+
+def load_portfolio_baselines(qoblib_root: str):
+    """Load BKV/status from QOBLIB 06-portfolio/solutions/README.md (55384509a6) and 20250819_MIP_Schicker."""
+    bqp = {}
+    uqo = {}
+    live_readme = os.path.join(qoblib_root, "06-portfolio/solutions/README.md")
+    legacy_bqp = os.path.join(qoblib_root, "06-portfolio/solutions/bqp/README.md")
+    if os.path.isfile(live_readme):
+        with open(live_readme, encoding="utf-8") as f:
+            for line in f:
+                if not line.startswith("|") or "---" in line or "Instance" in line:
+                    continue
+                p = [x.strip() for x in line.strip().strip("|").split("|")]
+                if len(p) < 3:
+                    continue
+                m = re.match(r"^a(\d+)_t(\d+)_(orig|s\d+)_b(\d+)_l(.+)$", p[0])
+                if not m:
+                    continue
+                a_i, t_i, s_raw, b_i, l_raw = int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4)), float(m.group(5))
+                s_key = "orig" if s_raw == "orig" else f"{int(s_raw[1:])}.0"
+                st = "OPTIMAL" if p[2].lower() == "optimal" else "BEST_KNOWN"
+                bqp[(a_i, t_i, s_key, b_i, l_raw)] = (int(round(float(p[1]))), st)
+    elif os.path.isfile(legacy_bqp):
+        with open(legacy_bqp, encoding="utf-8") as f:
+            for line in f:
+                if not line.startswith("|") or "---" in line or "ObjVal" in line:
+                    continue
+                p = [x.strip() for x in line.strip().strip("|").split("|")]
+                if len(p) >= 7:
+                    bqp[(int(p[0]), int(p[1]), p[2], int(p[3]), float(p[4]))] = (int(p[5]), p[6])
+    legacy_uqo = os.path.join(qoblib_root, "06-portfolio/solutions/uqo/README.md")
+    if os.path.isfile(legacy_uqo):
+        with open(legacy_uqo, encoding="utf-8") as f:
+            for line in f:
+                if not line.startswith("|") or "---" in line or "Best" in line:
+                    continue
+                p = [x.strip() for x in line.strip().strip("|").split("|")]
+                if len(p) >= 6:
+                    uqo[(int(p[0]), int(p[1]), p[2], int(p[3]), float(p[4]))] = int(p[5])
+
+    gur = {}
+    for sub in ("20250819_MIP_Schicker", "20250819_Gurobi_Schicker"):
+        for c in glob.glob(os.path.join(qoblib_root, f"06-portfolio/submissions/{sub}/*/*/*_summary.csv")):
+            with open(c, encoding="utf-8") as f:
+                r = next(csv.DictReader(f))
+            prob = r["Problem"].strip()
+            if prob.startswith("po_"):
+                prob = prob[3:]
+            if prob.startswith("a050_"):
+                ps = prob.split("_")
+                s = "orig" if ps[2] == "orig" else f"{int(ps[2][1:])}.0"
+                gur[(50, int(ps[1][1:]), s, int(ps[3][1:]), float(ps[4][1:]))] = float(r["Optimality Bound"])
+        if gur:
+            break
+    return bqp, uqo, gur
+
 
 def solve_one(args):
-    rel, bqp_obj, bqp_st, gur_lb, uqo_best, tlim_total, threads = args
-    path = os.path.join(QOBLIB, "06-portfolio/models/unconstrained_quadratic_optimization/qs_files", rel)
+    if len(args) == 8:
+        rel, bqp_obj, bqp_st, gur_lb, uqo_best, tlim_total, threads, qoblib_root = args
+    else:
+        rel, bqp_obj, bqp_st, gur_lb, uqo_best, tlim_total, threads = args
+        qoblib_root = QOBLIB or os.environ.get("QOBLIB_DIR", "")
+    path = resolve_portfolio_qs_path(qoblib_root, rel)
     t0 = time.perf_counter()
     offset = 0
     with lzma.open(path, "rt") as f:
@@ -317,33 +407,20 @@ def solve_one(args):
     }
 
 if __name__ == "__main__":
-    # Load BQP README, UQO README, and Gurobi 1-hr bounds!
-    bqp = {}
-    with open(os.path.join(QOBLIB, "06-portfolio/solutions/bqp/README.md")) as f:
-        for line in f:
-            if not line.startswith("|") or "---" in line or "ObjVal" in line: continue
-            p = [x.strip() for x in line.strip().strip("|").split("|")]
-            if len(p) >= 7: bqp[(int(p[0]), int(p[1]), p[2], int(p[3]), float(p[4]))] = (int(p[5]), p[6])
-    uqo = {}
-    with open(os.path.join(QOBLIB, "06-portfolio/solutions/uqo/README.md")) as f:
-        for line in f:
-            if not line.startswith("|") or "---" in line or "Best" in line: continue
-            p = [x.strip() for x in line.strip().strip("|").split("|")]
-            if len(p) >= 6: uqo[(int(p[0]), int(p[1]), p[2], int(p[3]), float(p[4]))] = int(p[5])
-    gur = {}
-    for c in glob.glob(os.path.join(QOBLIB, "06-portfolio/submissions/20250819_Gurobi_Schicker/*/*/*_summary.csv")):
-        with open(c) as f:
-            r = next(csv.DictReader(f))
-        prob = r["Problem"]
-        if prob.startswith("a050_"):
-            ps = prob.split("_")
-            s = "orig" if ps[2] == "orig" else f"{int(ps[2][1:])}.0"
-            gur[(50, int(ps[1][1:]), s, int(ps[3][1:]), float(ps[4][1:]))] = float(r["Optimality Bound"])
+    ap = argparse.ArgumentParser(description="Parallel Spectral-Shift OA-MILP sweep on all 48 open 06-portfolio a050 instances.")
+    ap.add_argument("--qoblib-dir", default=os.environ.get("QOBLIB_DIR"), required=not bool(os.environ.get("QOBLIB_DIR")), help="Path to local QOBLIB checkout")
+    ap.add_argument("--out-json", default=str(REPO_ROOT / "results" / "a050_all48_exact_oa.json"), help="Output JSON path")
+    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--threads", type=int, default=4)
+    cli_args = ap.parse_args()
+    QOBLIB = cli_args.qoblib_dir
 
-    files = sorted(glob.glob(os.path.join(QOBLIB, "06-portfolio/models/unconstrained_quadratic_optimization/qs_files/a050_*/*.qs.xz")))
+    bqp, uqo, gur = load_portfolio_baselines(QOBLIB)
+    qs_root = os.path.join(QOBLIB, "06-portfolio/models/unconstrained_quadratic_optimization/qs_files")
+    files = sorted(glob.glob(os.path.join(qs_root, "a050_*/*.qs.xz")))
     jobs = []
     for full in files:
-        rel = os.path.relpath(full, os.path.join(QOBLIB, "06-portfolio/models/unconstrained_quadratic_optimization/qs_files"))
+        rel = os.path.relpath(full, qs_root)
         ps = os.path.basename(full).replace(".qs.xz", "").split("_")
         t = int(ps[2][1:])
         s = "orig" if ps[3] == "orig" else f"{int(ps[3][1:])}.0"
@@ -351,32 +428,30 @@ if __name__ == "__main__":
         key = (50, t, s, 20, lam)
         b_obj, b_st = bqp.get(key, (None, "UNKNOWN"))
         if b_st == "OPTIMAL": continue  # Only sweep the 48 OPEN instances!
-        # Allocate smart budgets: 55s for l<=1e-4 (prime closing targets!), 25s for l>=5e-4!
         tlim = 55.0 if lam <= 0.0001 else 25.0
-        jobs.append((rel, b_obj, b_st, gur.get(key), uqo.get(key), tlim, 4))
+        jobs.append((rel, b_obj, b_st, gur.get(key), uqo.get(key), tlim, cli_args.threads, QOBLIB))
 
-    # Sort low lambda first so closures print immediately!
     jobs.sort(key=lambda x: (float(x[0].split("_l")[1].replace(".qs.xz", "")), x[0]))
-    print(f"Launching parallel Exact-Spectral OA-MILP sweep on ALL {len(jobs)} OPEN a050_b020 instances (4 workers x 4 threads, BLAS=1)...", flush=True)
+    print(f"Launching parallel Exact-Spectral OA-MILP sweep on ALL {len(jobs)} OPEN a050_b020 instances ({cli_args.workers} workers x {cli_args.threads} threads)...", flush=True)
     results = []
     t_start = time.perf_counter()
-    with ProcessPoolExecutor(max_workers=4) as ex:
+    with ProcessPoolExecutor(max_workers=cli_args.workers) as ex:
         futs = {ex.submit(solve_one, j): j for j in jobs}
         for fut in as_completed(futs):
             r = fut.result()
             results.append(r)
-            qob = min(r["bqp_obj"], -r["uqo_best"])
-            gap = 100.0 * max(0.0, qob - r["cert_lb"]) / max(1.0, abs(qob))
+            qob = min(r["bqp_obj"], -r["uqo_best"]) if (r["bqp_obj"] is not None and r["uqo_best"] is not None) else r["bqp_obj"]
+            gap = 100.0 * max(0.0, qob - r["cert_lb"]) / max(1.0, abs(qob)) if qob is not None else float("nan")
             flags = []
             if r["closed"]: flags.append("CLOSED_SELF!!")
             elif r["closed_with_qob"]: flags.append("CLOSED_W_QOB!!")
             if r["beats_qob_primal"]: flags.append(f"NEW_PRIMAL({r['raw_ub']}<{qob})!!")
             if r["beats_gur_lb"]: flags.append("BEATS_GUR1H")
-            print(f"  [{len(results):2d}/{len(jobs)}] {r['name']:40s} | LB={r['cert_lb']:10.1f} vs Gur1h={r['gur_lb']:10.1f} | UB={str(r['raw_ub']):9s} (QOB={qob:9d}) | gap={gap:5.2f}% | {r['sec']:5.1f}s | {' '.join(flags)}", flush=True)
+            print(f"  [{len(results):2d}/{len(jobs)}] {r['name']:40s} | LB={r['cert_lb']:10.1f} vs Gur1h={r['gur_lb']:10.1f} | UB={str(r['raw_ub']):9s} (QOB={str(qob):9s}) | gap={gap:5.2f}% | {r['sec']:5.1f}s | {' '.join(flags)}", flush=True)
 
     results.sort(key=lambda x: x["name"])
-    out_path = f"{SCR}/a050_all48_exact_oa.json"
-    with open(out_path, "w") as f:
+    os.makedirs(os.path.dirname(os.path.abspath(cli_args.out_json)), exist_ok=True)
+    with open(cli_args.out_json, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)
     n_closed_self = sum(1 for r in results if r["closed"])
     n_closed_qob = sum(1 for r in results if r["closed"] or r["closed_with_qob"])

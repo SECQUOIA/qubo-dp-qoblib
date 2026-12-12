@@ -45,4 +45,4 @@ $(BUILD)/libtwdp.so: src/cpp/twdp_oracle.cpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -shared -fPIC $< -o $@
 
 clean:
-	rm -rf $(BUILD)
+	rm -f $(BINS)

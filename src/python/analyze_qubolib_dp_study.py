@@ -3,21 +3,19 @@
 Complete verification & statistical analysis of the 3,975-instance QUBOLib + QOBLIB
 Raw vs. Strong vs. Weak DP sweep + 11-instance OpenMP open-QPLIB exact proofs.
 """
+import argparse
 import csv
 import glob
+import gzip
 import json
 import math
 import os
+from pathlib import Path
 import sqlite3
 import sys
 from collections import Counter, defaultdict
 
-SCRATCH = "/home/bernalde/.gemini/antigravity/brain/d0e3815c-3791-4c5f-8bb4-654ab12b2349/scratch"
-SWEEP_DIR = os.path.join(SCRATCH, "qubolib_dp_sweep")
-DB_PATH = "/home/bernalde/.julia/artifacts/db23630c10bf992c60033093eb46067fad78ccaa/index.db"
-CENSUS_TSV = "/home/bernalde/repos/qubo-preprocessing-benchmarks/paper/data/followup_census_20261104/frozen_inputs/census_all_9294.tsv"
-QPLIB_OPEN11 = os.path.join(SCRATCH, "qplib_open11_exact_openmp.jsonl")
-OUT_JSON = os.path.join(SCRATCH, "qubolib_dp_study_summary.json")
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 def sgm(vals, shift=0.01):
     if not vals:
@@ -30,17 +28,50 @@ def is_opt(m):
 def is_strict_exact_opt(m):
     return is_opt(m) and bool(m.get("residual_exact", True)) and bool(m.get("exact_int", True))
 
-def main():
-    # Load census metadata (family names)
-    fam_map = {}
-    for r in csv.DictReader(open(CENSUS_TSV), delimiter="\t"):
-        fam_map[int(r["instance_id"])] = (r["collection"], r["family"], r["name"], int(r["n_orig"]), int(r["m_orig"]))
 
-    # Load QUBOLib index.db optimality & best known values
-    con = sqlite3.connect(DB_PATH)
+def load_sweep_records(sweep_input: str) -> dict[int, dict]:
+    p = Path(sweep_input)
+    recs: dict[int, dict] = {}
+    if p.is_file():
+        files = [p]
+    elif p.is_dir():
+        jl_files = sorted(p.glob("*.jsonl"))
+        gz_files = sorted(p.glob("*.jsonl.gz"))
+        files = jl_files if jl_files else gz_files
+    else:
+        raise FileNotFoundError(f"Sweep input path not found: {sweep_input}")
+    for fp in files:
+        opener = gzip.open if fp.name.endswith(".gz") else open
+        with opener(fp, "rt", encoding="utf-8") as f:
+            for line in f:
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    o = json.loads(s)
+                    recs[int(o["instance_id"])] = o
+                except Exception:
+                    pass
+    return recs
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Verify and analyze the 3,975-instance QUBOLib + QOBLIB DP sweep.")
+    ap.add_argument("--sweep-input", default=os.environ.get("QUBOLIB_SWEEP_INPUT", str(REPO_ROOT / "results" / "qubolib_dp_sweep_raw.jsonl.gz")), help="Path to raw sweep .jsonl.gz archive or directory of shard *.jsonl files")
+    ap.add_argument("--cohort-tsv", default=os.environ.get("QUBOLIB_COHORT_TSV", str(REPO_ROOT / "results" / "qubolib_dp_sweep_cohort_ids.tsv")), help="Path to cohort_ids.tsv manifest")
+    ap.add_argument("--census-tsv", default=os.environ.get("QUBOLIB_CENSUS_TSV"), help="Optional census_all_9294.tsv (uses cohort_tsv + index.db if omitted)")
+    ap.add_argument("--db-path", default=os.environ.get("QUBOLIB_INDEX_DB"), required=not bool(os.environ.get("QUBOLIB_INDEX_DB")), help="Path to QUBOLib index.db (or set QUBOLIB_INDEX_DB)")
+    ap.add_argument("--qplib-open11", default=os.environ.get("QPLIB11_JSONL", str(REPO_ROOT / "results" / "qplib_open11_exact_openmp.jsonl")), help="Path to qplib_open11_exact_openmp.jsonl")
+    ap.add_argument("--out-json", default=str(REPO_ROOT / "results" / "qubolib_dp_study_summary.json"), help="Output path for summary JSON")
+    args = ap.parse_args()
+
+    # Load QUBOLib index.db optimality, best known values, and instance names
+    con = sqlite3.connect(args.db_path)
     sol_info = {}
-    for iid, sense in con.execute("SELECT instance, sense FROM Instances"):
+    inst_names = {}
+    for iid, sense, nm in con.execute("SELECT instance, sense, name FROM Instances"):
         sol_info[iid] = {"sense": sense, "proven_opt": False, "best_val": None, "opt_val": None}
+        inst_names[iid] = nm
     for iid, val, opt in con.execute("SELECT instance, value, optimal FROM Solutions WHERE value IS NOT NULL"):
         si = sol_info[iid]
         if opt == 1:
@@ -65,33 +96,32 @@ def main():
                 if qval < si["best_val"]: si["best_val"] = qval
             else:
                 if qval > si["best_val"]: si["best_val"] = qval
+    con.close()
 
     # Load all sweep JSONL records (deduplicated by instance_id)
-    recs = {}
-    for p in sorted(glob.glob(os.path.join(SWEEP_DIR, "*.jsonl"))):
-        with open(p) as f:
-            for line in f:
-                s = line.strip()
-                if not s: continue
-                try:
-                    o = json.loads(s)
-                    recs[int(o["instance_id"])] = o
-                except Exception:
-                    pass
+    recs = load_sweep_records(args.sweep_input)
 
-    # Load cohort manifest
+    # Load cohort manifest & family metadata (census_tsv if given, else cohort_tsv + index.db + sweep records)
     cohort_ids = []
-    with open(os.path.join(SWEEP_DIR, "cohort_ids.tsv")) as f:
+    fam_map = {}
+    with open(args.cohort_tsv, encoding="utf-8") as f:
         for r in csv.DictReader(f, delimiter="\t"):
-            cohort_ids.append(int(r["instance_id"]))
+            iid = int(r["instance_id"])
+            cohort_ids.append(iid)
+            m_orig = int(recs[iid]["m_orig"]) if iid in recs else 0
+            fam_map[iid] = (r["collection"], r["family"], inst_names.get(iid, ""), int(r["n_orig"]), m_orig)
+    if args.census_tsv and os.path.isfile(args.census_tsv):
+        with open(args.census_tsv, encoding="utf-8") as f:
+            for r in csv.DictReader(f, delimiter="\t"):
+                fam_map[int(r["instance_id"])] = (r["collection"], r["family"], r["name"], int(r["n_orig"]), int(r["m_orig"]))
 
     missing = [iid for iid in cohort_ids if iid not in recs]
     print(f"Loaded {len(recs)} / {len(cohort_ids)} sweep records (missing={len(missing)})")
 
     # Load open11 QPLIB OpenMP proofs
     qplib_open11 = {}
-    if os.path.exists(QPLIB_OPEN11):
-        with open(QPLIB_OPEN11) as f:
+    if os.path.exists(args.qplib_open11):
+        with open(args.qplib_open11, encoding="utf-8") as f:
             for line in f:
                 if line.strip():
                     o = json.loads(line)
@@ -396,9 +426,9 @@ def main():
         "raw_only_examples": raw_only_examples,
         "qplib_open11": qplib_open11,
     }
-    with open(OUT_JSON, "w") as f:
+    with open(args.out_json, "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
-    print(f"\nSaved summary to {OUT_JSON}")
+    print(f"\nSaved summary to {args.out_json}")
 
 if __name__ == "__main__":
     main()

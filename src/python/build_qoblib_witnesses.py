@@ -8,11 +8,13 @@ Builds and independently verifies complete QOBLIB witness packages:
 Every exported .sol file is re-read from disk and independently verified in exact Python integer
 arithmetic against the raw QOBLIB .qs.xz (or .gph) instance file.
 """
+import argparse
 import csv
 import glob
 import json
 import lzma
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -22,18 +24,21 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import numpy as np
 
-SCRATCH = "/home/bernalde/.gemini/antigravity/brain/d0e3815c-3791-4c5f-8bb4-654ab12b2349/scratch"
-QOBLIB = "/home/bernalde/repos/QOBLIB"
-OUT_ROOT = os.path.join(SCRATCH, "witness_staging")
-os.makedirs(OUT_ROOT, exist_ok=True)
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parents[1]
+RESULTS_DIR = str(REPO_ROOT / "results")
+BIN_DIR = str(REPO_ROOT / "build")
+QOBLIB = os.environ.get("QOBLIB_DIR", "")
+OUT_ROOT = str(REPO_ROOT / "witnesses" / "qoblib")
 
-sys.path.insert(0, SCRATCH)
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
 import certify_a050_8 as cert8
 import sweep_a050_all48 as sw48
 
 
 def normalize_portfolio_name(qs_basename: str) -> str:
-    """Convert uqo_a010_t10_orig_b004_l0.00001.qs.xz -> a010_t10_orig_b004_l1e-05 (exact QOBLIB submission name)."""
+    """Convert uqo_a010_t10_orig_b004_l1e-5.qs.xz or po_a010_... -> a010_t10_orig_b004_l1e-05."""
     stem = qs_basename
     if stem.endswith(".qs.xz"):
         stem = stem[:-6]
@@ -41,11 +46,14 @@ def normalize_portfolio_name(qs_basename: str) -> str:
         stem = stem[:-3]
     if stem.startswith("uqo_"):
         stem = stem[4:]
+    elif stem.startswith("po_"):
+        stem = stem[3:]
     m = re.match(r"^(.*_l)([0-9eE.+\-]+)$", stem)
-    assert m, f"Unexpected portfolio name: {qs_basename}"
+    if not m:
+        raise ValueError(f"Unexpected portfolio name: {qs_basename}")
     prefix, lam_str = m.group(1), m.group(2)
     lam = float(lam_str)
-    # Match QOBLIB 20250819_Gurobi_Schicker exact lambda tokens
+    # Canonical lambda tokens matching QOBLIB witness manifests
     lam_map = {
         0.0: "0.0",
         1e-6: "1e-06",
@@ -57,7 +65,8 @@ def normalize_portfolio_name(qs_basename: str) -> str:
         1e-2: "0.01",
     }
     best_k = min(lam_map.keys(), key=lambda k: abs(k - lam))
-    assert abs(best_k - lam) < 1e-12, f"Unmapped lambda {lam_str}"
+    if abs(best_k - lam) >= 1e-12:
+        raise ValueError(f"Unmapped lambda {lam_str}")
     return prefix + lam_map[best_k]
 
 
@@ -213,35 +222,61 @@ def reconstruct_a050_sol_from_k(qs_xz_path: str, k_mat, sol_path: str) -> int:
     return val
 
 
-def load_qoblib_portfolio_baselines():
-    """Load exact baseline best obj, status, and Gurobi optimality bound from QOBLIB."""
+def load_qoblib_portfolio_baselines(qoblib_root: str | None = None):
+    """Load exact baseline best obj, status, and Gurobi optimality bound from QOBLIB (55384509a6)."""
+    root = qoblib_root or QOBLIB
     bqp = {}
-    with open(os.path.join(QOBLIB, "06-portfolio/solutions/bqp/README.md")) as f:
-        for line in f:
-            if not line.startswith("|") or "ObjVal" in line or "---" in line:
-                continue
-            parts = [p.strip() for p in line.strip().strip("|").split("|")]
-            if len(parts) < 7:
-                continue
-            a, t, s, b, l, obj, st = parts[:7]
-            s_tok = "orig" if s == "orig" else f"s{int(float(s)):02d}"
-            lam = float(l)
-            lam_map = {0.0: "0.0", 1e-6: "1e-06", 1e-5: "1e-05", 5e-5: "5e-05",
-                       1e-4: "0.0001", 5e-4: "0.0005", 1e-3: "0.001", 1e-2: "0.01"}
-            ltok = lam_map[min(lam_map, key=lambda k: abs(k - lam))]
-            name = f"a{int(a):03d}_t{int(t):02d}_{s_tok}_b{int(b):03d}_l{ltok}"
-            bqp[name] = {"bqp_obj": int(round(float(obj))), "bqp_status": st}
+    live_readme = os.path.join(root, "06-portfolio/solutions/README.md")
+    legacy_bqp = os.path.join(root, "06-portfolio/solutions/bqp/README.md")
+    if os.path.isfile(live_readme):
+        with open(live_readme, encoding="utf-8") as f:
+            for line in f:
+                if not line.startswith("|") or "Instance" in line or "---" in line:
+                    continue
+                parts = [p.strip() for p in line.strip().strip("|").split("|")]
+                if len(parts) < 3:
+                    continue
+                if not re.match(r"^a\d+_t\d+_(?:orig|s\d+)_b\d+_l", parts[0]):
+                    continue
+                name = normalize_portfolio_name(parts[0])
+                st_live = parts[2].lower()
+                bqp[name] = {
+                    "bqp_obj": int(round(float(parts[1]))),
+                    "bqp_status": "OPTIMAL" if st_live == "optimal" else "BEST_KNOWN",
+                    "live_status": st_live,
+                }
+    elif os.path.isfile(legacy_bqp):
+        with open(legacy_bqp, encoding="utf-8") as f:
+            for line in f:
+                if not line.startswith("|") or "ObjVal" in line or "---" in line:
+                    continue
+                parts = [p.strip() for p in line.strip().strip("|").split("|")]
+                if len(parts) < 7:
+                    continue
+                a, t, s, b, l, obj, st = parts[:7]
+                s_tok = "orig" if s == "orig" else f"s{int(float(s)):02d}"
+                lam = float(l)
+                lam_map = {0.0: "0.0", 1e-6: "1e-06", 1e-5: "1e-05", 5e-5: "5e-05",
+                           1e-4: "0.0001", 5e-4: "0.0005", 1e-3: "0.001", 1e-2: "0.01"}
+                ltok = lam_map[min(lam_map, key=lambda k: abs(k - lam))]
+                name = f"a{int(a):03d}_t{int(t):02d}_{s_tok}_b{int(b):03d}_l{ltok}"
+                bqp[name] = {"bqp_obj": int(round(float(obj))), "bqp_status": st, "live_status": st.lower()}
+    else:
+        raise FileNotFoundError(f"Could not find 06-portfolio/solutions/README.md under {root}")
 
     gur = {}
-    for p in glob.glob(os.path.join(QOBLIB, "06-portfolio/submissions/20250819_Gurobi_Schicker/*/*/*_summary.csv")):
-        with open(p, newline="") as f:
-            for row in csv.DictReader(f):
-                nm = row["Problem"].strip()
-                gur[nm] = {
-                    "gur_obj": float(row["Best Objective Value"]),
-                    "gur_lb": float(row["Optimality Bound"]),
-                    "gur_time": float(row["Total Runtime"]),
-                }
+    for sub in ("20250819_MIP_Schicker", "20250819_Gurobi_Schicker"):
+        for p in glob.glob(os.path.join(root, f"06-portfolio/submissions/{sub}/*/*/*_summary.csv")):
+            with open(p, newline="", encoding="utf-8") as f:
+                for row in csv.DictReader(f):
+                    nm = normalize_portfolio_name(row["Problem"].strip())
+                    gur[nm] = {
+                        "gur_obj": float(row["Best Objective Value"]),
+                        "gur_lb": float(row["Optimality Bound"]),
+                        "gur_time": float(row["Total Runtime"]),
+                    }
+        if gur:
+            break
     return bqp, gur
 
 
@@ -249,10 +284,13 @@ def build_a010(bqp, gur):
     print("=== [1/3] Building & verifying all 64 a010 Twin-DP witnesses ===", flush=True)
     qs_dir = os.path.join(QOBLIB, "06-portfolio/models/unconstrained_quadratic_optimization/qs_files")
     files = sorted(glob.glob(os.path.join(qs_dir, "a010_*/*.qs.xz")))
-    assert len(files) == 64
+    if len(files) != 64:
+        raise ValueError(f"Expected 64 a010 .qs.xz files under {qs_dir}, found {len(files)}")
     sol_root = os.path.join(OUT_ROOT, "06-portfolio/a010")
     records = []
-    dp_bin = os.path.join(SCRATCH, "solve_portfolio_dp")
+    dp_bin = os.path.join(BIN_DIR, "solve_portfolio_dp")
+    if not os.path.isfile(dp_bin):
+        raise FileNotFoundError(f"Missing binary {dp_bin}. Build it first with `make build/solve_portfolio_dp`.")
     t_total = 0.0
     for idx, fpath in enumerate(files):
         rel = os.path.relpath(fpath, qs_dir)
@@ -368,6 +406,7 @@ def build_a010(bqp, gur):
             "prev_gur_time_s": g["gur_time"],
             "runtime_s": round(ms / 1000.0, 6),
             "sol_rel": os.path.relpath(sol_path, OUT_ROOT),
+            "infeas_lb": round(infeas_lb_spec, 2),
         })
     print(f"  a010 DONE: 64/64 verified, newly_closed={sum(r['newly_closed'] for r in records)}, total_s={t_total:.3f}", flush=True)
     return records
@@ -377,20 +416,22 @@ def build_a050(bqp, gur):
     print("=== [2/3] Building & verifying all 64 a050 Spectral OA-MILP witnesses ===", flush=True)
     qs_dir = os.path.join(QOBLIB, "06-portfolio/models/unconstrained_quadratic_optimization/qs_files")
     all_a050 = sorted(glob.glob(os.path.join(qs_dir, "a050_*/*.qs.xz")))
-    assert len(all_a050) == 64
+    if len(all_a050) != 64:
+        raise ValueError(f"Expected 64 a050 .qs.xz files under {qs_dir}, found {len(all_a050)}")
 
     # Load previously computed exact OA results for all 48 open instances + strict certs for the 8 closed l1e-05 instances
-    open48_raw = json.load(open(os.path.join(SCRATCH, "a050_all48_exact_oa.json")))
-    cert8_raw = json.load(open(os.path.join(SCRATCH, "a050_8_strict_certs.json")))
-    by_rel_48 = {r["rel"]: r for r in open48_raw}
-    by_rel_c8 = {r["rel"]: r for r in cert8_raw}
+    open48_raw = json.load(open(os.path.join(RESULTS_DIR, "a050_all48_exact_oa.json"), encoding="utf-8"))
+    cert8_raw = json.load(open(os.path.join(RESULTS_DIR, "a050_8_strict_certs.json"), encoding="utf-8"))
+    by_inst_48 = {normalize_portfolio_name(os.path.basename(r["rel"])): r for r in open48_raw}
+    by_inst_c8 = {normalize_portfolio_name(os.path.basename(r["rel"])): r for r in cert8_raw}
 
-    # Solve (or load cached) the 16 easy (l0 and l0.000001) a050 instances with certify_one
-    easy16_cache = os.path.join(SCRATCH, "a050_easy16_certs.json")
-    easy16_rels = [os.path.relpath(p, qs_dir) for p in all_a050 if os.path.relpath(p, qs_dir) not in by_rel_48]
-    assert len(easy16_rels) == 16, f"Expected 16 easy a050, got {len(easy16_rels)}"
+    # Solve (or load cached) the 16 easy (l0 and l1e-6) a050 instances with certify_one
+    easy16_cache = os.path.join(RESULTS_DIR, "a050_easy16_certs.json")
+    easy16_rels = [os.path.relpath(p, qs_dir) for p in all_a050 if normalize_portfolio_name(os.path.basename(p)) not in by_inst_48]
+    if len(easy16_rels) != 16:
+        raise ValueError(f"Expected 16 easy a050, got {len(easy16_rels)}")
     if os.path.exists(easy16_cache):
-        easy16_res = {r["rel"]: r for r in json.load(open(easy16_cache))}
+        easy16_res = {normalize_portfolio_name(os.path.basename(r["rel"])): r for r in json.load(open(easy16_cache, encoding="utf-8"))}
         print(f"    loaded cached easy16 ({len(easy16_res)})", flush=True)
     else:
         easy16_res = {}
@@ -398,21 +439,25 @@ def build_a050(bqp, gur):
             futs = {}
             for rel in easy16_rels:
                 inst = normalize_portfolio_name(os.path.basename(rel))
-                futs[ex.submit(cert8.certify_one, rel, bqp[inst]["bqp_obj"], gur[inst]["gur_lb"], 60.0)] = rel
+                futs[ex.submit(cert8.certify_one, rel, bqp[inst]["bqp_obj"], gur[inst]["gur_lb"], 60.0, QOBLIB)] = inst
             for fut in as_completed(futs):
                 r = fut.result()
-                easy16_res[r["rel"]] = r
+                easy16_res[normalize_portfolio_name(os.path.basename(r["rel"]))] = r
                 print(f"    easy16 {r['rel']}: ub={r['raw_ub']} cert_lb={r['cert_lb']:.3f} proved={r['strictly_proved']} s={r['sec']:.2f}", flush=True)
-        with open(easy16_cache, "w") as f:
+        with open(easy16_cache, "w", encoding="utf-8") as f:
             json.dump(list(easy16_res.values()), f, indent=2)
 
-    # Solve (or load cached) the 40 remaining open (l >= 5e-5) a050 instances so every single one has a
-    # single-run coherent best_k witness + exact spectral OA-MILP lower bound!
-    open40_cache = os.path.join(SCRATCH, "a050_open40_with_k.json")
-    open40_rels = [os.path.relpath(p, qs_dir) for p in all_a050 if (os.path.relpath(p, qs_dir) in by_rel_48) and (os.path.relpath(p, qs_dir) not in by_rel_c8)]
-    assert len(open40_rels) == 40, f"Expected 40 open a050, got {len(open40_rels)}"
+    open40_cache = os.path.join(RESULTS_DIR, "a050_open40_with_k.json")
+    open40_rels = [
+        os.path.relpath(p, qs_dir)
+        for p in all_a050
+        if (normalize_portfolio_name(os.path.basename(p)) in by_inst_48)
+        and (normalize_portfolio_name(os.path.basename(p)) not in by_inst_c8)
+    ]
+    if len(open40_rels) != 40:
+        raise ValueError(f"Expected 40 open a050, got {len(open40_rels)}")
     if os.path.exists(open40_cache):
-        open40_res = {r["rel"]: r for r in json.load(open(open40_cache))}
+        open40_res = {normalize_portfolio_name(os.path.basename(r["rel"])): r for r in json.load(open(open40_cache, encoding="utf-8"))}
         print(f"    loaded cached open40 ({len(open40_res)})", flush=True)
     else:
         open40_res = {}
@@ -423,14 +468,14 @@ def build_a050(bqp, gur):
             g = gur[inst]
             lam = float(rel.split("_l")[1].replace(".qs.xz", ""))
             tlim = 35.0 if lam <= 0.0001 else 25.0
-            jobs40.append((rel, b["bqp_obj"], b["bqp_status"], g["gur_lb"], None, tlim, 3))
+            jobs40.append((rel, b["bqp_obj"], b["bqp_status"], g["gur_lb"], None, tlim, 3, QOBLIB))
         with ProcessPoolExecutor(max_workers=6) as ex:
             futs = {ex.submit(sw48.solve_one, j): j[0] for j in jobs40}
             for fut in as_completed(futs):
                 r = fut.result()
-                open40_res[r["rel"]] = r
+                open40_res[normalize_portfolio_name(os.path.basename(r["rel"]))] = r
                 print(f"    open40 {r['name']:40s} ub={r['raw_ub']:8d} lb={r['cert_lb']:10.2f} gur_lb={r['gur_lb']:10.2f} beat={r['beats_gur_lb']} s={r['sec']:.1f}", flush=True)
-        with open(open40_cache, "w") as f:
+        with open(open40_cache, "w", encoding="utf-8") as f:
             json.dump(list(open40_res.values()), f, indent=2)
 
     sol_root = os.path.join(OUT_ROOT, "06-portfolio/a050")
@@ -443,8 +488,8 @@ def build_a050(bqp, gur):
         b = bqp[inst]
         g = gur[inst]
 
-        if rel in easy16_res:
-            src = easy16_res[rel]
+        if inst in easy16_res:
+            src = easy16_res[inst]
             k_mat = src["best_k"]
             cert_lb = float(src["cert_lb"])
             proved = bool(src["strictly_proved"])
@@ -452,8 +497,8 @@ def build_a050(bqp, gur):
             rounds = int(src["rounds"])
             infeas_lb = float(src["infeas_lb"])
             margin = float(src["margin_above_prev_int"])
-        elif rel in by_rel_c8:
-            src = by_rel_c8[rel]
+        elif inst in by_inst_c8:
+            src = by_inst_c8[inst]
             k_mat = src["best_k"]
             cert_lb = float(src["cert_lb"])
             proved = bool(src["strictly_proved"])
@@ -462,7 +507,7 @@ def build_a050(bqp, gur):
             infeas_lb = float(src["infeas_lb"])
             margin = float(src["margin_above_prev_int"])
         else:
-            src = open40_res[rel]
+            src = open40_res[inst]
             k_mat = src["best_k"]
             cert_lb = float(src["cert_lb"])
             proved = False
@@ -556,23 +601,30 @@ def verify_mis_gph_sol(gph_path: str, sol_path: str) -> tuple[int, int, int]:
 
 def build_mis():
     print("=== [3/3] Building & verifying exact 07-independentset Bitset-DP witnesses ===", flush=True)
-    qs_dir = os.path.join(QOBLIB, "07-independentset/models/qubo")
+    qs_dir = os.path.join(QOBLIB, "07-independentset/models/binary_unconstrained/qs_files")
+    if not os.path.isdir(qs_dir):
+        qs_dir = os.path.join(QOBLIB, "07-independentset/models/qubo")
     gph_dir = os.path.join(QOBLIB, "07-independentset/instances")
     files = sorted(glob.glob(os.path.join(qs_dir, "*.qs.xz")))
     sol_root = os.path.join(OUT_ROOT, "07-independentset")
     os.makedirs(sol_root, exist_ok=True)
-    dp_bin = os.path.join(SCRATCH, "bitset_dp_mis")
+    dp_bin = os.path.join(BIN_DIR, "bitset_dp_mis")
+    if not os.path.isfile(dp_bin):
+        raise FileNotFoundError(f"Missing binary {dp_bin}. Build it first with `make build/bitset_dp_mis`.")
 
     # Also read QOBLIB Gurobi baselines for 07-independentset
     gur_mis = {}
-    for p in glob.glob(os.path.join(QOBLIB, "07-independentset/submissions/20250715_Gurobi_Schicker/*/*_summary.csv")):
-        with open(p, newline="") as f:
-            for row in csv.DictReader(f):
-                gur_mis[row["Problem"].strip()] = {
-                    "gur_obj": float(row["Best Objective Value"]),
-                    "gur_ub": float(row["Optimality Bound"]),
-                    "gur_time": float(row["Total Runtime"]),
-                }
+    for sub in ("20250715_MIP_Schicker", "20250715_Gurobi_Schicker"):
+        for p in glob.glob(os.path.join(QOBLIB, f"07-independentset/submissions/{sub}/*/*_summary.csv")):
+            with open(p, newline="", encoding="utf-8") as f:
+                for row in csv.DictReader(f):
+                    gur_mis[row["Problem"].strip()] = {
+                        "gur_obj": float(row["Best Objective Value"]),
+                        "gur_ub": float(row["Optimality Bound"]),
+                        "gur_time": float(row["Total Runtime"]),
+                    }
+        if gur_mis:
+            break
 
     records = []
     for fpath in files:
@@ -634,8 +686,50 @@ def build_mis():
     return records
 
 
+def compute_manifest_summary(a010: list[dict], a050: list[dict], mis: list[dict], bqp: dict) -> dict:
+    """Compute full summary block matching witnesses/qoblib/qoblib_witness_manifest.json."""
+    all_port = a010 + a050
+    live_opt = sum(1 for r in all_port if bqp.get(r["instance"], {}).get("live_status") == "optimal")
+    live_newly_proved = sum(
+        1 for r in all_port if r["proved_optimal"] and bqp.get(r["instance"], {}).get("live_status") != "optimal"
+    )
+    a010_margins = [float(r["infeas_lb"]) - float(r["best_obj"]) for r in a010]
+    a050_margins = [float(r["infeas_lb"]) - float(r["best_obj"]) for r in a050]
+    return {
+        "portfolio_total": len(all_port),
+        "portfolio_a010_proved": sum(r["proved_optimal"] for r in a010),
+        "portfolio_a010_newly_closed": sum(r["newly_closed"] for r in a010),
+        "portfolio_a050_proved": sum(r["proved_optimal"] for r in a050),
+        "portfolio_a050_newly_closed": sum(r["newly_closed"] for r in a050),
+        "portfolio_total_newly_closed": sum(r["newly_closed"] for r in a010) + sum(r["newly_closed"] for r in a050),
+        "portfolio_a050_open_beat_gur_lb": sum(r["beats_gur_lb"] for r in a050 if r["prev_status"] != "OPTIMAL"),
+        "independentset_exact_proved": len(mis),
+        "portfolio_live_solutions_optimal": live_opt,
+        "portfolio_live_solutions_newly_proved": live_newly_proved,
+        "portfolio_a010_infeas_margin_min": round(min(a010_margins), 1) if a010_margins else None,
+        "portfolio_a010_infeas_margin_max": round(max(a010_margins), 1) if a010_margins else None,
+        "portfolio_a050_infeas_margin_min": round(min(a050_margins), 1) if a050_margins else None,
+        "portfolio_a050_infeas_margin_max": round(max(a050_margins), 1) if a050_margins else None,
+    }
+
+
 def main():
-    bqp, gur = load_qoblib_portfolio_baselines()
+    global QOBLIB, OUT_ROOT, RESULTS_DIR, BIN_DIR
+    ap = argparse.ArgumentParser(description="Build and verify QOBLIB 06-portfolio and 07-independentset witness packages.")
+    ap.add_argument("--qoblib-dir", default=os.environ.get("QOBLIB_DIR"), required=not bool(os.environ.get("QOBLIB_DIR")), help="Path to local QOBLIB checkout")
+    ap.add_argument("--out-root", default=str(REPO_ROOT / "witnesses" / "qoblib"), help="Output witness directory")
+    ap.add_argument("--results-dir", default=str(REPO_ROOT / "results"), help="Directory containing cached a050 JSON results")
+    ap.add_argument("--bin-dir", default=str(REPO_ROOT / "build"), help="Directory containing compiled C++ binaries")
+    args = ap.parse_args()
+
+    QOBLIB = args.qoblib_dir
+    sw48.QOBLIB = args.qoblib_dir
+    OUT_ROOT = args.out_root
+    RESULTS_DIR = args.results_dir
+    BIN_DIR = args.bin_dir
+    os.makedirs(OUT_ROOT, exist_ok=True)
+
+    bqp, gur = load_qoblib_portfolio_baselines(QOBLIB)
     a010 = build_a010(bqp, gur)
     a050 = build_a050(bqp, gur)
     mis = build_mis()
@@ -643,19 +737,10 @@ def main():
         "portfolio_a010": a010,
         "portfolio_a050": a050,
         "independentset_exact": mis,
-        "summary": {
-            "portfolio_total": len(a010) + len(a050),
-            "portfolio_a010_proved": sum(r["proved_optimal"] for r in a010),
-            "portfolio_a010_newly_closed": sum(r["newly_closed"] for r in a010),
-            "portfolio_a050_proved": sum(r["proved_optimal"] for r in a050),
-            "portfolio_a050_newly_closed": sum(r["newly_closed"] for r in a050),
-            "portfolio_total_newly_closed": sum(r["newly_closed"] for r in a010) + sum(r["newly_closed"] for r in a050),
-            "portfolio_a050_open_beat_gur_lb": sum(r["beats_gur_lb"] for r in a050 if r["prev_status"] != "OPTIMAL"),
-            "independentset_exact_proved": len(mis),
-        },
+        "summary": compute_manifest_summary(a010, a050, mis, bqp),
     }
     out_manifest = os.path.join(OUT_ROOT, "qoblib_witness_manifest.json")
-    with open(out_manifest, "w") as f:
+    with open(out_manifest, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
     print("\nSUMMARY:", json.dumps(manifest["summary"], indent=2))
 
