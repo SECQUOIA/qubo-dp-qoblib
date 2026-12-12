@@ -1,44 +1,77 @@
 # Integration Guide for `qubo-preprocessing-benchmarks/paper/`
 
-To integrate the preprocessing-plus-DP synergy subsection into `paper/manuscript.tex` cleanly without path or terminology drift, apply the following drop-in placements:
+This guide explains how to integrate the preprocessing-before-DP subsection and its supplementary material into `qubo-preprocessing-benchmarks/paper/` across both build targets (`manuscript.tex` and `reading-sequence.tex`).
 
-## 1. File Placement and Macro Input
+## 1. File Placement, Macros, and Bibliography
 
 1. Copy `dp_synergy_macros.tex` and `tables/*.tex` into `paper/data/followup_dp_synergy_20261206/generated/`.
-2. Copy `dp_synergy_subsection.tex` into `paper/dp_synergy_subsection.tex`.
-3. In `paper/manuscript.tex` preamble (right after the existing `\input{data/followup_*/macros.tex}` lines):
+2. Copy `dp_synergy_subsection.tex` into `paper/dp_synergy_subsection.tex` and `dp_synergy_supplement.tex` into `paper/dp_synergy_supplement.tex`.
+3. Append the six verified BibTeX entries in `dp_synergy_refs.bib` to `paper/references.bib`.
+4. Load the table path and macros in **both** `paper/manuscript.tex` and `paper/reading-sequence.tex` right after `\input{data/followup_repair_20261104/generated/macros.tex}`:
    ```latex
    \newcommand{\DPTableDir}{data/followup_dp_synergy_20261206/generated}
    \input{data/followup_dp_synergy_20261206/generated/dp_synergy_macros.tex}
    ```
-4. In `paper/manuscript.tex` Section 6 (after `\subsection{\RepairSectionTitle}\label{sec:repair-refresh}`):
+5. In `paper/manuscript.tex`, insert the main subsection at the end of `\section{\ResultsSectionTitle}` (after `\subsection{\RepairSectionTitle}\label{sec:repair-refresh}` and its `\FloatBarrier`):
    ```latex
    \input{dp_synergy_subsection.tex}
    ```
+6. In `paper/manuscript.tex`, insert the supplementary section at the end of `\section*{Supplementary Material}` (after `\section{Held-Out SCIP Cases}` and its table):
+   ```latex
+   \input{dp_synergy_supplement.tex}
+   ```
+   (`dp_synergy_supplement.tex` begins with `\clearpage` and resets `\setcounter{table}{0}` and `\setcounter{figure}{0}`, so its tables number `D1` and `D2`.)
+7. In `paper/reading-sequence.tex`, add a `\subsection*{6.6\quad Preprocessing Before Dynamic Programming}` entry right after `6.5 \RepairSectionTitle` inputting `\DPTableDir/table_dp_collection.tex` (or a matching nonfloating `\captionof{table}` block) so the reading sequence includes the display referenced by its abstract, protocol table, and conclusions.
 
-## 2. Suggested Bridge Edits in `abstract.tex`, `manuscript.tex`, and `conclusions.tex`
+External macros, packages, and labels expected from `manuscript.tex` (all already present): `\QUBOLibVersion`, `\QUBOLibDataTag`, `\QUBOPreprocessingSolverVersion`, `\QUBOToolsVersion`, `\DeadlineFollowupSGMShiftSec`, `\abs`, `\Cref`, `\eqref`, `\FloatBarrier`, `booktabs`, and labels `prop:gauge`, `eq:gauge-cond`, `sec:verification`, `sec:corpus`, `sec:census-refresh`, `sec:deadline-followup`, `tab:deadline-exact`, and `sec:res-reductions`.
 
-### `paper/abstract.tex` (append after line 11)
+## 2. Bridge Edits (Anchored by File and Label)
+
+### `paper/abstract.tex` (append one sentence after the solver-deadline sentences)
 
 ```latex
-Paired with a \DPTimeLimitSec{}~s exact and pruned dynamic programming engine across \DPNonArxivTotal{} non-arXiv and \DPArxivTotal{} planted \texttt{XORSAT} instances, Weak preprocessing raises non-arXiv closures from \DPNonArxivRawOpt{} to \DPNonArxivWeakOpt{} (net $+\DPNonArxivWeakNetOverRaw{}$, with \DPNonArxivWeakUnlocked{} unlocks and \DPNonArxivRawOnly{} Raw-only regressions) and accelerates end-to-end runtime on the \DPMutOneSecN{} mutually solved instances requiring at least 1.00~s under Raw, while adding overhead on faster instances.
-A thin-level preprocessing guard eliminates all \DPGuardQPLIBVanReg{} single-process vanilla Weak regressions on \texttt{QPLIB}, pre-preprocessing zero-field hub fixing unlocks two additional \texttt{MINLPLib} Chimera instances, and double-pass spin-symmetric frontier dynamic programming closes all \DPQPLIBOpenTotal{} open \texttt{QPLIB} tournament instances.
+With a \DPTimeLimitSec{}~s dynamic programming solver on \DPNonPlantedTotal{} non-planted QUBOLib instances, preprocessing that also permits zero-margin reductions (\DPPrepBudgetSec{}~s soft preparation target) raises solved counts from \DPNonPlantedRawOpt{} to \DPNonPlantedWeakOpt{}, with \DPNonPlantedWeakLost{} losses.
 ```
 
-### `paper/manuscript.tex` (`\section{\ProtocolSectionTitle}` and `\section{\ResultsSectionTitle}`)
+### `paper/manuscript.tex` (`\section{Introduction}\label{sec:intro}` and `\subsection{Contributions}`)
 
-- Line 611: Extend the opening research-question list to include `or reduce graph width for treewidth-based dynamic programming`.
-- Line 613 and `\Cref{tab:design}`: Update `The three timed studies` to `The four timed studies` and add a fourth protocol row summarizing the DP synergy sweep (3,975 instances, `QUBOPreprocessing.jl` v0.2.0 `schedule_budgeted!` / `policy=:budgeted`, `integerize_scale=false`, `materialize(ws; rounding=:nearest)`, 5.0 s soft prep + 6.0 s DP cap across six parallel shards, exact primal verification without nonzero reduction-chain replay, plus the 55-instance single-process guard ablation and 12-thread OpenMP QPLIB pass).
-- Line 690 (`\section{\ResultsSectionTitle}`): Add one roadmap sentence:
+- Near `\label{sec:intro}` (`"We study these three uses of the same reduction procedure"` and the downstream-uses paragraph naming certification, deadline pipelines, and repair), note that the solver-pipeline evaluation also includes width-limited dynamic programming (and update `figure-1-overview.tex` / `figure-2-accounting.tex` if you want a fourth panel matching `tab:design`; otherwise scope those figure references explicitly to the three core pipelines).
+- In `paper/figures/manuscript/contributions.tex` (item 4, `\SolverRepairContribution`), add one clause noting the evaluation of preprocessing before dynamic programming.
+
+### `paper/study-tables.tex` (`\ProtocolSummaryBody`, referenced by `\label{tab:design}`)
+
+- In `paper/manuscript.tex` (`\section{\ProtocolSectionTitle}\label{sec:corpus}`), extend the opening question list to include whether preprocessing lowers heuristic graph width for dynamic programming, and update `"The three timed studies"` to `"The four timed studies"`.
+- In `paper/study-tables.tex`, add one row to `\ProtocolSummaryBody`:
   ```latex
-  Finally, \Cref{sec:dp-synergy} evaluates preprocessing paired with exact and pruned dynamic programming, tests structural guards against width regressions, and closes the remaining open \texttt{QPLIB} tournament instances.
+  Dynamic programming & \DPNonPlantedTotal{} non-planted and \DPPlantedTotal{} planted stored QUBOs (\DPCohortTotal{} total), plus a \DPGuardTotal{}-instance guard ablation &
+    Raw, Strong, and Weak entering the same four-stage dynamic programming solver &
+    Separate \DPPrepBudgetSec{}~s soft preparation target and \DPTimeLimitSec{}~s internal dynamic programming limit; loading, transfer, lifting, and exact primal checks excluded from reported times \\
   ```
 
-### `paper/conclusions.tex` (append as final paragraph)
+### `paper/manuscript.tex` (`\section{\ResultsSectionTitle}\label{sec:results}`)
+
+- Append one roadmap sentence at the start of `\section{\ResultsSectionTitle}`:
+  ```latex
+  We conclude by testing preprocessing before dynamic programming in \Cref{sec:dp-synergy}.
+  ```
+
+### `paper/conclusions.tex` (fold into the third paragraph on solver pipelines)
+
+Append two sentences to the end of the solver-pipeline paragraph (`"The benefit of preprocessing under a deadline depends on the whole solver pipeline..."`):
 
 ```latex
-Pairing preprocessing with treewidth-based dynamic programming shows that variable elimination and width reduction can unlock exact solves that neither stage closes alone, while remaining sensitive to fill-in on thin-level and near-threshold graphs.
-On mutually solved instances, preparation overhead made end-to-end runtime slower than Raw dynamic programming on fast inputs and paid off end-to-end only once Raw dynamic programming exceeded one second.
-Guarding thin-level graphs and fixing zero-field hubs ahead of preprocessing resolved the \texttt{QPLIB} regressions and unlocked additional \texttt{MINLPLib} Chimera instances, while three \texttt{MQLib} fill-in regressions remained open.
-Extending budgeted preprocessing to protect downstream dynamic programming generally will require width-aware acceptance tests that reject local contractions when fill-in pushes residual treewidth across the solver threshold, together with independent exact replay for nonzero reduction chains.
+Before dynamic programming, preprocessing expands the solvable set when reductions eliminate all variables or lower heuristic elimination width, while preparation overhead dominates on fast inputs and removing boundary vertices can disrupt thin-level orderings.
+Avoiding those losses on layered or near-cap graphs points to width-aware elimination and contraction rules, whereas certifying optimality on nonempty residuals requires exact reduction-chain replay.
+```
+
+### `paper/manuscript.tex` (`\section*{Data and Software Availability}`)
+
+- Add one sentence pointing to the companion DP code, aggregated benchmark summaries, archived per-instance raw sweep JSONLs (`results/qubolib_dp_sweep_raw.jsonl.gz`), guard-ablation records, verified witnesses, and deterministic LaTeX generator in `SECQUOIA/qubo-dp-qoblib`.
+
+## 3. Build Verification
+
+After applying the integration edits in `qubo-preprocessing-benchmarks/`, verify both targets compile cleanly with zero undefined references:
+
+```bash
+make -C paper pdf reading-sequence
 ```
