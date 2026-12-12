@@ -54,6 +54,8 @@ def build_run_config(
     save_witness: str,
     h5_path: str | None = None,
     project_toml: str | None = None,
+    mem_limit_mib: str | None = None,
+    num_shards: int | None = None,
 ) -> dict:
     cfg = {
         "dp_bin_sha256": sha256_file(dp_bin),
@@ -66,6 +68,10 @@ def build_run_config(
         "dp_tl": str(dp_tl),
         "save_witness": str(save_witness),
     }
+    if mem_limit_mib is not None and str(mem_limit_mib) != "":
+        cfg["mem_limit_mib"] = str(mem_limit_mib)
+    if num_shards is not None:
+        cfg["num_shards"] = int(num_shards)
     if h5_path:
         h5_resolved = str(Path(h5_path).resolve())
         cfg["h5_path"] = h5_resolved
@@ -179,6 +185,7 @@ def main():
     ap.add_argument("--wmb-wb", default="10")
     ap.add_argument("--max-states", default="500000")
     ap.add_argument("--dp-tl", default="6.0")
+    ap.add_argument("--mem-limit-mib", default=os.environ.get("QUBO_DP_MEM_LIMIT_MIB", ""), help="Per-worker memory budget in MiB forwarded to qubo_dp_unified (empty = auto-detect)")
     ap.add_argument("--save-witness", default="1")
     ap.add_argument("--force-resume", action="store_true", help="Allow resuming despite solver binary or parameter changes")
     args = ap.parse_args()
@@ -232,6 +239,8 @@ def main():
         save_witness=args.save_witness,
         h5_path=args.h5_path,
         project_toml=str(Path(args.julia_project) / "Project.toml") if args.julia_project else None,
+        mem_limit_mib=args.mem_limit_mib or None,
+        num_shards=args.num_shards if args.mem_limit_mib else None,
     )
     validate_or_write_resume_config(
         run_dir,
@@ -317,6 +326,9 @@ def main():
     env["OMP_NUM_THREADS"] = "1"
     env["MKL_NUM_THREADS"] = "1"
     env["JULIA_NUM_THREADS"] = "1"
+    env["QUBO_DP_WORKERS"] = str(args.num_shards)
+    if args.mem_limit_mib:
+        env["QUBO_DP_MEM_LIMIT_MIB"] = str(args.mem_limit_mib)
 
     t0 = time.time()
     for s in range(args.num_shards):
