@@ -17,6 +17,7 @@ import fcntl
 import glob
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import random
@@ -39,6 +40,30 @@ def sha256_file(path: str | Path) -> str:
                 break
             h.update(chunk)
     return h.hexdigest()
+
+
+def normalize_mem_limit_mib(raw: str | float | int | None) -> str | None:
+    """Validate and canonically normalize an optional per-worker memory budget in MiB.
+
+    Returns None for auto-detect (None, empty/whitespace, or 0); raises ValueError on
+    non-numeric, negative, non-finite, or >1e9 inputs.
+    """
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    if not s:
+        return None
+    try:
+        val = float(s)
+    except ValueError as exc:
+        raise ValueError(f"Invalid --mem-limit-mib value (expected finite number in [0, 1e9]): {raw!r}") from exc
+    if not math.isfinite(val) or val < 0.0 or val > 1.0e9:
+        raise ValueError(f"Invalid --mem-limit-mib value (expected finite number in [0, 1e9]): {raw!r}")
+    if val == 0.0:
+        return None
+    if val.is_integer():
+        return str(int(val))
+    return f"{val:.12g}"
 
 
 def build_run_config(
@@ -68,9 +93,12 @@ def build_run_config(
         "dp_tl": str(dp_tl),
         "save_witness": str(save_witness),
     }
-    if mem_limit_mib is not None and str(mem_limit_mib) != "":
-        cfg["mem_limit_mib"] = str(mem_limit_mib)
+    norm_mem = normalize_mem_limit_mib(mem_limit_mib)
+    if norm_mem is not None:
+        cfg["mem_limit_mib"] = norm_mem
     if num_shards is not None:
+        if int(num_shards) < 1:
+            raise ValueError(f"Invalid --num-shards value (expected integer >= 1): {num_shards!r}")
         cfg["num_shards"] = int(num_shards)
     if h5_path:
         h5_resolved = str(Path(h5_path).resolve())
@@ -190,6 +218,10 @@ def main():
     ap.add_argument("--force-resume", action="store_true", help="Allow resuming despite solver binary or parameter changes")
     args = ap.parse_args()
 
+    if args.num_shards < 1:
+        raise ValueError(f"Invalid --num-shards value (expected integer >= 1): {args.num_shards!r}")
+    norm_mem_limit = normalize_mem_limit_mib(args.mem_limit_mib)
+
     if not os.path.isfile(args.dp_bin):
         raise FileNotFoundError(f"Missing DP binary {args.dp_bin}. Build it first with `make all`.")
     if not os.path.isfile(args.worker_jl):
@@ -239,7 +271,7 @@ def main():
         save_witness=args.save_witness,
         h5_path=args.h5_path,
         project_toml=str(Path(args.julia_project) / "Project.toml") if args.julia_project else None,
-        mem_limit_mib=args.mem_limit_mib or None,
+        mem_limit_mib=norm_mem_limit,
         num_shards=args.num_shards,
     )
     validate_or_write_resume_config(
@@ -327,8 +359,8 @@ def main():
     env["MKL_NUM_THREADS"] = "1"
     env["JULIA_NUM_THREADS"] = "1"
     env["QUBO_DP_WORKERS"] = str(args.num_shards)
-    if args.mem_limit_mib:
-        env["QUBO_DP_MEM_LIMIT_MIB"] = str(args.mem_limit_mib)
+    if norm_mem_limit is not None:
+        env["QUBO_DP_MEM_LIMIT_MIB"] = norm_mem_limit
     else:
         env.pop("QUBO_DP_MEM_LIMIT_MIB", None)
 

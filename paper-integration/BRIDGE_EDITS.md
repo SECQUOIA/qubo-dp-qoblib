@@ -24,6 +24,7 @@ This guide explains how to integrate the preprocessing-before-DP subsection and 
 7. In `paper/reading-sequence.tex`, add a `\subsection*{6.6\quad Preprocessing Before Dynamic Programming}` entry right after `6.5 \RepairSectionTitle` inputting `\DPTableDir/table_dp_collection.tex` (or a matching nonfloating `\captionof{table}` block) so the reading sequence includes the display referenced by its abstract, protocol table, and conclusions.
 
 External macros, packages, and labels expected from `manuscript.tex` (all already present): `\QUBOLibVersion`, `\QUBOLibDataTag`, `\QUBOPreprocessingSolverVersion`, `\QUBOToolsVersion`, `\DeadlineFollowupSGMShiftSec`, `\abs`, `\Cref`, `\eqref`, `\FloatBarrier`, `booktabs`, and labels `prop:gauge`, `eq:gauge-cond`, `sec:verification`, `sec:corpus`, `sec:census-refresh`, `sec:deadline-followup`, `tab:deadline-exact`, and `sec:res-reductions`.
+External BibTeX keys expected from the host `paper/references.bib` (in addition to the six entries in `dp_synergy_refs.bib`): `bussieck2003minlplib`, `dunning2018works`, `furini2019qplib`, `hen2019equation`, `koch2025quantum`, `kowalsky2022xorsat`, and `qubolib2026zenodo`.
 
 ## 2. Bridge Edits (Anchored by File and Label)
 
