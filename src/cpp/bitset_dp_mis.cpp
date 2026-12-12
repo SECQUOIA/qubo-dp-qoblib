@@ -11,12 +11,15 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <set>
@@ -56,31 +59,57 @@ struct Graph {
     std::vector<Bitset256> adj_bs;
 };
 
+static bool parse_strict_int(const std::string& tok, int& out) {
+    if (tok.empty() || tok[0] == ' ' || tok[0] == '\t') return false;
+    errno = 0;
+    char* end = nullptr;
+    long long v = std::strtoll(tok.c_str(), &end, 10);
+    if (errno == ERANGE || end == tok.c_str() || *end != '\0') return false;
+    if (v < std::numeric_limits<int>::min() || v > std::numeric_limits<int>::max()) return false;
+    out = static_cast<int>(v);
+    return true;
+}
+
+static bool parse_strict_ldouble(const std::string& tok, long double& out) {
+    if (tok.empty() || tok[0] == ' ' || tok[0] == '\t') return false;
+    errno = 0;
+    char* end = nullptr;
+    long double v = std::strtold(tok.c_str(), &end);
+    if (errno == ERANGE || end == tok.c_str() || *end != '\0' || !std::isfinite(v)) return false;
+    out = v;
+    return true;
+}
+
 bool load_mis_qs(const std::string& path, Graph& G) {
     std::ifstream in(path);
     if (!in) return false;
     std::string line;
     bool got_hdr = false;
     int declared_m = 0;
-    int parsed_entries = 0;
+    int64_t parsed_entries = 0;
     std::set<std::pair<int, int>> eset;
     while (std::getline(in, line)) {
         size_t p = line.find_first_not_of(" \t\r\n");
         if (p == std::string::npos || line[p] == '#') continue;
         std::istringstream iss(line);
         if (!got_hdr) {
-            std::string extra;
-            if (!(iss >> G.n >> declared_m) || (iss >> extra) || G.n < 0 || G.n > 256 || declared_m < 0) return false;
+            std::string ntok, mtok, extra;
+            if (!(iss >> ntok >> mtok) || (iss >> extra) ||
+                !parse_strict_int(ntok, G.n) || !parse_strict_int(mtok, declared_m) ||
+                G.n < 0 || G.n > 256 || declared_m < 0) return false;
             G.adj.assign(G.n, {});
             G.adj_bs.assign(G.n, Bitset256{});
             got_hdr = true;
         } else {
-            int i, j; long double v;
-            std::string extra;
-            if (!(iss >> i >> j >> v) || (iss >> extra)) return false;
+            std::string itok, jtok, vtok, extra;
+            int i = 0, j = 0;
+            long double v = 0;
+            if (!(iss >> itok >> jtok >> vtok) || (iss >> extra) ||
+                !parse_strict_int(itok, i) || !parse_strict_int(jtok, j) || !parse_strict_ldouble(vtok, v)) return false;
+            if (parsed_entries >= declared_m) return false;
             ++parsed_entries;
+            if (i < 1 || i > G.n || j < 1 || j > G.n) return false;
             --i; --j;
-            if (i < 0 || i >= G.n || j < 0 || j >= G.n) return false;
             if (i != j && v > 0) {
                 int u = std::min(i, j), w = std::max(i, j);
                 if (eset.insert({u, w}).second) {

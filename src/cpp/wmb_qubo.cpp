@@ -2,6 +2,7 @@
 // Produces 100% mathematically certified lower bounds on ANY QUBO using exact int128/int64 scaled arithmetic!
 // Every cost shift satisfies sum_k delta_k == 0 identically (zero floating-point rounding drift).
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -36,6 +37,17 @@ static inline i128 div_floor_i128(i128 a, i128 b) {
 static inline i128 div_ceil_i128(i128 a, i128 b) {
     if (a >= 0) return (a + b - 1) / b;
     return -((-a) / b);
+}
+
+static bool parse_strict_int(const std::string& tok, int& out) {
+    if (tok.empty() || tok[0] == ' ' || tok[0] == '\t') return false;
+    errno = 0;
+    char* end = nullptr;
+    long long v = std::strtoll(tok.c_str(), &end, 10);
+    if (errno == ERANGE || end == tok.c_str() || *end != '\0') return false;
+    if (v < std::numeric_limits<int>::min() || v > std::numeric_limits<int>::max()) return false;
+    out = static_cast<int>(v);
+    return true;
 }
 
 struct ExactDecimal {
@@ -126,7 +138,7 @@ bool load_qs(const std::string& path, QUBO& Q) {
     std::string line;
     bool got_hdr = false;
     int declared_m = 0;
-    int parsed_entries = 0;
+    int64_t parsed_entries = 0;
     ExactDecimal off_dec{0, 0};
     struct RawEntry { int i, j; ExactDecimal val; };
     std::vector<RawEntry> entries;
@@ -151,14 +163,21 @@ bool load_qs(const std::string& path, QUBO& Q) {
         }
         std::istringstream iss(line);
         if (!got_hdr) {
-            std::string extra;
-            if (!(iss >> Q.n >> declared_m) || (iss >> extra) || Q.n < 0 || declared_m < 0) return false;
+            std::string ntok, mtok, extra;
+            if (!(iss >> ntok >> mtok) || (iss >> extra) ||
+                !parse_strict_int(ntok, Q.n) || !parse_strict_int(mtok, declared_m) ||
+                Q.n < 0 || declared_m < 0) return false;
             got_hdr = true;
         } else {
-            int i, j;
-            std::string vtok, extra;
-            if (!(iss >> i >> j >> vtok) || (iss >> extra)) {
+            std::string itok, jtok, vtok, extra;
+            int i = 0, j = 0;
+            if (!(iss >> itok >> jtok >> vtok) || (iss >> extra) ||
+                !parse_strict_int(itok, i) || !parse_strict_int(jtok, j)) {
                 std::cerr << "ERROR: Malformed .qs entry line: " << line << "\n";
+                return false;
+            }
+            if (parsed_entries >= declared_m) {
+                std::cerr << "ERROR: .qs entry count exceeds header declared " << declared_m << "\n";
                 return false;
             }
             ++parsed_entries;
@@ -167,11 +186,11 @@ bool load_qs(const std::string& path, QUBO& Q) {
                 std::cerr << "ERROR: Invalid or out-of-range coefficient: " << vtok << "\n";
                 return false;
             }
-            --i; --j;
-            if (i < 0 || i >= Q.n || j < 0 || j >= Q.n) {
-                std::cerr << "ERROR: Out-of-range variable index: (" << (i + 1) << ", " << (j + 1) << ")\n";
+            if (i < 1 || i > Q.n || j < 1 || j > Q.n) {
+                std::cerr << "ERROR: Out-of-range variable index: (" << i << ", " << j << ")\n";
                 return false;
             }
+            --i; --j;
             if (dec.mant == 0) continue;
             max_frac = std::max(max_frac, dec.frac_digits);
             entries.push_back({i, j, dec});

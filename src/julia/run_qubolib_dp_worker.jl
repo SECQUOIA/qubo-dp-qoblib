@@ -410,6 +410,27 @@ function warm_preprocessing()
     end
 end
 
+function load_completed_instance_ids(out_jsonl::AbstractString)
+    done_ids = Set{Int}()
+    if isfile(out_jsonl)
+        open(out_jsonl, "r") do io
+            for line in eachline(io)
+                s = strip(line)
+                isempty(s) && continue
+                try
+                    obj = JSON.parse(s)
+                    # Only mark completed non-error records as done so ERROR_WORKER rows retry on resume.
+                    if get(obj, "status", "") != "ERROR_WORKER" && haskey(obj, "raw")
+                        push!(done_ids, Int(obj["instance_id"]))
+                    end
+                catch
+                end
+            end
+        end
+    end
+    return done_ids
+end
+
 function main()
     h5_path = ARGS[1]
     dp_bin = ARGS[2]
@@ -432,21 +453,8 @@ function main()
         end
     end
 
-    # Resume support: skip already-written instance IDs
-    done_ids = Set{Int}()
-    if isfile(out_jsonl)
-        open(out_jsonl, "r") do io
-            for line in eachline(io)
-                s = strip(line)
-                isempty(s) && continue
-                try
-                    obj = JSON.parse(s)
-                    push!(done_ids, Int(obj["instance_id"]))
-                catch
-                end
-            end
-        end
-    end
+    # Resume support: skip already-completed non-error instance IDs
+    done_ids = load_completed_instance_ids(out_jsonl)
 
     warm_preprocessing()
 

@@ -107,6 +107,22 @@ include(joinpath(@__DIR__, "..", "src", "julia", "run_qubolib_dp_worker.jl"))
         @test m_ulp["exact_int"] == false
     end
 
+    @testset "load_completed_instance_ids skips ERROR_WORKER rows so they retry on resume" begin
+        mktempdir() do td
+            p = joinpath(td, "resume.jsonl")
+            open(p, "w") do io
+                println(io, """{"instance_id":10,"sense":"min","raw":{"status":"OPTIMAL_TRIVIAL"}}""")
+                println(io, """{"instance_id":20,"status":"ERROR_WORKER","error":"timeout"}""")
+                println(io, """{"instance_id":30,"status":"ERROR_WORKER","error":"first_fail"}""")
+                println(io, """{"instance_id":30,"sense":"min","raw":{"status":"OPTIMAL_EXACT_VE"}}""")
+            end
+            done_ids = load_completed_instance_ids(p)
+            @test 10 in done_ids
+            @test !(20 in done_ids)
+            @test 30 in done_ids
+        end
+    end
+
     # Optional live check against local archive.h5 for real instance 8610 (g002552.txt)
     h5_path = "/home/bernalde/.julia/artifacts/db23630c10bf992c60033093eb46067fad78ccaa/archive.h5"
     if isfile(h5_path)

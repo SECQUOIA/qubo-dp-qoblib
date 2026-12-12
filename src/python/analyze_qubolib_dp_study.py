@@ -37,13 +37,42 @@ def parse_exact_rational(val_str):
     s = str(val_str).strip()
     if not s:
         return None
-    if "//" in s:
-        num, den = s.split("//", 1)
-        return Fraction(int(num.strip()), int(den.strip()))
     try:
+        if "//" in s:
+            num, den = s.split("//", 1)
+            return Fraction(int(num.strip()), int(den.strip()))
         return Fraction(s)
     except (ValueError, ZeroDivisionError):
         return None
+
+
+def is_worker_error_record(r):
+    if not isinstance(r, dict):
+        return True
+    if str(r.get("status", "")).startswith("ERROR"):
+        return True
+    return not all(k in r and isinstance(r[k], dict) for k in ("raw", "strong", "weak"))
+
+
+def ingest_sweep_records(records_iter):
+    """Deduplicate sweep records by instance_id while separating ERROR_WORKER rows.
+
+    Returns (completed_recs_by_id, worker_errors_by_id). A completed record always
+    supersedes an earlier ERROR_WORKER row for the same instance_id.
+    """
+    completed = {}
+    worker_errors = {}
+    for o in records_iter:
+        if not isinstance(o, dict) or "instance_id" not in o:
+            continue
+        iid = int(o["instance_id"])
+        if is_worker_error_record(o):
+            if iid not in completed:
+                worker_errors[iid] = o
+        else:
+            completed[iid] = o
+            worker_errors.pop(iid, None)
+    return completed, worker_errors
 
 
 def is_mode_verify_failed(m):
@@ -52,7 +81,11 @@ def is_mode_verify_failed(m):
     v_exact_str = m.get("verify_diff_exact_str")
     if v_exact_str is not None and _is_strict_exact_flags(m):
         frac = parse_exact_rational(v_exact_str)
-        if frac is not None and frac != 0:
+        if frac is None or frac != 0:
+            return True
+    obj_exact_str = m.get("obj_verified_str")
+    if obj_exact_str is not None and _is_strict_exact_flags(m):
+        if parse_exact_rational(obj_exact_str) is None:
             return True
     v_exact = m.get("verify_diff_exact")
     if v_exact is not None and _is_strict_exact_flags(m) and abs(float(v_exact)) > 0.0:
@@ -75,9 +108,10 @@ def is_strict_exact_opt(m):
 def check_record_cross_mode_consistency(r):
     """Return (exact_mismatch_vals_or_None, non_exact_diff_tuple_or_None).
 
-    Compares exact modes via exact Rational (Fraction) values when `obj_verified_str`
-    is present, and independently checks all-mode consistency when any non-exact mode
-    is present even if two exact modes agree.
+    Always compares available exact Rational (Fraction) values whenever at least
+    two strict-exact modes supply `obj_verified_str`, independently of any legacy
+    strict-exact mode lacking `obj_verified_str`, and independently checks all-mode
+    consistency when any non-exact mode is present.
     """
     exact_vals = {}
     exact_fracs = {}
@@ -94,14 +128,12 @@ def check_record_cross_mode_consistency(r):
 
     exact_mismatch = None
     rounded_diff = None
-    if len(exact_vals) >= 2:
-        if len(exact_fracs) == len(exact_vals):
-            if len(set(exact_fracs.values())) > 1:
-                exact_mismatch = {k: str(v) for k, v in exact_fracs.items()}
-        else:
-            vs = list(exact_vals.values())
-            if max(vs) - min(vs) > 1e-6 * max(1.0, max(abs(x) for x in vs)):
-                exact_mismatch = exact_vals
+    if len(exact_fracs) >= 2 and len(set(exact_fracs.values())) > 1:
+        exact_mismatch = {k: str(v) for k, v in exact_fracs.items()}
+    elif len(exact_vals) >= 2:
+        vs = list(exact_vals.values())
+        if max(vs) - min(vs) > 1e-6 * max(1.0, max(abs(x) for x in vs)):
+            exact_mismatch = exact_vals
     if len(all_vals) >= 2 and len(exact_vals) < len(all_vals):
         vs = list(all_vals.values())
         if max(vs) - min(vs) > 1e-5 * max(1.0, max(abs(x) for x in vs)):
@@ -147,18 +179,18 @@ def main():
             else:
                 if qval > si["best_val"]: si["best_val"] = qval
 
-    # Load all sweep JSONL records (deduplicated by instance_id)
-    recs = {}
+    # Load all sweep JSONL records (deduplicated by instance_id; separate ERROR_WORKER rows)
+    raw_loaded = []
     for p in sorted(glob.glob(os.path.join(SWEEP_DIR, "*.jsonl"))):
         with open(p) as f:
             for line in f:
                 s = line.strip()
                 if not s: continue
                 try:
-                    o = json.loads(s)
-                    recs[int(o["instance_id"])] = o
+                    raw_loaded.append(json.loads(s))
                 except Exception:
                     pass
+    recs, worker_errors = ingest_sweep_records(raw_loaded)
 
     # Load cohort manifest
     cohort_ids = []
@@ -167,7 +199,10 @@ def main():
             cohort_ids.append(int(r["instance_id"]))
 
     missing = [iid for iid in cohort_ids if iid not in recs]
-    print(f"Loaded {len(recs)} / {len(cohort_ids)} sweep records (missing={len(missing)})")
+    print(
+        f"Loaded {len(recs)} / {len(cohort_ids)} completed sweep records "
+        f"(worker_errors={len(worker_errors)}, missing={len(missing)})"
+    )
 
     # Load open11 QPLIB OpenMP proofs
     qplib_open11 = {}
@@ -190,7 +225,7 @@ def main():
 
     for iid, r in sorted(recs.items()):
         col, fam, name, n_orig, m_orig = fam_map[iid]
-        sense = r["sense"]
+        sense = r.get("sense", sol_info[iid]["sense"])
         si = sol_info[iid]
 
         for mode in ("raw", "strong", "weak"):
@@ -237,6 +272,8 @@ def main():
                     strict_improvements.append((iid, col, fam, name, sense, si["best_val"], best_our, best_mode, si["proven_opt"]))
 
     print("\n=== VERIFICATION AUDIT ===")
+    print(f"  Worker error records:             {len(worker_errors)}")
+    for iid, er in list(sorted(worker_errors.items()))[:10]: print("   ", iid, er.get("status"), er.get("error"))
     print(f"  Verify diff failures (>1e-5 rel): {len(verify_failures)}")
     for x in verify_failures[:10]: print("   ", x)
     print(f"  Exact cross-mode mismatches:      {len(cross_mode_exact_mismatches)}")
@@ -452,6 +489,7 @@ def main():
         "total_cohort": len(cohort_ids),
         "missing": len(missing),
         "audit": {
+            "worker_errors": len(worker_errors),
             "verify_failures": len(verify_failures),
             "cross_mode_exact_mismatches": len(cross_mode_exact_mismatches),
             "cross_mode_rounded_diffs": len(cross_mode_rounded_diffs),

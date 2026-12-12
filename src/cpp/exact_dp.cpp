@@ -2,6 +2,7 @@
 // Exact Chapter 38 QUBO Variable Elimination (Min-Degree & Min-Fill) + Exact Frontier DP
 // Uses exact int64_t arithmetic with overflow checks and independent witness verification.
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -20,6 +21,17 @@
 
 using i64 = int64_t;
 using i128 = __int128_t;
+
+static bool parse_strict_int(const std::string& tok, int& out) {
+    if (tok.empty() || tok[0] == ' ' || tok[0] == '\t') return false;
+    errno = 0;
+    char* end = nullptr;
+    long long v = std::strtoll(tok.c_str(), &end, 10);
+    if (errno == ERANGE || end == tok.c_str() || *end != '\0') return false;
+    if (v < std::numeric_limits<int>::min() || v > std::numeric_limits<int>::max()) return false;
+    out = static_cast<int>(v);
+    return true;
+}
 
 static bool parse_exact_i64(const std::string& tok, i64& out) {
     if (tok.empty()) return false;
@@ -99,7 +111,7 @@ bool load_qs_plain(const std::string& path, QUBO& Q) {
     std::string line;
     bool got_hdr = false;
     int declared_m = 0;
-    int parsed_entries = 0;
+    int64_t parsed_entries = 0;
     while (std::getline(in, line)) {
         size_t p = line.find_first_not_of(" \t\r\n");
         if (p == std::string::npos) continue;
@@ -121,16 +133,23 @@ bool load_qs_plain(const std::string& path, QUBO& Q) {
         }
         std::istringstream iss(line);
         if (!got_hdr) {
-            std::string extra;
-            if (!(iss >> Q.n >> declared_m) || (iss >> extra) || Q.n < 0 || declared_m < 0) return false;
+            std::string ntok, mtok, extra;
+            if (!(iss >> ntok >> mtok) || (iss >> extra) ||
+                !parse_strict_int(ntok, Q.n) || !parse_strict_int(mtok, declared_m) ||
+                Q.n < 0 || declared_m < 0) return false;
             Q.lin.assign(Q.n, 0);
             Q.quad.assign(Q.n, {});
             got_hdr = true;
         } else {
-            int i, j;
-            std::string vtok, extra;
-            if (!(iss >> i >> j >> vtok) || (iss >> extra)) {
+            std::string itok, jtok, vtok, extra;
+            int i = 0, j = 0;
+            if (!(iss >> itok >> jtok >> vtok) || (iss >> extra) ||
+                !parse_strict_int(itok, i) || !parse_strict_int(jtok, j)) {
                 std::cerr << "ERROR: Malformed .qs entry line: " << line << "\n";
+                return false;
+            }
+            if (parsed_entries >= declared_m) {
+                std::cerr << "ERROR: .qs entry count exceeds header declared " << declared_m << "\n";
                 return false;
             }
             ++parsed_entries;
@@ -139,11 +158,11 @@ bool load_qs_plain(const std::string& path, QUBO& Q) {
                 std::cerr << "ERROR: Non-integer or invalid coefficient: " << vtok << "\n";
                 return false;
             }
-            --i; --j;
-            if (i < 0 || i >= Q.n || j < 0 || j >= Q.n) {
-                std::cerr << "ERROR: Out-of-range variable index: (" << (i + 1) << ", " << (j + 1) << ")\n";
+            if (i < 1 || i > Q.n || j < 1 || j > Q.n) {
+                std::cerr << "ERROR: Out-of-range variable index: (" << i << ", " << j << ")\n";
                 return false;
             }
+            --i; --j;
             if (v == 0) continue;
             if (i == j) {
                 i128 sum = (i128)Q.lin[i] + (i128)v;

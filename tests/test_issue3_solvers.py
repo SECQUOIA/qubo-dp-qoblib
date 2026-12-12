@@ -1021,5 +1021,232 @@ class TestMISAndAlwaysOnChecks(unittest.TestCase):
             lib.graph_destroy(ctx)
 
 
+class TestRound2HardeningRegressions(unittest.TestCase):
+    def test_unified_float64_singleton_self_loop_with_zero_linear(self):
+        res = run_qubo_dp_unified(1, [0.0], [(0, 0, -1.0)], is_exact_int=0)
+        self.assertEqual(res["status"], "OPTIMAL_TRIVIAL")
+        self.assertAlmostEqual(res["obj"], -1.0, places=12)
+        self.assertEqual(res["x"], "1")
+
+    def test_unified_float64_expansion_compression_preserves_sum(self):
+        # Astra Round-2 counterexample: lin=[2^54, 0], 3 parallel edges [-2^56, -3, 3*2^54]
+        lin = [float(2**54), 0.0]
+        edges = [
+            (0, 1, float(-(2**56))),
+            (0, 1, -3.0),
+            (0, 1, float(3 * (2**54))),
+        ]
+        res = run_qubo_dp_unified(2, lin, edges, is_exact_int=0)
+        self.assertTrue(res["status"].startswith("OPTIMAL"))
+        self.assertEqual(res["x"], "11")
+        self.assertLessEqual(res["obj"], -3.0)
+
+        # All four terms folded onto one variable via self-loops cancel exactly to -3.0
+        res_lin = run_qubo_dp_unified(
+            1,
+            [float(2**54)],
+            [(0, 0, float(-(2**56))), (0, 0, -3.0), (0, 0, float(3 * (2**54)))],
+            is_exact_int=0,
+        )
+        self.assertEqual(res_lin["status"], "OPTIMAL_TRIVIAL")
+        self.assertAlmostEqual(res_lin["obj"], -3.0, places=12)
+        self.assertEqual(res_lin["x"], "1")
+
+    def test_unified_float64_nonfinite_intermediate_emits_error_overflow(self):
+        res = run_qubo_dp_unified(
+            1, [-1e308], [(0, 0, -1e308), (0, 0, 1e308)], is_exact_int=0
+        )
+        self.assertEqual(res["status"], "ERROR_OVERFLOW")
+        self.assertIsNone(res["obj"])
+        self.assertIsNone(res["x"])
+
+    def test_unified_integer_rejects_fractional_token_and_bad_endpoints_and_stays_synced(self):
+        payload = (
+            "PROBLEM 1 1 1 20 48 10 100000 5.0\n"
+            "0\n"
+            "0 0 -1.5\n"
+            "PROBLEM 1 1 1 20 48 10 100000 5.0\n"
+            "0\n"
+            "0 5 -1\n"
+            "PROBLEM 1 0 1 20 48 10 100000 5.0\n"
+            "-7\n"
+            "QUIT\n"
+        )
+        proc = subprocess.run(
+            [str(BUILD_DIR / "qubo_dp_unified")],
+            input=payload,
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        rows = [json.loads(line) for line in proc.stdout.strip().splitlines() if line.strip()]
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0]["status"], "ERROR_INPUT")
+        self.assertIsNone(rows[0]["obj"])
+        self.assertEqual(rows[1]["status"], "ERROR_INPUT")
+        self.assertIsNone(rows[1]["obj"])
+        self.assertEqual(rows[2]["status"], "OPTIMAL_TRIVIAL")
+        self.assertEqual(rows[2]["obj"], -7)
+        self.assertEqual(rows[2]["x"], "1")
+
+    def test_analysis_error_worker_ingestion_mixed_exact_and_zero_denom(self):
+        sys.path.insert(0, str(SRC_PY))
+        import analyze_qubolib_dp_study as mod
+
+        # Zero-denominator rational must not raise ZeroDivisionError
+        self.assertIsNone(mod.parse_exact_rational("1//0"))
+        self.assertIsNone(mod.parse_exact_rational("1/0"))
+        self.assertTrue(
+            mod.is_mode_verify_failed(
+                {
+                    "status": "OPTIMAL_EXACT_VE",
+                    "exact_int": True,
+                    "residual_exact": True,
+                    "obj_verified": 1.0,
+                    "obj_verified_str": "1//0",
+                    "verify_diff": 0.0,
+                }
+            )
+        )
+
+        # 3 strict-exact modes: 2 with exact strings differing by 1 ULP, 3rd legacy without string
+        big = float(2**53)
+        rec_mixed = {
+            "raw": {
+                "status": "OPTIMAL_EXACT_VE",
+                "exact_int": True,
+                "residual_exact": True,
+                "obj_verified": big,
+                "obj_verified_str": str(2**53),
+                "verify_diff": 0.0,
+            },
+            "strong": {
+                "status": "OPTIMAL_PREPROCESSED",
+                "exact_int": True,
+                "residual_exact": True,
+                "obj_verified": big,
+                "obj_verified_str": str(2**53 + 1),
+                "verify_diff": 0.0,
+            },
+            "weak": {
+                "status": "OPTIMAL_EXACT_VE",
+                "exact_int": True,
+                "residual_exact": True,
+                "obj_verified": big,
+                "verify_diff": 0.0,
+            },
+        }
+        exact_mm, _ = mod.check_record_cross_mode_consistency(rec_mixed)
+        self.assertIsNotNone(exact_mm)
+        self.assertEqual(exact_mm["raw"], str(2**53))
+        self.assertEqual(exact_mm["strong"], str(2**53 + 1))
+
+        # ERROR_WORKER ingestion separates failures without requiring "sense", and retry supersedes error
+        completed, errs = mod.ingest_sweep_records(
+            [
+                {"instance_id": 10, "status": "ERROR_WORKER", "error": "boom"},
+                {"instance_id": 20, "status": "ERROR_WORKER", "error": "transient"},
+                {
+                    "instance_id": 20,
+                    "sense": "min",
+                    "raw": {"status": "OPTIMAL_TRIVIAL"},
+                    "strong": {"status": "OPTIMAL_TRIVIAL"},
+                    "weak": {"status": "OPTIMAL_TRIVIAL"},
+                },
+            ]
+        )
+        self.assertEqual(sorted(completed.keys()), [20])
+        self.assertEqual(sorted(errs.keys()), [10])
+
+    def test_anytime_cli_seed_overflow_dimension_overflow_and_surplus_args(self):
+        # INT_MAX seed must run cleanly without signed overflow
+        p_ok = subprocess.run(
+            [str(BUILD_DIR / "anytime_frontier_dp_128"), "--rrw", "4", "2", "1", "--seed", "2147483647"],
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(p_ok.returncode, 0, f"stderr={p_ok.stderr}")
+        # Huge team count overflowing R*M must exit non-zero cleanly
+        p_big = subprocess.run(
+            [str(BUILD_DIR / "anytime_frontier_dp_128"), "--rr", "65538", "2"],
+            text=True,
+            capture_output=True,
+        )
+        self.assertNotEqual(p_big.returncode, 0)
+        # Surplus positional args must exit non-zero
+        p_extra = subprocess.run(
+            [str(BUILD_DIR / "anytime_frontier_dp_128"), "--rr", "4", "2", "1", "42", "extra_garbage"],
+            text=True,
+            capture_output=True,
+        )
+        self.assertNotEqual(p_extra.returncode, 0)
+
+    def test_all_qs_loaders_reject_glued_tokens_and_int_min_indices(self):
+        with tempfile.TemporaryDirectory() as td:
+            qs_glued = Path(td) / "glued.qs"
+            qs_glued.write_text("2 1\n1 1-3\n", encoding="utf-8")
+            qs_intmin = Path(td) / "intmin.qs"
+            qs_intmin.write_text("2 1\n-2147483648 1 1\n", encoding="utf-8")
+            cmds = [
+                [str(BUILD_DIR / "exact_dp"), "{p}", "10"],
+                [str(BUILD_DIR / "wmb_qubo"), "{p}", "4", "0"],
+                [str(BUILD_DIR / "solve_portfolio_dp"), "{p}"],
+                [str(BUILD_DIR / "anytime_frontier_dp_128"), "{p}", "2"],
+                [str(BUILD_DIR / "bitset_dp_mis"), "{p}", "1000", "deg", str(Path(td) / "sol.txt")],
+            ]
+            for bad_path in (qs_glued, qs_intmin):
+                for tmpl in cmds:
+                    cmd = [a.format(p=str(bad_path)) for a in tmpl]
+                    proc = subprocess.run(cmd, text=True, capture_output=True)
+                    self.assertNotEqual(
+                        proc.returncode,
+                        0,
+                        f"{cmd[0]} accepted malformed {bad_path.name}: stdout={proc.stdout}",
+                    )
+
+    def test_thin_level_self_loop_overflow_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            inp = Path(td) / "ovf.txt"
+            ckpt = Path(td) / "ckpt"
+            ckpt.mkdir()
+            inp.write_text(
+                "2 2\n0 0\n0 0 5000000000000000000\n0 0 5000000000000000000\n",
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [str(BUILD_DIR / "solve_thin_level_openmp"), str(inp), "1", str(ckpt)],
+                text=True,
+                capture_output=True,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+
+    def test_wmb_extreme_wide_and_12dp_negative_floor_formatting(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 10 vars each -1e24 -> sum = -1e25 (26 integer digits in output, exceeds int64/uint64/binary64)
+            qs1 = Path(td) / "wide26.qs"
+            lines1 = ["10 10"] + [f"{i} {i} -1000000000000000000000000" for i in range(1, 11)]
+            qs1.write_text("\n".join(lines1) + "\n", encoding="utf-8")
+            p1 = subprocess.run(
+                [str(BUILD_DIR / "wmb_qubo"), str(qs1), "2", "0"],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertIn("lb=-10000000000000000000000000.0000", p1.stdout)
+            self.assertIn("lb_ceil_int=-10000000000000000000000000", p1.stdout)
+
+            # 12 fractional digits negative tiny residue: -10^12 - 10^-12 must floor to -10^12.0001
+            qs2 = Path(td) / "frac12.qs"
+            qs2.write_text("# ObjectiveOffset -1000000000000.000000000001\n1 1\n1 1 0\n", encoding="utf-8")
+            p2 = subprocess.run(
+                [str(BUILD_DIR / "wmb_qubo"), str(qs2), "2", "0"],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertIn("lb=-1000000000000.0001", p2.stdout)
+            self.assertIn("lb_floor_int=-1000000000001", p2.stdout)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

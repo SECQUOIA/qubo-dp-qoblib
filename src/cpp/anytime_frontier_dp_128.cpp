@@ -181,7 +181,7 @@ bool load_qs(const std::string& path, QUBO& Q) {
     std::string line;
     bool got_hdr = false;
     int declared_m = 0;
-    int parsed_entries = 0;
+    int64_t parsed_entries = 0;
     while (std::getline(in, line)) {
         size_t p = line.find_first_not_of(" \t\r\n");
         if (p == std::string::npos) continue;
@@ -203,16 +203,23 @@ bool load_qs(const std::string& path, QUBO& Q) {
         }
         std::istringstream iss(line);
         if (!got_hdr) {
-            std::string extra;
-            if (!(iss >> Q.n >> declared_m) || (iss >> extra) || Q.n <= 0 || declared_m < 0) return false;
+            std::string ntok, mtok, extra;
+            if (!(iss >> ntok >> mtok) || (iss >> extra) ||
+                !parse_strict_int(ntok, Q.n) || !parse_strict_int(mtok, declared_m) ||
+                Q.n <= 0 || declared_m < 0) return false;
             Q.lin.assign(Q.n, 0);
             Q.quad.assign(Q.n, {});
             got_hdr = true;
         } else {
-            int i, j;
-            std::string vtok, extra;
-            if (!(iss >> i >> j >> vtok) || (iss >> extra)) {
+            std::string itok, jtok, vtok, extra;
+            int i = 0, j = 0;
+            if (!(iss >> itok >> jtok >> vtok) || (iss >> extra) ||
+                !parse_strict_int(itok, i) || !parse_strict_int(jtok, j)) {
                 std::cerr << "ERROR: Malformed .qs entry line: " << line << "\n";
+                return false;
+            }
+            if (parsed_entries >= declared_m) {
+                std::cerr << "ERROR: .qs entry count exceeds header declared " << declared_m << "\n";
                 return false;
             }
             ++parsed_entries;
@@ -221,8 +228,8 @@ bool load_qs(const std::string& path, QUBO& Q) {
                 std::cerr << "ERROR: Non-integer coefficient: " << vtok << "\n";
                 return false;
             }
+            if (i < 1 || i > Q.n || j < 1 || j > Q.n) return false;
             --i; --j;
-            if (i < 0 || i >= Q.n || j < 0 || j >= Q.n) return false;
             if (v == 0) continue;
             if (i == j) {
                 i128 sum = (i128)Q.lin[i] + (i128)v;
@@ -277,10 +284,16 @@ QUBO make_round_robin_breaks(int n_teams, int seed = 42) {
         std::cerr << "ERROR: n_teams must be even and >= 4 (got " << n_teams << ")\n";
         std::exit(1);
     }
-    int R = n_teams - 1;
-    int M = n_teams / 2;
+    int64_t R64 = (int64_t)n_teams - 1;
+    int64_t M64 = (int64_t)n_teams / 2;
+    if (R64 > 0 && M64 > 10000000LL / R64) {
+        std::cerr << "ERROR: n_teams too large (R*M exceeds safe limit): " << n_teams << "\n";
+        std::exit(1);
+    }
+    int R = (int)R64;
+    int M = (int)M64;
     QUBO Q;
-    Q.n = R * M;
+    Q.n = (int)(R64 * M64);
     Q.offset = 0;
     Q.lin.assign(Q.n, 0);
     Q.quad.assign(Q.n, {});
@@ -825,6 +838,11 @@ int main(int argc, char** argv) {
             std::cerr << "ERROR: --rr/--rrw requires <N_teams> <W_back>\n";
             return 1;
         }
+        size_t max_pos = has_seed_flag ? 4 : 5;
+        if (pos_args.size() > max_pos) {
+            std::cerr << "ERROR: Unexpected surplus positional argument: " << pos_args[max_pos] << "\n";
+            return 1;
+        }
         bool weighted = (pos_args[0] == "--rrw");
         int nt = 0;
         if (!parse_strict_int(pos_args[1], nt)) {
@@ -840,7 +858,7 @@ int main(int argc, char** argv) {
         }
         Q = make_round_robin_breaks(nt, seed);
         if (weighted) {
-            std::mt19937 wr(seed + 999);
+            std::mt19937 wr(static_cast<uint32_t>(seed) + 999u);
             QUBO W;
             W.n = Q.n;
             W.lin.assign(Q.n, 0);
@@ -863,6 +881,10 @@ int main(int argc, char** argv) {
         label = std::string(weighted ? "RRW_teams_" : "RR_teams_") + std::to_string(nt);
         arg_idx = 2;
     } else {
+        if (pos_args.size() > 3) {
+            std::cerr << "ERROR: Unexpected surplus positional argument: " << pos_args[3] << "\n";
+            return 1;
+        }
         if (!load_qs(pos_args[0], Q)) { std::cerr << "Load failed\n"; return 2; }
         label = pos_args[0];
         arg_idx = 1;

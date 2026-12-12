@@ -8,9 +8,11 @@
 //   4. Reconstructs full binary witness x* in {0,1}^n and verifies eval_raw_qs(x*) == DP_opt identically!
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -28,6 +30,17 @@ using i64 = int64_t;
 using i128 = __int128_t;
 
 static constexpr i64 INF64 = (1LL << 60);
+
+static bool parse_strict_int(const std::string& tok, int& out) {
+    if (tok.empty() || tok[0] == ' ' || tok[0] == '\t') return false;
+    errno = 0;
+    char* end = nullptr;
+    long long v = std::strtoll(tok.c_str(), &end, 10);
+    if (errno == ERANGE || end == tok.c_str() || *end != '\0') return false;
+    if (v < std::numeric_limits<int>::min() || v > std::numeric_limits<int>::max()) return false;
+    out = static_cast<int>(v);
+    return true;
+}
 
 static bool parse_exact_i64(const std::string& tok, i64& out) {
     if (tok.empty()) return false;
@@ -130,7 +143,7 @@ bool load_qs(const std::string& path, RawQS& R) {
     std::string line;
     bool got_hdr = false;
     int declared_m = 0;
-    int parsed_entries = 0;
+    int64_t parsed_entries = 0;
     while (std::getline(in, line)) {
         size_t p = line.find_first_not_of(" \t\r\n");
         if (p == std::string::npos) continue;
@@ -152,16 +165,23 @@ bool load_qs(const std::string& path, RawQS& R) {
         }
         std::istringstream iss(line);
         if (!got_hdr) {
-            std::string extra;
-            if (!(iss >> R.n >> declared_m) || (iss >> extra) || R.n < 0 || declared_m < 0) return false;
+            std::string ntok, mtok, extra;
+            if (!(iss >> ntok >> mtok) || (iss >> extra) ||
+                !parse_strict_int(ntok, R.n) || !parse_strict_int(mtok, declared_m) ||
+                R.n < 0 || declared_m < 0) return false;
             R.lin.assign(R.n, 0);
             R.quad.assign(R.n, {});
             got_hdr = true;
         } else {
-            int i, j;
-            std::string vtok, extra;
-            if (!(iss >> i >> j >> vtok) || (iss >> extra)) {
+            std::string itok, jtok, vtok, extra;
+            int i = 0, j = 0;
+            if (!(iss >> itok >> jtok >> vtok) || (iss >> extra) ||
+                !parse_strict_int(itok, i) || !parse_strict_int(jtok, j)) {
                 std::cerr << "Malformed .qs entry line: " << line << "\n";
+                return false;
+            }
+            if (parsed_entries >= declared_m) {
+                std::cerr << "ERROR: .qs entry count exceeds header declared " << declared_m << "\n";
                 return false;
             }
             ++parsed_entries;
@@ -170,11 +190,11 @@ bool load_qs(const std::string& path, RawQS& R) {
                 std::cerr << "Non-integer or invalid coefficient: " << vtok << "\n";
                 return false;
             }
-            --i; --j;
-            if (i < 0 || i >= R.n || j < 0 || j >= R.n) {
-                std::cerr << "Out-of-range variable index in .qs: " << (i + 1) << ", " << (j + 1) << "\n";
+            if (i < 1 || i > R.n || j < 1 || j > R.n) {
+                std::cerr << "Out-of-range variable index in .qs: " << i << ", " << j << "\n";
                 return false;
             }
+            --i; --j;
             if (v == 0) continue;
             constexpr i128 SAFE_LIM = (i128)std::numeric_limits<i64>::max();
             if (i == j) {
