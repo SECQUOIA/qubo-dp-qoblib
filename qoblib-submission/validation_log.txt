@@ -1,6 +1,5 @@
-=== QOBLIB SUBMISSION VALIDATION LOG (Base: ZIB-AOPT/QOBLIB main 55384509a6) ===
-
->>> 1. 06-portfolio/submissions/20261207_TwinDP_SpectralOA_BernalGusev
+=== QOBLIB Validation Log (Base commit: 55384509a610f040bea517a6c16079ce5c4edf0d) ===
+--- 06-portfolio (128 instances) ---
 =============================
 [po_a010_t10_orig_b004_l0] OK
 =============================
@@ -1155,8 +1154,7 @@ INFO: Checker ran successfully for solution po_a050_t15_s02_b020_l5e-5_solution.
 
 Summary: 128/128 instances passed, 0 failed.
 Overall: OK
-
->>> 2. 07-independentset/submissions/20261207_BitsetDP_BernalGusev
+--- 07-independentset (30 instances) ---
 ========================
 [aves-sparrow-social] OK
 ========================
@@ -1429,13 +1427,5 @@ INFO: Checker ran successfully for solution sloane_2dc_128_solution.sol.
 
 Summary: 30/30 instances passed, 0 failed.
 Overall: OK
-
->>> 3. qoblib-check-bkv --warn-only --base main --head HEAD
+--- BKV check (main..HEAD) ---
 Best-known-value check passed.
-
->>> 4. git diff --stat main..HEAD (summary)
- .../sloane_1zc_128/sloane_1zc_128_summary.csv      |   2 +
- .../sloane_2dc_128/README.md                       |  42 ++++++
- .../sloane_2dc_128/sloane_2dc_128_solution.sol     |   7 +
- .../sloane_2dc_128/sloane_2dc_128_summary.csv      |   2 +
- 476 files changed, 14367 insertions(+)

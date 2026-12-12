@@ -448,6 +448,8 @@ def verify_mis_dual_certificate(n: int, adj: list[set[int]], cert: dict, *, veri
     return cert_int
 
 
+_get_lib = load_twdp_lib
+
 def load_mis_qs(path):
     with lzma.open(path, "rt", encoding="utf-8") as f:
         lines = [l.strip() for l in f if l.strip() and not l.strip().startswith("#")]
@@ -469,6 +471,50 @@ def load_mis_qs(path):
                 ev.append(w)
     return n, np.array(eu, dtype=np.int32), np.array(ev, dtype=np.int32), adj
 
+def _certify_dual_snapshot(n, adj, cliques, odd_cycles, tw_meta, ctx, rd_best, n_clq_b, n_odd_b, n_tw_b, D=100000, lib=None):
+    cov = np.zeros(n, dtype=np.int64)
+    cert_num = 0
+
+    for idx_c in range(n_clq_b):
+        ridx, vs = cliques[idx_c]
+        y = int(round(max(0.0, float(rd_best[ridx])) * D))
+        if y <= 0:
+            continue
+        verify_clique_certificate(vs, adj)
+        for v in vs:
+            cov[v] += y
+        cert_num += y
+
+    for idx_o in range(n_odd_b):
+        ridx, vs = odd_cycles[idx_o]
+        y = int(round(max(0.0, float(rd_best[ridx])) * D))
+        if y <= 0:
+            continue
+        verify_odd_cycle_certificate(vs, adj)
+        for v in vs:
+            cov[v] += y
+        cert_num += y * ((len(vs) - 1) // 2)
+
+    tw_act = 0
+    for idx_t in range(n_tw_b):
+        tm = tw_meta[idx_t]
+        nv = tm["nv"]
+        gv = tm["gv"]
+        imu = np.array([int(round(max(0.0, float(rd_best[r])) * D)) for r in tm["coup_rows"]], dtype=np.int64)
+        if np.sum(imu) == 0:
+            continue
+        tw_act += 1
+        lx = np.empty(nv, dtype=np.int32)
+        active_lib = lib if lib is not None else load_twdp_lib()
+        val_i = int(active_lib.solve_tw_subgraph_int64(ctx, tm["hid"], imu.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)), lx.ctypes.data_as(ctypes.POINTER(ctypes.c_int))))
+        for lv in range(nv):
+            cov[int(gv[lv])] += int(imu[lv])
+        cert_num += val_i
+
+    deficit = np.maximum(0, D - cov)
+    cert_num += int(np.sum(deficit))
+    return cert_num, tw_act
+
 
 def solve_mis_master(
     path,
@@ -479,8 +525,8 @@ def solve_mis_master(
     odd_rounds=12,
     cg_iters=200,
     time_budget=35.0,
-    *,
     lib_path=None,
+    *,
     return_certificate: bool = True,
 ):
     lib = load_twdp_lib(lib_path)
@@ -617,6 +663,8 @@ def solve_mis_master(
                     W_tw, min(tw_max_verts, active_cnt), 2000 + sub_idx * 97,
                     ctypes.byref(nv_c), ctypes.byref(ne_c),
                 )
+                if hid < 0:
+                    raise RuntimeError(f"add_targeted_tw_subgraph failed (hid={hid})")
                 nv = nv_c.value
                 gv = np.empty(nv, dtype=np.int32)
                 lib.get_subgraph_verts(ctx, hid, gv.ctypes.data_as(ctypes.POINTER(ctypes.c_int)))
@@ -777,7 +825,6 @@ def solve_mis_master(
         verify_mis_dual_certificate(n, adj, certificate, verify_tw_exact=True)
     finally:
         lib.graph_destroy(ctx)
-
     total_ms = (time.time() - t0) * 1000.0
     out = {
         "n": n,
@@ -797,7 +844,6 @@ def solve_mis_master(
     if return_certificate:
         out["certificate"] = certificate
     return out
-
 
 DEFAULT_HARD_CLOSED_6 = [
     ("sloane_1dc_64", 10, 10, 4, 64, 15.0),

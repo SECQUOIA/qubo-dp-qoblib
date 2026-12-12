@@ -21,6 +21,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from decimal import Decimal, ROUND_FLOOR
 
 import numpy as np
 
@@ -35,6 +36,11 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 import certify_a050_8 as cert8
 import sweep_a050_all48 as sw48
+
+
+def _floor_bound_float(val: float, digits: int) -> float:
+    q = Decimal(10) ** (-digits)
+    return float(Decimal(val).quantize(q, rounding=ROUND_FLOOR))
 
 
 def normalize_portfolio_name(qs_basename: str) -> str:
@@ -504,7 +510,8 @@ def build_a050(bqp, gur):
             for fut in as_completed(futs):
                 r = fut.result()
                 open40_res[normalize_portfolio_name(os.path.basename(r["rel"]))] = r
-                print(f"    open40 {r['name']:40s} ub={r['raw_ub']:8d} lb={r['cert_lb']:10.2f} gur_lb={r['gur_lb']:10.2f} beat={r['beats_gur_lb']} s={r['sec']:.1f}", flush=True)
+                lb_s = f"{r['cert_lb']:10.2f}" if r.get("cert_lb") is not None else "       N/A"
+                print(f"    open40 {r['name']:40s} ub={r['raw_ub']:8d} lb={lb_s} gur_lb={r['gur_lb']:10.2f} beat={r['beats_gur_lb']} s={r['sec']:.1f}", flush=True)
         with open(open40_cache, "w", encoding="utf-8") as f:
             json.dump(list(open40_res.values()), f, indent=2)
 
@@ -521,30 +528,39 @@ def build_a050(bqp, gur):
         if inst in easy16_res:
             src = easy16_res[inst]
             k_mat = src["best_k"]
+            if src.get("cert_lb") is None:
+                raise ValueError(f"Missing cert_lb in easy16 record for {inst}")
             cert_lb = float(src["cert_lb"])
             proved = bool(src["strictly_proved"])
             runtime_s = float(src["sec"])
             rounds = int(src["rounds"])
             infeas_lb = float(src["infeas_lb"])
-            margin = float(src["margin_above_prev_int"])
+            margin = float(src["margin_above_prev_int"]) if src.get("margin_above_prev_int") is not None else None
+            bound_is_floored = bool(src.get("bound_is_floored", False))
         elif inst in by_inst_c8:
             src = by_inst_c8[inst]
             k_mat = src["best_k"]
+            if src.get("cert_lb") is None:
+                raise ValueError(f"Missing cert_lb in strict cert8 record for {inst}")
             cert_lb = float(src["cert_lb"])
             proved = bool(src["strictly_proved"])
             runtime_s = float(src["sec"])
             rounds = int(src["rounds"])
             infeas_lb = float(src["infeas_lb"])
-            margin = float(src["margin_above_prev_int"])
+            margin = float(src["margin_above_prev_int"]) if src.get("margin_above_prev_int") is not None else None
+            bound_is_floored = bool(src.get("bound_is_floored", False))
         else:
             src = open40_res[inst]
             k_mat = src["best_k"]
+            if src.get("cert_lb") is None:
+                raise ValueError(f"Missing cert_lb in open40 record for {inst}")
             cert_lb = float(src["cert_lb"])
             proved = False
             runtime_s = float(src["sec"])
             rounds = int(src["rounds"])
             infeas_lb = float(src["infeas_lb"])
             margin = None
+            bound_is_floored = bool(src.get("bound_is_floored", False))
 
         ver_val = reconstruct_a050_sol_from_k(fpath, k_mat, sol_path)
         _, n_v, nnz_raw, min_c, max_c = verify_qs_sol_file(fpath, sol_path)
@@ -554,15 +570,14 @@ def build_a050(bqp, gur):
             raise ValueError(f"Infeasibility exclusion failed on {inst}: {infeas_lb} vs {ver_val}")
         if b["bqp_status"] == "OPTIMAL" and ver_val != b["bqp_obj"]:
             raise ValueError(f"Baseline conflict on {inst}: {ver_val} vs {b['bqp_obj']}")
-        # Certified optimality bound (exact integer ceiling when strictly proved with margin >= 0.75!)
+        # Certified optimality bound (exact integer when strictly proved with margin >= 0.75!)
         if proved:
             if not (cert_lb > ver_val - 0.5):
                 raise ValueError(f"Insufficient strict cert margin on {inst}: {cert_lb} vs {ver_val}")
             opt_bound = float(ver_val)
         else:
-            # Conservative integer-ceiling bound strictly <= exact optimum: ceil(cert_lb - 1e-4)
-            # Even more conservatively, report exact float cert_lb (already < true optimum)!
-            opt_bound = round(cert_lb, 4)
+            # Conservatively floored dual lower bound (never rounded upward)
+            opt_bound = _floor_bound_float(cert_lb, 4)
             if opt_bound > ver_val:
                 raise ValueError(f"Dual bound exceeds primal objective on {inst}: {opt_bound} > {ver_val}")
 
@@ -578,8 +593,9 @@ def build_a050(bqp, gur):
             "coeff_max": max_c,
             "best_obj": ver_val,
             "opt_bound": opt_bound,
-            "raw_cert_lb": round(cert_lb, 4),
-            "infeas_lb": round(infeas_lb, 2),
+            "raw_cert_lb": _floor_bound_float(cert_lb, 4),
+            "infeas_lb": _floor_bound_float(infeas_lb, 1),
+            "bound_is_floored": bound_is_floored,
             "strict_margin_above_prev_int": margin,
             "proved_optimal": proved,
             "newly_closed": (proved and b["bqp_status"] != "OPTIMAL"),
