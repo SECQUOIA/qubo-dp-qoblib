@@ -21,7 +21,7 @@ $(BUILD):
 	mkdir -p $(BUILD)
 
 $(BUILD)/qubo_dp_unified: src/cpp/qubo_dp_unified.cpp | $(BUILD)
-	$(CXX) $(CXXFLAGS) $< -o $@
+	$(CXX) $(CXXFLAGS) $(OMPFLAGS) $< -o $@
 
 $(BUILD)/solve_thin_level_openmp: src/cpp/solve_thin_level_openmp.cpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(OMPFLAGS) $< -o $@

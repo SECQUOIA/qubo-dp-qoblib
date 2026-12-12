@@ -310,6 +310,10 @@ function main()
     max_states = parse(Int, ARGS[9])
     dp_time_limit_s = parse(Float64, ARGS[10])
     save_witness = length(ARGS) >= 11 && ARGS[11] == "1"
+    mem_limit_mib = length(ARGS) >= 12 ? ARGS[12] : get(ENV, "QUBO_DP_MEM_LIMIT_MIB", "")
+    dp_threads = length(ARGS) >= 13 ? ARGS[13] : get(ENV, "QUBO_DP_THREADS", "")
+    dp_workers = get(ENV, "QUBO_DP_WORKERS", "")
+    dp_ckpt_dir = get(ENV, "QUBO_DP_CKPT_DIR", "")
 
     ids = Int[]
     open(ids_file, "r") do io
@@ -338,8 +342,13 @@ function main()
 
     warm_preprocessing()
 
-    # Launch persistent C++ DP worker
-    proc = open(`$dp_bin`, "r+")
+    # Launch persistent C++ DP worker with optional resource-budget flags
+    dp_cmd_args = String[dp_bin, "--time-limit-s", string(dp_time_limit_s)]
+    !isempty(mem_limit_mib) && append!(dp_cmd_args, ["--mem-limit-mib", mem_limit_mib])
+    !isempty(dp_threads) && append!(dp_cmd_args, ["--threads", dp_threads])
+    !isempty(dp_workers) && append!(dp_cmd_args, ["--workers", dp_workers])
+    !isempty(dp_ckpt_dir) && append!(dp_cmd_args, ["--ckpt-dir", dp_ckpt_dir])
+    proc = open(Cmd(dp_cmd_args), "r+")
 
     open(out_jsonl, "a") do out_io
         h5open(h5_path, "r") do h5
