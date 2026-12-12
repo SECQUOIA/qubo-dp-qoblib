@@ -11,12 +11,15 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cassert>
+#include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <set>
@@ -56,26 +59,56 @@ struct Graph {
     std::vector<Bitset256> adj_bs;
 };
 
+static bool parse_strict_int(const std::string& tok, int& out) {
+    if (tok.empty() || tok[0] == ' ' || tok[0] == '\t') return false;
+    errno = 0;
+    char* end = nullptr;
+    long long v = std::strtoll(tok.c_str(), &end, 10);
+    if (errno == ERANGE || end == tok.c_str() || *end != '\0') return false;
+    if (v < std::numeric_limits<int>::min() || v > std::numeric_limits<int>::max()) return false;
+    out = static_cast<int>(v);
+    return true;
+}
+
+static bool parse_strict_ldouble(const std::string& tok, long double& out) {
+    if (tok.empty() || tok[0] == ' ' || tok[0] == '\t') return false;
+    errno = 0;
+    char* end = nullptr;
+    long double v = std::strtold(tok.c_str(), &end);
+    if (errno == ERANGE || end == tok.c_str() || *end != '\0' || !std::isfinite(v)) return false;
+    out = v;
+    return true;
+}
+
 bool load_mis_qs(const std::string& path, Graph& G) {
     std::ifstream in(path);
     if (!in) return false;
     std::string line;
     bool got_hdr = false;
+    int declared_m = 0;
+    int64_t parsed_entries = 0;
     std::set<std::pair<int, int>> eset;
     while (std::getline(in, line)) {
         size_t p = line.find_first_not_of(" \t\r\n");
         if (p == std::string::npos || line[p] == '#') continue;
         std::istringstream iss(line);
         if (!got_hdr) {
-            int m = 0;
-            iss >> G.n >> m;
-            if (G.n > 256) return false;
+            std::string ntok, mtok, extra;
+            if (!(iss >> ntok >> mtok) || (iss >> extra) ||
+                !parse_strict_int(ntok, G.n) || !parse_strict_int(mtok, declared_m) ||
+                G.n < 0 || G.n > 256 || declared_m < 0) return false;
             G.adj.assign(G.n, {});
             G.adj_bs.assign(G.n, Bitset256{});
             got_hdr = true;
         } else {
-            int i, j; long double v;
-            if (!(iss >> i >> j >> v)) continue;
+            std::string itok, jtok, vtok, extra;
+            int i = 0, j = 0;
+            long double v = 0;
+            if (!(iss >> itok >> jtok >> vtok) || (iss >> extra) ||
+                !parse_strict_int(itok, i) || !parse_strict_int(jtok, j) || !parse_strict_ldouble(vtok, v)) return false;
+            if (parsed_entries >= declared_m) return false;
+            ++parsed_entries;
+            if (i < 1 || i > G.n || j < 1 || j > G.n) return false;
             --i; --j;
             if (i != j && v > 0) {
                 int u = std::min(i, j), w = std::max(i, j);
@@ -86,7 +119,8 @@ bool load_mis_qs(const std::string& path, Graph& G) {
             }
         }
     }
-    return got_hdr;
+    if (!got_hdr || parsed_entries != declared_m) return false;
+    return true;
 }
 
 // Fast multi-start randomized greedy + 1-2 swap local search for tight MIS incumbent
@@ -147,13 +181,21 @@ int fast_mis_heuristic(const Graph& G, std::vector<int>& best_sol, int restarts 
         }
         if (sz > best_sz) { best_sz = sz; best_sol = sol; }
     }
-    // Verify valid independent set
+    // Always-on verification of valid independent set (must not vanish under -DNDEBUG)
     int chk = 0;
     for (int i = 0; i < n; ++i) if (best_sol[i]) {
         chk++;
-        for (int j : G.adj[i]) assert(!best_sol[j]);
+        for (int j : G.adj[i]) {
+            if (best_sol[j]) {
+                std::cerr << "CHECK FAILED: heuristic witness contains adjacent vertices (" << i << ", " << j << ")\n";
+                std::exit(6);
+            }
+        }
     }
-    assert(chk == best_sz);
+    if (chk != best_sz) {
+        std::cerr << "CHECK FAILED: heuristic witness size mismatch (" << chk << " != " << best_sz << ")\n";
+        std::exit(6);
+    }
     return best_sz;
 }
 
@@ -318,15 +360,23 @@ int main(int argc, char** argv) {
         }
     }
     if (!aborted) best_ub_global = U_inc;
-    // Verify independent set witness on raw graph G!
+    // Always-on independent set witness verification on raw graph G!
     int check_sz = 0;
     for (int u = 0; u < n; ++u) {
         if (best_sol_bs.test(u)) {
             check_sz++;
-            for (int v : G.adj[u]) assert(!best_sol_bs.test(v));
+            for (int v : G.adj[u]) {
+                if (best_sol_bs.test(v)) {
+                    std::cerr << "CHECK FAILED: witness contains adjacent vertices (" << u << ", " << v << ")\n";
+                    return 6;
+                }
+            }
         }
     }
-    assert(check_sz == U_inc);
+    if (check_sz != U_inc) {
+        std::cerr << "CHECK FAILED: witness size mismatch (" << check_sz << " != " << U_inc << ")\n";
+        return 6;
+    }
     if (!sol_out_path.empty()) {
         std::ofstream out(sol_out_path);
         if (!out) { std::cerr << "Failed to open " << sol_out_path << "\n"; return 4; }
@@ -334,6 +384,8 @@ int main(int argc, char** argv) {
         for (int u = 0; u < n; ++u) {
             out << "x#" << (u + 1) << " " << (best_sol_bs.test(u) ? 1 : 0) << "\n";
         }
+        out.flush();
+        if (!out) { std::cerr << "Failed writing " << sol_out_path << "\n"; return 4; }
     }
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     std::cout << std::fixed << std::setprecision(2)

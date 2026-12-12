@@ -5,13 +5,14 @@
 //   - Prunes every frontier state with T_i(a) + R_i(a) > U (exact incumbent from fast 1-flip local search)
 //   - Measures BOTH anytime LB_i progression (if interrupted at 25%, 50%, 75%) AND peak state-space reduction!
 #include <algorithm>
-#include <cassert>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <queue>
@@ -29,6 +30,144 @@ using u128 = __uint128_t;
 static constexpr i128 SCALE = 1024;
 static constexpr i128 INF128 = ((i128)1 << 115);
 
+static bool parse_exact_i64(const std::string& tok, i64& out) {
+    if (tok.empty()) return false;
+    size_t idx = 0;
+    bool neg = false;
+    if (tok[idx] == '+' || tok[idx] == '-') {
+        neg = (tok[idx] == '-');
+        ++idx;
+    }
+    if (idx >= tok.size()) return false;
+    std::string digits;
+    int frac_digits = 0;
+    bool seen_dot = false;
+    bool seen_digit = false;
+    while (idx < tok.size() && tok[idx] != 'e' && tok[idx] != 'E') {
+        char c = tok[idx++];
+        if (c >= '0' && c <= '9') {
+            seen_digit = true;
+            if (!digits.empty() || c != '0') digits.push_back(c);
+            if (seen_dot) ++frac_digits;
+        } else if (c == '.' && !seen_dot) {
+            seen_dot = true;
+        } else {
+            return false;
+        }
+    }
+    if (!seen_digit) return false;
+    long long exp10 = 0;
+    if (idx < tok.size()) {
+        ++idx;
+        bool exp_neg = false;
+        if (idx < tok.size() && (tok[idx] == '+' || tok[idx] == '-')) {
+            exp_neg = (tok[idx] == '-');
+            ++idx;
+        }
+        if (idx >= tok.size()) return false;
+        long long e = 0;
+        while (idx < tok.size()) {
+            char c = tok[idx++];
+            if (c < '0' || c > '9') return false;
+            if (e < 1000000) e = e * 10 + (c - '0');
+        }
+        exp10 = exp_neg ? -e : e;
+    }
+    if (digits.empty()) {
+        out = 0;
+        return true;
+    }
+    while (!digits.empty() && digits.back() == '0') {
+        digits.pop_back();
+        ++exp10;
+    }
+    long long net_exp = exp10 - frac_digits;
+    if (net_exp < 0) return false;
+    if ((long long)digits.size() + net_exp > 19) return false;
+    i128 val = 0;
+    for (char c : digits) val = val * 10 + (c - '0');
+    for (long long k = 0; k < net_exp; ++k) val *= 10;
+    if (neg) val = -val;
+    if (val < (i128)std::numeric_limits<i64>::min() || val > (i128)std::numeric_limits<i64>::max()) {
+        return false;
+    }
+    out = (i64)val;
+    return true;
+}
+
+static std::string i128_to_string(i128 v) {
+    if (v == 0) return "0";
+    bool neg = (v < 0);
+    __uint128_t mag = neg ? ((__uint128_t)(-(v + 1)) + 1) : (__uint128_t)v;
+    std::string s;
+    while (mag > 0) {
+        s.push_back(char('0' + (int)(mag % 10)));
+        mag /= 10;
+    }
+    if (neg) s.push_back('-');
+    std::reverse(s.begin(), s.end());
+    return s;
+}
+
+static bool parse_strict_int(const std::string& tok, int& out) {
+    i64 v = 0;
+    if (!parse_exact_i64(tok, v)) return false;
+    if (v < std::numeric_limits<int>::min() || v > std::numeric_limits<int>::max()) return false;
+    out = (int)v;
+    return true;
+}
+
+static bool parse_strict_size(const std::string& tok, size_t& out) {
+    i64 v = 0;
+    if (!parse_exact_i64(tok, v) || v <= 0) return false;
+    out = (size_t)v;
+    return true;
+}
+
+static bool load_witness_file(const std::string& path, int n, std::vector<int>& x) {
+    std::ifstream in(path);
+    if (!in) return false;
+    x.assign(n, -1);
+    std::string line;
+    bool any_xhash = false;
+    std::string bits;
+    while (std::getline(in, line)) {
+        size_t p = line.find_first_not_of(" \t\r\n");
+        if (p == std::string::npos || line[p] == '#') continue;
+        std::istringstream iss(line);
+        std::string t0;
+        if (!(iss >> t0)) continue;
+        if (t0.rfind("x#", 0) == 0) {
+            any_xhash = true;
+            int idx_1 = 0;
+            if (!parse_strict_int(t0.substr(2), idx_1)) return false;
+            int idx = idx_1 - 1;
+            int val = -1;
+            if (!(iss >> val) || idx < 0 || idx >= n || (val != 0 && val != 1)) return false;
+            x[idx] = val;
+        } else {
+            for (char c : t0) {
+                if (c == '0' || c == '1') bits.push_back(c);
+                else return false;
+            }
+            std::string rest;
+            while (iss >> rest) {
+                for (char c : rest) {
+                    if (c == '0' || c == '1') bits.push_back(c);
+                    else return false;
+                }
+            }
+        }
+    }
+    if (any_xhash) {
+        for (int v : x) if (v < 0) return false;
+        return true;
+    }
+    if ((int)bits.size() != n) return false;
+    for (int i = 0; i < n; ++i) x[i] = (bits[i] == '1') ? 1 : 0;
+    return true;
+}
+
 struct QUBO {
     int n = 0;
     i64 offset = 0;
@@ -41,6 +180,8 @@ bool load_qs(const std::string& path, QUBO& Q) {
     if (!in) return false;
     std::string line;
     bool got_hdr = false;
+    int declared_m = 0;
+    int64_t parsed_entries = 0;
     while (std::getline(in, line)) {
         size_t p = line.find_first_not_of(" \t\r\n");
         if (p == std::string::npos) continue;
@@ -48,33 +189,90 @@ bool load_qs(const std::string& path, QUBO& Q) {
             auto pos = line.find("ObjectiveOffset");
             if (pos != std::string::npos) {
                 std::istringstream iss(line.substr(pos + 15));
-                long double dv = 0;
-                if (iss >> dv) Q.offset = (i64)llround(dv);
+                std::string tok;
+                if (iss >> tok) {
+                    i64 off_v = 0;
+                    if (!parse_exact_i64(tok, off_v)) {
+                        std::cerr << "ERROR: Non-integer ObjectiveOffset: " << tok << "\n";
+                        return false;
+                    }
+                    Q.offset = off_v;
+                }
             }
             continue;
         }
         std::istringstream iss(line);
         if (!got_hdr) {
-            int m = 0;
-            iss >> Q.n >> m;
+            std::string ntok, mtok, extra;
+            if (!(iss >> ntok >> mtok) || (iss >> extra) ||
+                !parse_strict_int(ntok, Q.n) || !parse_strict_int(mtok, declared_m) ||
+                Q.n <= 0 || declared_m < 0) return false;
             Q.lin.assign(Q.n, 0);
             Q.quad.assign(Q.n, {});
             got_hdr = true;
         } else {
-            int i, j;
-            long double dv;
-            if (!(iss >> i >> j >> dv)) continue;
-            i64 v = (i64)llround(dv);
+            std::string itok, jtok, vtok, extra;
+            int i = 0, j = 0;
+            if (!(iss >> itok >> jtok >> vtok) || (iss >> extra) ||
+                !parse_strict_int(itok, i) || !parse_strict_int(jtok, j)) {
+                std::cerr << "ERROR: Malformed .qs entry line: " << line << "\n";
+                return false;
+            }
+            if (parsed_entries >= declared_m) {
+                std::cerr << "ERROR: .qs entry count exceeds header declared " << declared_m << "\n";
+                return false;
+            }
+            ++parsed_entries;
+            i64 v = 0;
+            if (!parse_exact_i64(vtok, v)) {
+                std::cerr << "ERROR: Non-integer coefficient: " << vtok << "\n";
+                return false;
+            }
+            if (i < 1 || i > Q.n || j < 1 || j > Q.n) return false;
             --i; --j;
             if (v == 0) continue;
-            if (i == j) Q.lin[i] += v;
-            else { Q.quad[i][j] += 2 * v; Q.quad[j][i] += 2 * v; }
+            if (i == j) {
+                i128 sum = (i128)Q.lin[i] + (i128)v;
+                if (sum < (i128)std::numeric_limits<i64>::min() / 4 || sum > (i128)std::numeric_limits<i64>::max() / 4) {
+                    std::cerr << "ERROR: Aggregated linear coefficient overflows safe int64 range\n";
+                    return false;
+                }
+                Q.lin[i] = (i64)sum;
+            } else {
+                i128 qadd = (i128)2 * (i128)v;
+                i128 sum = (i128)Q.quad[i][j] + qadd;
+                if (sum < (i128)std::numeric_limits<i64>::min() / 4 || sum > (i128)std::numeric_limits<i64>::max() / 4) {
+                    std::cerr << "ERROR: Aggregated quadratic coefficient overflows safe int64 range\n";
+                    return false;
+                }
+                Q.quad[i][j] = (i64)sum;
+                Q.quad[j][i] = (i64)sum;
+            }
         }
     }
-    for (int i = 0; i < Q.n; ++i)
-        for (auto it = Q.quad[i].begin(); it != Q.quad[i].end(); )
-            if (it->second == 0) it = Q.quad[i].erase(it); else ++it;
-    return got_hdr;
+    if (!got_hdr) return false;
+    if (parsed_entries != declared_m) {
+        std::cerr << "ERROR: .qs entry count mismatch: header declared " << declared_m
+                  << " entries but parsed " << parsed_entries << "\n";
+        return false;
+    }
+    i128 abs_sum = (Q.offset < 0) ? -(i128)Q.offset : (i128)Q.offset;
+    for (int i = 0; i < Q.n; ++i) {
+        abs_sum += (Q.lin[i] < 0) ? -(i128)Q.lin[i] : (i128)Q.lin[i];
+        for (auto it = Q.quad[i].begin(); it != Q.quad[i].end(); ) {
+            if (it->second == 0) {
+                it = Q.quad[i].erase(it);
+            } else {
+                if (it->first > i) abs_sum += (it->second < 0) ? -(i128)it->second : (i128)it->second;
+                ++it;
+            }
+        }
+    }
+    if (abs_sum > ((i128)1 << 95)) {
+        std::cerr << "ERROR: Cumulative QUBO objective magnitude exceeds safe i128 scaled range\n";
+        return false;
+    }
+    return true;
 }
 
 // Generate canonical thin-level round-robin break minimization QUBO for n_teams (even >= 4)
@@ -82,11 +280,20 @@ bool load_qs(const std::string& path, QUBO& Q) {
 // 2-regular bipartite slot graphs, zero spin fields h_i = 0, exact frontier width = n_teams/2 + 1!
 // Objective: minimize total home/away breaks across consecutive rounds (each break = (1 + eps * s_u * s_v)/2).
 QUBO make_round_robin_breaks(int n_teams, int seed = 42) {
-    assert(n_teams >= 4 && n_teams % 2 == 0);
-    int R = n_teams - 1;
-    int M = n_teams / 2;
+    if (n_teams < 4 || n_teams % 2 != 0) {
+        std::cerr << "ERROR: n_teams must be even and >= 4 (got " << n_teams << ")\n";
+        std::exit(1);
+    }
+    int64_t R64 = (int64_t)n_teams - 1;
+    int64_t M64 = (int64_t)n_teams / 2;
+    if (R64 > 0 && M64 > 10000000LL / R64) {
+        std::cerr << "ERROR: n_teams too large (R*M exceeds safe limit): " << n_teams << "\n";
+        std::exit(1);
+    }
+    int R = (int)R64;
+    int M = (int)M64;
     QUBO Q;
-    Q.n = R * M;
+    Q.n = (int)(R64 * M64);
     Q.offset = 0;
     Q.lin.assign(Q.n, 0);
     Q.quad.assign(Q.n, {});
@@ -141,45 +348,48 @@ QUBO make_round_robin_breaks(int n_teams, int seed = 42) {
     return Q;
 }
 
-i64 eval_qubo(const QUBO& Q, const std::vector<int>& x) {
-    i64 val = Q.offset;
+i128 eval_qubo(const QUBO& Q, const std::vector<int>& x) {
+    i128 val = (i128)Q.offset;
     for (int i = 0; i < Q.n; ++i) {
         if (x[i]) {
-            val += Q.lin[i];
-            for (auto& [j, q] : Q.quad[i]) if (j > i && x[j]) val += q;
+            val += (i128)Q.lin[i];
+            for (auto& [j, q] : Q.quad[i]) if (j > i && x[j]) val += (i128)q;
         }
     }
     return val;
 }
 
 // Fast multi-start 1-flip local search for incumbent upper bound U
-i64 fast_heuristic_ub(const QUBO& Q, std::vector<int>& best_x, int restarts = 40) {
+i128 fast_heuristic_ub(const QUBO& Q, std::vector<int>& best_x, int restarts = 40) {
     int n = Q.n;
     std::mt19937 rng(12345);
-    i64 best_val = std::numeric_limits<i64>::max();
+    bool has_best = false;
+    i128 best_val = 0;
     best_x.assign(n, 0);
     std::vector<int> x(n);
-    std::vector<i64> gain(n);
     for (int r = 0; r < restarts; ++r) {
         for (int i = 0; i < n; ++i) x[i] = (r == 0) ? 0 : (rng() & 1);
-        i64 cur = eval_qubo(Q, x);
+        i128 cur = eval_qubo(Q, x);
         // 1-flip greedy polish
         for (int it = 0; it < 20 * n; ++it) {
             int best_i = -1;
-            i64 best_delta = 0;
+            i128 best_delta = 0;
             for (int i = 0; i < n; ++i) {
-                i64 d = Q.lin[i];
-                for (auto& [j, q] : Q.quad[i]) if (x[j]) d += q;
-                i64 delta = x[i] ? -d : d;
+                i128 d = (i128)Q.lin[i];
+                for (auto& [j, q] : Q.quad[i]) if (x[j]) d += (i128)q;
+                i128 delta = x[i] ? -d : d;
                 if (delta < best_delta) { best_delta = delta; best_i = i; }
             }
             if (best_i == -1) break;
             x[best_i] ^= 1;
             cur += best_delta;
         }
-        if (cur < best_val) { best_val = cur; best_x = x; }
+        if (!has_best || cur < best_val) { best_val = cur; best_x = x; has_best = true; }
     }
-    assert(eval_qubo(Q, best_x) == best_val);
+    if (eval_qubo(Q, best_x) != best_val) {
+        std::cerr << "CHECK FAILED: fast_heuristic_ub witness mismatch\n";
+        std::exit(6);
+    }
     return best_val;
 }
 
@@ -292,7 +502,10 @@ std::vector<int> compute_frontier_order(const QUBO& Q, bool& used_thin_levels) {
                 });
                 for (auto& c : comps) for (int x : c.next_walk) order.push_back(x);
             }
-            assert((int)order.size() == n);
+            if ((int)order.size() != n) {
+                std::cerr << "CHECK FAILED: thin-level ordering length mismatch\n";
+                std::exit(6);
+            }
             return order;
         }
     }
@@ -519,7 +732,10 @@ std::vector<SuffixBound> build_backward_suffix_bounds(
                     for (i128& val : F0[k]) val += d0;
                     for (i128& val : F1[k]) val += d1;
                 }
-                assert(c0 == 0 && c1 == 0);
+                if (c0 != 0 || c1 != 0) {
+                    std::cerr << "CHECK FAILED: WMB moment matching shift not zero-sum\n";
+                    std::exit(6);
+                }
             }
             for (int k = 0; k < r; ++k) {
                 size_t sz = F0[k].size();
@@ -553,7 +769,10 @@ std::vector<SuffixBound> build_backward_suffix_bounds(
             fif.vals = f.vals;
             for (int u : f.scope) {
                 auto it = std::find(Ai.begin(), Ai.end(), u);
-                assert(it != Ai.end());
+                if (it == Ai.end()) {
+                    std::cerr << "CHECK FAILED: suffix factor variable missing from frontier\n";
+                    std::exit(6);
+                }
                 fif.frontier_bits.push_back((int)(it - Ai.begin()));
             }
             sb.factors.push_back(std::move(fif));
@@ -565,26 +784,123 @@ std::vector<SuffixBound> build_backward_suffix_bounds(
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::cerr << "Usage: anytime_frontier_dp <qs_file | --rr N_teams> <W_back> [enable_prune:0|1] [seed]\n";
+        std::cerr << "Usage: anytime_frontier_dp <qs_file | --rr N_teams | --rrw N_teams> <W_back> [enable_prune:0|1] [seed] [--ub-witness <file>] [--ub <cutoff>] [--max-states <N>]\n";
         return 1;
     }
+
+    // Parse optional flags anywhere in argv so --ub / --ub-witness / --max-states / --seed
+    // never collide with positional arguments (including --rr / --rrw)!
+    bool has_unverified_ub = false;
+    i64 unverified_ub_val = 0;
+    std::string ub_witness_path;
+    size_t max_states_cap = 8000000;
+    bool has_seed_flag = false;
+    int seed_flag_val = 42;
+    std::vector<std::string> pos_args;
+    for (int ai = 1; ai < argc; ++ai) {
+        std::string a = argv[ai];
+        if (a == "--ub") {
+            if (ai + 1 >= argc) { std::cerr << "ERROR: --ub requires an integer argument\n"; return 1; }
+            if (!parse_exact_i64(argv[++ai], unverified_ub_val)) {
+                std::cerr << "ERROR: Invalid --ub value: " << argv[ai] << "\n";
+                return 1;
+            }
+            has_unverified_ub = true;
+        } else if (a == "--ub-witness") {
+            if (ai + 1 >= argc) { std::cerr << "ERROR: --ub-witness requires a file path\n"; return 1; }
+            ub_witness_path = argv[++ai];
+        } else if (a == "--max-states") {
+            if (ai + 1 >= argc || !parse_strict_size(argv[++ai], max_states_cap)) {
+                std::cerr << "ERROR: --max-states requires a positive integer\n";
+                return 1;
+            }
+        } else if (a == "--seed") {
+            if (ai + 1 >= argc || !parse_strict_int(argv[++ai], seed_flag_val)) {
+                std::cerr << "ERROR: --seed requires an integer\n";
+                return 1;
+            }
+            has_seed_flag = true;
+        } else {
+            pos_args.push_back(a);
+        }
+    }
+
+    if (pos_args.size() < 2) {
+        std::cerr << "Usage: anytime_frontier_dp <qs_file | --rr N_teams | --rrw N_teams> <W_back> [enable_prune:0|1] [seed] [--ub-witness <file>] [--ub <cutoff>] [--max-states <N>]\n";
+        return 1;
+    }
+
     QUBO Q;
     std::string label;
-    int arg_idx = 1;
-    if (std::string(argv[1]) == "--rr" || std::string(argv[1]) == "--rrw") {
-        bool weighted = (std::string(argv[1]) == "--rrw");
-        int nt = std::stoi(argv[2]);
-        int seed = (argc >= 6) ? std::stoi(argv[5]) : 42;
-        Q = make_round_robin_breaks(nt, seed); if (weighted) { /* multiply each edge by random weight 1..10 */ std::mt19937 wr(seed+999); QUBO W; W.n=Q.n; W.lin.assign(Q.n,0); W.quad.assign(Q.n,{}); for(int i=0;i<Q.n;++i) for(auto& [j,q]:Q.quad[i]) if(i<j){ int eps=(q>0)?1:-1; i64 wt=1+(wr()%10); W.offset+=wt*(1+eps)/2; W.lin[i]-=wt*eps; W.lin[j]-=wt*eps; W.quad[i][j]+=2*wt*eps; W.quad[j][i]+=2*wt*eps; } Q=std::move(W); }
+    size_t arg_idx = 0;
+    if (pos_args[0] == "--rr" || pos_args[0] == "--rrw") {
+        if (pos_args.size() < 3) {
+            std::cerr << "ERROR: --rr/--rrw requires <N_teams> <W_back>\n";
+            return 1;
+        }
+        size_t max_pos = has_seed_flag ? 4 : 5;
+        if (pos_args.size() > max_pos) {
+            std::cerr << "ERROR: Unexpected surplus positional argument: " << pos_args[max_pos] << "\n";
+            return 1;
+        }
+        bool weighted = (pos_args[0] == "--rrw");
+        int nt = 0;
+        if (!parse_strict_int(pos_args[1], nt)) {
+            std::cerr << "ERROR: Invalid N_teams: " << pos_args[1] << "\n";
+            return 1;
+        }
+        int seed = 42;
+        if (has_seed_flag) {
+            seed = seed_flag_val;
+        } else if (pos_args.size() >= 5 && !parse_strict_int(pos_args[4], seed)) {
+            std::cerr << "ERROR: Invalid seed: " << pos_args[4] << "\n";
+            return 1;
+        }
+        Q = make_round_robin_breaks(nt, seed);
+        if (weighted) {
+            std::mt19937 wr(static_cast<uint32_t>(seed) + 999u);
+            QUBO W;
+            W.n = Q.n;
+            W.lin.assign(Q.n, 0);
+            W.quad.assign(Q.n, {});
+            for (int i = 0; i < Q.n; ++i) {
+                for (auto& [j, q] : Q.quad[i]) {
+                    if (i < j) {
+                        int eps = (q > 0) ? 1 : -1;
+                        i64 wt = 1 + (wr() % 10);
+                        W.offset += wt * (1 + eps) / 2;
+                        W.lin[i] -= wt * eps;
+                        W.lin[j] -= wt * eps;
+                        W.quad[i][j] += 2 * wt * eps;
+                        W.quad[j][i] += 2 * wt * eps;
+                    }
+                }
+            }
+            Q = std::move(W);
+        }
         label = std::string(weighted ? "RRW_teams_" : "RR_teams_") + std::to_string(nt);
-        arg_idx = 3;
-    } else {
-        if (!load_qs(argv[1], Q)) { std::cerr << "Load failed\n"; return 2; }
-        label = argv[1];
         arg_idx = 2;
+    } else {
+        if (pos_args.size() > 3) {
+            std::cerr << "ERROR: Unexpected surplus positional argument: " << pos_args[3] << "\n";
+            return 1;
+        }
+        if (!load_qs(pos_args[0], Q)) { std::cerr << "Load failed\n"; return 2; }
+        label = pos_args[0];
+        arg_idx = 1;
     }
-    int W_back = std::stoi(argv[arg_idx]);
-    int enable_prune = (argc > arg_idx + 1) ? std::stoi(argv[arg_idx + 1]) : 1;
+    int W_back = 0;
+    if (!parse_strict_int(pos_args[arg_idx], W_back) || W_back < 0 || W_back > 25) {
+        std::cerr << "ERROR: Invalid W_back (expected integer in 0..25): " << pos_args[arg_idx] << "\n";
+        return 1;
+    }
+    int enable_prune = 1;
+    if (pos_args.size() > arg_idx + 1) {
+        if (!parse_strict_int(pos_args[arg_idx + 1], enable_prune) || (enable_prune != 0 && enable_prune != 1)) {
+            std::cerr << "ERROR: Invalid enable_prune (expected 0 or 1): " << pos_args[arg_idx + 1] << "\n";
+            return 1;
+        }
+    }
 
     auto t0 = std::chrono::steady_clock::now();
     bool used_thin = false;
@@ -607,11 +923,26 @@ int main(int argc, char** argv) {
         max_fw = std::max(max_fw, (int)frontiers[i].size());
     }
 
-    // Fast heuristic incumbent U
+    // Verified incumbent upper bound U_verified (strictly backed by a verified binary witness!)
     std::vector<int> heur_x;
-    i64 U = fast_heuristic_ub(Q, heur_x, 50);
-    for (int ai = 1; ai + 1 < argc; ++ai) {
-        if (std::string(argv[ai]) == "--ub") U = std::min(U, (i64)std::stoll(argv[ai + 1]));
+    i128 U_verified = fast_heuristic_ub(Q, heur_x, 50);
+    if (!ub_witness_path.empty()) {
+        std::vector<int> wx;
+        if (!load_witness_file(ub_witness_path, n, wx)) {
+            std::cerr << "ERROR: Failed to load valid binary witness from " << ub_witness_path << "\n";
+            return 2;
+        }
+        i128 wval = eval_qubo(Q, wx);
+        if (wval < U_verified) {
+            U_verified = wval;
+            heur_x = std::move(wx);
+        }
+    }
+    // Pruning threshold prune_ub: an unverified --ub cutoff may only tighten pruning/lower-bound
+    // proof (proving min F(x) >= prune_ub if all states prune), NEVER certify final_UB or solved=1!
+    i128 prune_ub = U_verified;
+    if (has_unverified_ub && (i128)unverified_ub_val < prune_ub) {
+        prune_ub = (i128)unverified_ub_val;
     }
     double t_heur = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 
@@ -621,15 +952,19 @@ int main(int argc, char** argv) {
     double t_back = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
 
     // Forward Anytime Pruned Frontier DP!
-    // Sparse map of active frontier states: state_mask -> best prefix cost T_i(a) (exact i64!)
     auto t2 = std::chrono::steady_clock::now();
-    assert(max_fw < 128);
-    std::vector<std::pair<u128, i64>> cur_states = {{(u128)0, Q.offset}};
+    if (max_fw >= 128) {
+        std::cerr << "ERROR: Frontier width " << max_fw << " exceeds 128-bit key capacity\n";
+        return 3;
+    }
+    std::vector<std::pair<u128, i128>> cur_states = {{(u128)0, (i128)Q.offset}};
     size_t peak_states = 1;
     size_t total_unpruned_states = 0;
     size_t total_kept_states = 0;
-    i64 best_lb_int = std::numeric_limits<i64>::min();
-    double lb_at_25 = 0, lb_at_50 = 0, lb_at_75 = 0;
+    bool has_best_lb = false;
+    i128 best_lb_int = 0;
+    bool has_lb25 = false, has_lb50 = false, has_lb75 = false;
+    i128 lb_at_25 = 0, lb_at_50 = 0, lb_at_75 = 0;
     size_t states_at_50 = 0;
 
     // Precompute exact theoretical full dense table sum for comparison
@@ -658,14 +993,17 @@ int main(int argc, char** argv) {
         for (auto& [u, q] : Q.quad[v]) {
             if (pos[u] < i) {
                 auto it = std::find(prev_A.begin(), prev_A.end(), u);
-                assert(it != prev_A.end());
+                if (it == prev_A.end()) {
+                    std::cerr << "CHECK FAILED: incoming neighbor missing from previous frontier\n";
+                    return 6;
+                }
                 prev_edges.push_back({(int)(it - prev_A.begin()), q});
             }
         }
-        i64 lin_v = Q.lin[v];
+        i128 lin_v = (i128)Q.lin[v];
 
         // Expand active states into next_states
-        std::vector<std::pair<u128, i64>> next_raw;
+        std::vector<std::pair<u128, i128>> next_raw;
         next_raw.reserve(cur_states.size() * 2);
         for (const auto& [pmask, pcost] : cur_states) {
             u128 base_nmask = 0;
@@ -675,8 +1013,8 @@ int main(int argc, char** argv) {
             // b = 0: no new cost!
             next_raw.push_back({base_nmask, pcost});
             // b = 1: add lin_v + sum q_uv for u=1
-            i64 add1 = lin_v;
-            for (auto& [bp, q] : prev_edges) if ((pmask >> bp) & (u128)1) add1 += q;
+            i128 add1 = lin_v;
+            for (auto& [bp, q] : prev_edges) if ((pmask >> bp) & (u128)1) add1 += (i128)q;
             u128 nmask1 = (v_next_bit >= 0) ? (base_nmask | ((u128)1 << v_next_bit)) : base_nmask;
             next_raw.push_back({nmask1, pcost + add1});
         }
@@ -687,34 +1025,21 @@ int main(int argc, char** argv) {
             return a.second < b.second;
         });
 
-        // Compute anytime LB_i = min_a (T_i(a) + R_i(a)) AND prune states with T_i(a) + R_i(a) > U!
-        // Note: keeping states with T_i(a) + R_i(a) <= U (or < U for strict improvement; <= U keeps optimal witness!)
-        // Exact integer condition: T_i(a) * SCALE + R_i_scaled(a) > U * SCALE => provably > U, prune!
-        // Wait: even stronger for integer QUBOs! If ceil(T_i + R_i) > U, prune!
-        // Since T_i is integer, T_i + ceil(R_i) > U <=> T_i * SCALE + R_i_scaled > U * SCALE (if R_i_scaled > (U - T_i)*SCALE)!
-        // Better: if we only want to prove U optimal (or beat U), prune whenever T_i(a)*SCALE + R_i(a) > (U - 1)*SCALE (i.e. cannot beat U)!
-        // To keep a witness of optimal value (even if equal to U), prune when > U * SCALE!
-        // Let's prune strictly > (U - 1) * SCALE (i.e., cannot improve upon incumbent U! If all states prune, U IS PROVED OPTIMAL!!).
-        // Let's verify soundness:
-        //   Suppose x* has F(x*) <= U - 1. Let a = x*|_{A_i}.
-        //   Then T_i(a) <= F_{<=i}(x*), R_i(a)/SCALE <= F_{>i}(x*), so T_i(a) + R_i(a)/SCALE <= F(x*) <= U - 1.
-        //   Therefore x*'s frontier state a satisfies T_i(a)*SCALE + R_i_scaled(a) <= (U - 1)*SCALE and is NEVER pruned!
-        //   And LB_i = min(U, ceil(min_{a surviving} (T_i(a)*SCALE + R_i_scaled(a)) / SCALE)) is a 100% CERTIFIED global lower bound!
-        std::vector<std::pair<u128, i64>> next_kept;
+        std::vector<std::pair<u128, i128>> next_kept;
         next_kept.reserve(next_raw.size());
         i128 stage_min_scaled = INF128;
         size_t unique_cnt = 0;
 
         for (size_t idx = 0; idx < next_raw.size(); ) {
             u128 m = next_raw[idx].first;
-            i64 best_t = next_raw[idx].second;
+            i128 best_t = next_raw[idx].second;
             while (idx < next_raw.size() && next_raw[idx].first == m) ++idx;
             unique_cnt++;
 
-            i128 tot_scaled = (i128)best_t * SCALE + sbounds[i].eval_scaled(m);
+            i128 tot_scaled = best_t * SCALE + sbounds[i].eval_scaled(m);
             if (tot_scaled < stage_min_scaled) stage_min_scaled = tot_scaled;
 
-            if (!enable_prune || tot_scaled <= (i128)(U - 1) * SCALE) {
+            if (!enable_prune || tot_scaled <= (prune_ub - (i128)1) * SCALE) {
                 next_kept.push_back({m, best_t});
             }
         }
@@ -722,42 +1047,65 @@ int main(int argc, char** argv) {
         total_kept_states += next_kept.size();
         if (next_kept.size() > peak_states) peak_states = next_kept.size();
 
-        // Stage certified lower bound:
-        // If we pruned states > (U-1)*SCALE, then any pruned state has value >= U,
-        // so global min >= min(U, ceil(stage_min_scaled / SCALE)) (if next_kept empty, global min >= U => U is OPTIMAL!).
-        i64 stage_lb_int;
+        // Stage certified lower bound in exact i128 (relaxed WMB lower bounds can lie below INT64_MIN).
+        i128 stage_lb_int;
         if (stage_min_scaled == INF128) {
-            stage_lb_int = U;
+            stage_lb_int = prune_ub;
         } else {
             i128 c_int = (stage_min_scaled >= 0) ? ((stage_min_scaled + SCALE - 1) / SCALE) : (stage_min_scaled / SCALE);
-            stage_lb_int = std::min<i64>(U, (i64)c_int);
+            stage_lb_int = enable_prune ? std::min<i128>(prune_ub, c_int) : c_int;
         }
-        if (stage_lb_int > best_lb_int) best_lb_int = stage_lb_int;
+        if (!has_best_lb || stage_lb_int > best_lb_int) {
+            best_lb_int = stage_lb_int;
+            has_best_lb = true;
+        }
 
-        if (i == n / 4) lb_at_25 = (double)best_lb_int;
-        if (i == n / 2) { lb_at_50 = (double)best_lb_int; states_at_50 = next_kept.size(); }
-        if (i == (3 * n) / 4) lb_at_75 = (double)best_lb_int;
+        if (i == n / 4) { lb_at_25 = best_lb_int; has_lb25 = true; }
+        if (i == n / 2) { lb_at_50 = best_lb_int; has_lb50 = true; states_at_50 = next_kept.size(); }
+        if (i == (3 * n) / 4) { lb_at_75 = best_lb_int; has_lb75 = true; }
 
         cur_states = std::move(next_kept);
         if (cur_states.empty()) {
-            // Proved U is optimal early!!
-            if (i < n / 4) lb_at_25 = U;
-            if (i < n / 2) lb_at_50 = U;
-            if (i < (3 * n) / 4) lb_at_75 = U;
-            best_lb_int = U;
+            // Proved every x in {0,1}^n has F(x) >= prune_ub!
+            // Note: this certifies global optimality ONLY when prune_ub == U_verified!
+            if (!has_best_lb || prune_ub > best_lb_int) {
+                best_lb_int = prune_ub;
+                has_best_lb = true;
+            }
             break;
         }
-        if (cur_states.size() > 8000000) {
+        if (cur_states.size() > max_states_cap) {
             aborted = true;
             break;
         }
     }
 
-    i64 final_opt = U;
-    if (!aborted && !cur_states.empty()) {
-        for (auto& [m, val] : cur_states) final_opt = std::min(final_opt, val);
-        best_lb_int = final_opt;
+    i128 final_ub = U_verified;
+    bool proved_optimal = false;
+    if (!aborted) {
+        if (!cur_states.empty()) {
+            // Reached final layer n-1: min over surviving states is the exact minimum among all
+            // solutions with F(x) < prune_ub (or all solutions if !enable_prune).
+            i128 dp_min = cur_states[0].second;
+            for (auto& [m, val] : cur_states) dp_min = std::min(dp_min, val);
+            if (dp_min < final_ub) final_ub = dp_min;
+            if (!has_best_lb || final_ub > best_lb_int) {
+                best_lb_int = final_ub;
+                has_best_lb = true;
+            }
+            proved_optimal = (best_lb_int == final_ub);
+        } else {
+            // Layer emptied under pruning against prune_ub: proved F(x) >= prune_ub for all x.
+            // Optimal iff verified upper bound matches the proven lower bound!
+            proved_optimal = (has_best_lb && best_lb_int >= final_ub);
+            if (proved_optimal) best_lb_int = final_ub;
+        }
     }
+    // Fill any unreached checkpoint with the last certified lower bound (never an uninitialized 0!)
+    if (!has_lb25) lb_at_25 = best_lb_int;
+    if (!has_lb50) lb_at_50 = best_lb_int;
+    if (!has_lb75) lb_at_75 = best_lb_int;
+
     double t_fwd = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t2).count();
 
     std::cout << std::fixed << std::setprecision(2)
@@ -768,13 +1116,13 @@ int main(int argc, char** argv) {
               << " 2^fw=" << std::scientific << std::setprecision(2) << dense_peak << std::fixed
               << " Wb=" << W_back
               << " prune=" << enable_prune
-              << " U_heur=" << U
-              << " LB25=" << (i64)lb_at_25
-              << " LB50=" << (i64)lb_at_50
-              << " LB75=" << (i64)lb_at_75
-              << " final_LB=" << best_lb_int
-              << " final_UB=" << final_opt
-              << " solved=" << (!aborted ? 1 : 0)
+              << " U_heur=" << i128_to_string(U_verified)
+              << " LB25=" << i128_to_string(lb_at_25)
+              << " LB50=" << i128_to_string(lb_at_50)
+              << " LB75=" << i128_to_string(lb_at_75)
+              << " final_LB=" << i128_to_string(best_lb_int)
+              << " final_UB=" << i128_to_string(final_ub)
+              << " solved=" << (proved_optimal ? 1 : 0)
               << " peak_states=" << peak_states
               << " ratio_2^fw/peak=" << (dense_peak / std::max<size_t>(1, peak_states))
               << " back_ms=" << t_back
