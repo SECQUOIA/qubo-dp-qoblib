@@ -343,6 +343,170 @@ class TestIssue1ResourceBudgets(unittest.TestCase):
         x = [int(c) for c in res["x"]]
         self.assertEqual(eval_qubo(n, lin, edges, x), res["obj"])
 
+    def test_dense_fdp_large_prefix_exceeds_half_inf64_exact_optimum(self):
+        """Regression for Round-1 F4: prefix cost 6e17 > INF64/2 must not be discarded as unreachable."""
+        lin = [600_000_000_000_000_000, 600_000_000_000_000_000]
+        edges = [(0, 1, -1_200_000_000_000_000_001)]
+        payload = format_problem_budget(2, lin, edges, exact_int=1, mem_mib=128.0, time_s=5.0)
+        res = run_solver(payload, ["--ve-max-w", "0"])[0]
+        self.assertEqual(res["status"], "OPTIMAL_DENSE_FDP")
+        self.assertEqual(res["obj"], -1)
+        self.assertEqual(res["lb"], -1)
+        self.assertEqual(res["x"], "11")
+
+    def test_wmb_early_abort_large_negative_triv_lb_below_neg_inf64(self):
+        """Regression for Round-1 F4: early WMB memory abort with lin=-2^61 must report lb <= -2^61."""
+        n = 120
+        lin = [0] * n
+        lin[0] = -(1 << 61)
+        edges = [(u, v, 1) for u in range(n) for v in range(u + 1, n)]
+        payload = format_problem_budget(n, lin, edges, exact_int=1, mem_mib=1.0, time_s=5.0)
+        res = run_solver(payload, ["--ve-max-w", "0", "--dense-max-eff-w", "0", "--wmb-wb", "9"])[0]
+        self.assertEqual(res["status"], "MEM_LIMIT")
+        self.assertTrue(res["hit_mem_limit"])
+        self.assertLessEqual(res["lb"], -(1 << 61))
+        self.assertLessEqual(res["lb"], res["obj"])
+
+    def test_float64_high_degeneracy_and_mixed_component_budget_exits_emit_valid_bounds(self):
+        """Regression for Round-1 F2: float64 K_70 and disjoint K_17+K_70 emit MEM_LIMIT with non-null valid bounds."""
+        # Disjoint K_17 (verts 0..16) and K_70 (verts 17..86), all edge weights +1, lin = -0.5
+        n = 87
+        lin = [-0.5] * n
+        edges = (
+            [(u, v, 1.0) for u in range(17) for v in range(u + 1, 17)]
+            + [(17 + u, 17 + v, 1.0) for u in range(70) for v in range(u + 1, 70)]
+        )
+        payload = format_problem_budget(n, lin, edges, exact_int=0, mem_mib=1.0, time_s=5.0)
+        res = run_solver(payload)[0]
+        self.assertEqual(res["status"], "MEM_LIMIT")
+        self.assertTrue(res["hit_mem_limit"])
+        self.assertIsNotNone(res["obj"])
+        self.assertIsNotNone(res["lb"])
+        self.assertIsNotNone(res["x"])
+        self.assertLessEqual(res["lb"], res["obj"])
+        self.assertLessEqual(res["lb"], -0.5 * n + 1e-12)
+
+    def test_float64_tiny_negative_bound_not_truncated_to_zero(self):
+        """Regression for Round-1 F4: -1e-16 lower bound must serialize with defaultfloat precision (<= -1e-16)."""
+        lin = [0.0, 0.0]
+        edges = [(0, 1, -1e-16)]
+        # Tiny 1e-9s budget triggers immediate TIME_LIMIT fallback -> lb must remain <= -1e-16
+        payload = format_problem_budget(2, lin, edges, exact_int=0, mem_mib=128.0, time_s=1e-9)
+        res = run_solver(payload)[0]
+        self.assertIn(res["status"], ("TIME_LIMIT", "OPTIMAL_EXACT_VE"))
+        self.assertIsNotNone(res["lb"])
+        self.assertLessEqual(res["lb"], -1e-16)
+
+    def test_default_cascade_time_limit_does_not_pollute_hit_mem_limit_and_explicit_fw_skip(self):
+        """Regression for Round-1 F2: normal Stage 3a/3b -> Stage 4 fallthrough does not falsely set hit_mem_limit."""
+        n = 50
+        lin, edges = make_random_graph(n, 0.35, seed=808, zero_field=False)
+        payload = format_problem_budget(n, lin, edges, mem_mib=256.0, time_s=0.02)
+        res = run_solver(payload)[0]
+        self.assertEqual(res["status"], "TIME_LIMIT")
+        self.assertTrue(res["hit_time_limit"])
+        self.assertFalse(res["hit_mem_limit"])
+        self.assertIsNotNone(res["obj"])
+        self.assertIsNotNone(res["lb"])
+        self.assertLessEqual(res["lb"], res["obj"])
+
+        # Explicit --pruned-max-fw below component fw should report SKIPPED_WIDTH, NOT MEM_LIMIT
+        n2 = 30
+        lin2, edges2 = make_random_graph(n2, 0.65, seed=812, zero_field=False)
+        payload2 = format_problem_budget(n2, lin2, edges2, mem_mib=16.0, time_s=5.0)
+        res_skip = run_solver(payload2, ["--pruned-max-fw", "5"])[0]
+        self.assertEqual(res_skip["status"], "SKIPPED_WIDTH")
+        self.assertFalse(res_skip["hit_mem_limit"])
+
+    def test_cli_numeric_validation_rejects_inf_negative_and_garbage(self):
+        """Regression for Round-1 F6: non-finite, negative, and malformed numeric CLI args exit non-zero cleanly."""
+        bad_invocations = [
+            ["--mem-limit-mib", "inf"],
+            ["--mem-limit-mib", "nan"],
+            ["--mem-limit-mib", "1e20"],
+            ["--mem-limit-mib", "-5"],
+            ["--mem-limit-mib", "16abc"],
+            ["--time-limit-s", "inf"],
+            ["--time-limit-s", "0"],
+            ["--max-states", "-1"],
+            ["--workers", "0"],
+            ["--threads", "-2"],
+        ]
+        for args in bad_invocations:
+            proc = subprocess.run([str(BIN)] + args, input="QUIT\n", text=True, capture_output=True, check=False)
+            self.assertNotEqual(proc.returncode, 0, f"Expected non-zero exit for {args}")
+            self.assertIn("ERROR", proc.stderr, f"Missing ERROR message for {args}")
+
+    def test_scatter_parallel_gather_and_wide_key_branch_coverage_vs_bruteforce(self):
+        """Regression for Round-1 F9: verify scatter_steps > 0, parallel_gather_steps > 0, and WideKey exact parity."""
+        # 1) Nonzero-field K_7 forces leave_cnt = 7 > 6 at the final step (scatter_steps > 0)
+        n_k7 = 7
+        rng = random.Random(777)
+        lin7 = [rng.randint(-8, 8) for _ in range(n_k7)]
+        edges7 = [(u, v, rng.randint(-6, 6) or 1) for u in range(n_k7) for v in range(u + 1, n_k7)]
+        opt7 = brute_force_opt(n_k7, lin7, edges7)
+        p7 = format_problem_budget(n_k7, lin7, edges7, mem_mib=128.0, time_s=5.0)
+        r7 = run_solver(p7, ["--ve-max-w", "0"])[0]
+        self.assertEqual(r7["status"], "OPTIMAL_DENSE_FDP")
+        self.assertGreater(r7["scatter_steps"], 0)
+        self.assertEqual(r7["obj"], opt7)
+
+        # 2) Nonzero-field K_14 has cur_sz >= 4096 during gather steps -> parallel_gather_steps > 0
+        n_k14 = 14
+        lin14 = [rng.randint(-8, 8) for _ in range(n_k14)]
+        edges14 = [(u, v, rng.randint(-5, 5) or 1) for u in range(n_k14) for v in range(u + 1, n_k14)]
+        opt14 = brute_force_opt(n_k14, lin14, edges14)
+        p14 = format_problem_budget(n_k14, lin14, edges14, mem_mib=128.0, time_s=10.0)
+        r14 = run_solver(p14, ["--ve-max-w", "0", "--threads", "4"])[0]
+        self.assertEqual(r14["status"], "OPTIMAL_DENSE_FDP")
+        self.assertGreater(r14["parallel_gather_steps"], 0)
+        self.assertEqual(r14["obj"], opt14)
+
+        # 3) --force-wide-key exercises WideKey forward DP vs brute force on non-zf and zf graphs
+        for zf in (False, True):
+            linw, edgesw = make_random_graph(11, 0.45, seed=911 + int(zf), zero_field=zf)
+            optw = brute_force_opt(11, linw, edgesw)
+            pw = format_problem_budget(11, linw, edgesw, mem_mib=128.0, time_s=5.0)
+            rw = run_solver(pw, ["--ve-max-w", "0", "--dense-max-eff-w", "0", "--wmb-wb", "3", "--force-wide-key"])[0]
+            self.assertEqual(rw["status"], "OPTIMAL_PRUNED_DP")
+            self.assertTrue(rw["used_wide_key"])
+            self.assertEqual(rw["obj"], optw)
+            self.assertEqual(rw["lb"], optw)
+
+    def test_unwritable_ckpt_dir_falls_back_gracefully_and_large_path_fast_timeout(self):
+        """Regression for Round-1 F1 & F7: bad --ckpt-dir falls back cleanly; large 25k path does not hang O(n^2)."""
+        lin, edges = make_random_graph(12, 0.40, seed=555, zero_field=False)
+        opt = brute_force_opt(12, lin, edges)
+        p = format_problem_budget(12, lin, edges, mem_mib=128.0, time_s=5.0)
+        res = run_solver(p, ["--ve-max-w", "0", "--force-ckpt", "--ckpt-dir", "/nonexistent_ckpt_dir_xyz_999"])[0]
+        self.assertEqual(res["status"], "OPTIMAL_PRUNED_DP")
+        self.assertEqual(res["obj"], opt)
+
+        # 25,000-vertex path with 0.05s budget must not hang in O(n^2) detect_thin_levels or frontier build
+        n_big = 25_000
+        lin_b, edges_b, _ = make_chain_graph(n_big)
+        pb = format_problem_budget(n_big, lin_b, edges_b, mem_mib=16.0, time_s=0.05)
+        rb = run_solver(pb, ["--ve-max-w", "0", "--dense-max-eff-w", "0"], timeout=10)[0]
+        self.assertIn(rb["status"], ("TIME_LIMIT", "MEM_LIMIT", "OPTIMAL_PRUNED_DP"))
+        self.assertIsNotNone(rb["obj"])
+        self.assertIsNotNone(rb["lb"])
+        self.assertLessEqual(rb["lb"], rb["obj"])
+
+    def test_legacy_problem_zero_width_preserved_vs_negative_auto(self):
+        """Regression for Round-1 F8: PROBLEM ve_max_w=0 disables Stage 3a; -1 auto-derives."""
+        lin, edges = make_random_graph(10, 0.35, seed=123, zero_field=False)
+        opt = brute_force_opt(10, lin, edges)
+        p_zero = format_problem(10, lin, edges, exact_int=1, ve_w=0, pruned_fw=-1, wmb_wb=-1, max_states=0, time_s=5.0)
+        r_zero = run_solver(p_zero)[0]
+        self.assertEqual(r_zero["ve_comps"], 0)
+        self.assertEqual(r_zero["obj"], opt)
+
+        p_auto = format_problem(10, lin, edges, exact_int=1, ve_w=-1, pruned_fw=-1, wmb_wb=-1, max_states=0, time_s=5.0)
+        r_auto = run_solver(p_auto)[0]
+        self.assertEqual(r_auto["status"], "OPTIMAL_EXACT_VE")
+        self.assertEqual(r_auto["ve_comps"], 1)
+        self.assertEqual(r_auto["obj"], opt)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

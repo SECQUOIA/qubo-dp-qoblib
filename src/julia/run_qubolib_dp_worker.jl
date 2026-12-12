@@ -190,9 +190,12 @@ function run_dp_call(
             "status" => (n == 0 ? "OPTIMAL_EMPTY" : "OPTIMAL_TRIVIAL"),
             "n" => n, "m" => 0, "n_comp" => 0, "n_iso" => n, "max_comp_n" => 0,
             "dg" => 0, "md_w" => 0, "mf_w" => 0, "fw" => 0, "is_thin" => false,
-            "zero_field" => true, "ve_comps" => 0, "pruned_comps" => 0,
+            "zero_field" => true, "ve_comps" => 0, "dense_comps" => 0, "pruned_comps" => 0,
             "bound_comps" => 0, "skip_comps" => 0, "peak_states" => 0,
             "dp_s" => 0.0, "wmb_s" => 0.0, "exact_int" => true,
+            "hit_mem_limit" => false, "hit_time_limit" => false,
+            "used_disk_ckpt" => false, "used_wide_key" => false,
+            "time_limit_s" => time_limit_s,
             "obj_dp" => val, "lb_dp" => val, "x_res" => zeros(Int, n),
         )
     end
@@ -207,8 +210,17 @@ function run_dp_call(
     end
     m = length(edges_nz)
 
-    # Write PROBLEM header + data to C++ worker
-    println(dp_in, "PROBLEM $n $m $(is_exact_int ? 1 : 0) $ve_max_w $pruned_max_fw $wmb_wb $max_states $time_limit_s")
+    # Write PROBLEM_BUDGET when all legacy width/state args are auto (<= 0),
+    # otherwise send PROBLEM (converting <= 0 individual fields to -1 auto sentinel).
+    if ve_max_w <= 0 && pruned_max_fw <= 0 && wmb_wb <= 0 && max_states <= 0
+        println(dp_in, "PROBLEM_BUDGET $n $m $(is_exact_int ? 1 : 0) 0 $time_limit_s")
+    else
+        ve_arg = ve_max_w <= 0 ? -1 : ve_max_w
+        fw_arg = pruned_max_fw <= 0 ? -1 : pruned_max_fw
+        wb_arg = wmb_wb <= 0 ? -1 : wmb_wb
+        ms_arg = max_states <= 0 ? 0 : max_states
+        println(dp_in, "PROBLEM $n $m $(is_exact_int ? 1 : 0) $ve_arg $fw_arg $wb_arg $ms_arg $time_limit_s")
+    end
     if is_exact_int
         for i in 1:n
             i > 1 && write(dp_in, ' ')
@@ -402,8 +414,11 @@ function main()
                             "n" => 0, "m" => 0, "n_comp" => 0, "n_iso" => 0, "max_comp_n" => 0,
                             "dg" => 0, "md_w" => 0, "mf_w" => 0, "fw" => 0,
                             "is_thin" => false, "zero_field" => true,
-                            "ve_comps" => 0, "pruned_comps" => 0, "bound_comps" => 0, "skip_comps" => 0,
+                            "ve_comps" => 0, "dense_comps" => 0, "pruned_comps" => 0, "bound_comps" => 0, "skip_comps" => 0,
                             "peak_states" => 0, "dp_s" => 0.0, "wmb_s" => 0.0,
+                            "hit_mem_limit" => false, "hit_time_limit" => false,
+                            "used_disk_ckpt" => false, "used_wide_key" => false,
+                            "time_limit_s" => dp_time_limit_s,
                             "exact_int" => true, "residual_exact" => prep.residual_exact,
                             "prep_s" => prep.t_prep, "total_s" => prep.t_prep,
                             "obj_dp" => Float64(v_exact), "lb_dp" => Float64(v_exact),

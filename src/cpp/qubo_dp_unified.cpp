@@ -12,12 +12,15 @@
 //   - Graceful MEM_LIMIT / TIME_LIMIT status reporting with best primal and certified dual bounds
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -26,6 +29,8 @@
 #include <queue>
 #include <sstream>
 #include <string>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 #include <unordered_map>
 #include <utility>
@@ -42,8 +47,35 @@ using u128 = __uint128_t;
 
 static constexpr i128 WMB_SCALE = 1024;
 static constexpr i64 INF64 = (1LL << 60);
+static constexpr i64 UNREACHABLE_DP = numeric_limits<i64>::max();
 static constexpr uint64_t STAGE4_BYTES_PER_STATE = 160ULL;
 static constexpr double DEFAULT_MEM_FRACTION = 0.60;
+static constexpr double MAX_MEM_LIMIT_MIB = 1.0e9; // ~1 PiB, safe below 2^64 / 2^20
+
+static string i128_to_string(i128 v) {
+    if (v == 0) return "0";
+    bool neg = (v < 0);
+    u128 mag = neg ? ((u128)(-(v + 1)) + 1) : (u128)v;
+    string s;
+    while (mag > 0) {
+        s.push_back(char('0' + (int)(mag % 10)));
+        mag /= 10;
+    }
+    if (neg) s.push_back('-');
+    reverse(s.begin(), s.end());
+    return s;
+}
+
+// Conservative downward-rounded binary64 addition for certified minimization lower bounds:
+// if (a + b) rounded upward (TwoSum residual err < 0), step down 1 ULP toward -infinity.
+static inline double add_down_f64(double a, double b) {
+    double s = a + b;
+    if (!isfinite(s)) return s;
+    double bv = s - a;
+    double err = (a - (s - bv)) + (b - bv);
+    if (err < 0.0) s = nextafter(s, -numeric_limits<double>::infinity());
+    return s;
+}
 
 struct Timer {
     chrono::steady_clock::time_point t0;
@@ -62,17 +94,49 @@ static bool read_u64_file(const string& path, uint64_t& out) {
     if (!f) return false;
     string tok;
     if (!(f >> tok)) return false;
-    if (tok == "max" || tok == "unlimited") return false;
+    if (tok == "max" || tok == "unlimited" || tok.empty() || tok[0] == '-') return false;
     try {
-        out = stoull(tok);
+        size_t pos = 0;
+        unsigned long long v = stoull(tok, &pos, 10);
+        if (pos != tok.size()) return false;
+        out = (uint64_t)v;
         return true;
     } catch (...) {
         return false;
     }
 }
 
-static uint64_t detect_available_mem_bytes() {
-    uint64_t avail_bytes = 0;
+static uint64_t read_stat_key_u64(const string& path, const string& key) {
+    ifstream f(path);
+    if (!f) return 0ULL;
+    string k;
+    uint64_t v = 0ULL;
+    while (f >> k >> v) {
+        if (k == key) return v;
+    }
+    return 0ULL;
+}
+
+struct DetectedMem {
+    uint64_t bytes = 512ULL << 20;
+    bool measured = false;
+    string source = "fallback";
+};
+
+static DetectedMem detect_available_mem_bytes_impl() {
+    DetectedMem dm;
+    uint64_t avail_bytes = 0ULL;
+    bool have_measurement = false;
+    string src = "fallback";
+
+    auto apply_cap = [&](uint64_t cap, const string& label) {
+        if (!have_measurement || cap < avail_bytes) {
+            avail_bytes = cap;
+            have_measurement = true;
+            src = label;
+        }
+    };
+
     {
         ifstream fin("/proc/meminfo");
         string line;
@@ -88,16 +152,18 @@ static uint64_t detect_available_mem_bytes() {
             }
         }
         uint64_t kb = (mem_avail_kb > 0) ? mem_avail_kb : mem_free_kb;
-        if (kb > 0) avail_bytes = kb * 1024ULL;
+        if (kb > 0) apply_cap(kb * 1024ULL, "proc_meminfo");
     }
 
-    // Check cgroup v2 memory limits (process-specific path from /proc/self/cgroup and root fallback)
+    // Walk ALL cgroup v2 ancestor directories from root down to process leaf
     auto apply_cgroup_v2 = [&](const string& base_dir) {
         uint64_t cg_max = 0, cg_cur = 0;
         if (read_u64_file(base_dir + "/memory.max", cg_max) && cg_max < (1ULL << 60)) {
             read_u64_file(base_dir + "/memory.current", cg_cur);
-            uint64_t cg_avail = (cg_max > cg_cur) ? (cg_max - cg_cur) : 0ULL;
-            avail_bytes = (avail_bytes == 0) ? cg_avail : min(avail_bytes, cg_avail);
+            uint64_t inactive_file = read_stat_key_u64(base_dir + "/memory.stat", "inactive_file");
+            uint64_t used = (cg_cur > inactive_file) ? (cg_cur - inactive_file) : 0ULL;
+            uint64_t cg_avail = (cg_max > used) ? (cg_max - used) : 0ULL;
+            apply_cap(cg_avail, "cgroup_v2");
         }
     };
     apply_cgroup_v2("/sys/fs/cgroup");
@@ -107,7 +173,20 @@ static uint64_t detect_available_mem_bytes() {
         while (getline(cg, line)) {
             if (line.rfind("0::", 0) == 0) {
                 string rel = line.substr(3);
-                if (!rel.empty() && rel != "/") apply_cgroup_v2("/sys/fs/cgroup" + rel);
+                while (!rel.empty() && (rel.back() == '\r' || rel.back() == '\n')) rel.pop_back();
+                if (!rel.empty() && rel != "/") {
+                    string cur = "/sys/fs/cgroup";
+                    size_t pos = 0;
+                    while (pos < rel.size()) {
+                        while (pos < rel.size() && rel[pos] == '/') ++pos;
+                        if (pos >= rel.size()) break;
+                        size_t nxt = rel.find('/', pos);
+                        if (nxt == string::npos) nxt = rel.size();
+                        cur += "/" + rel.substr(pos, nxt - pos);
+                        apply_cgroup_v2(cur);
+                        pos = nxt;
+                    }
+                }
             }
         }
     }
@@ -117,13 +196,28 @@ static uint64_t detect_available_mem_bytes() {
         uint64_t cg_lim = 0, cg_use = 0;
         if (read_u64_file("/sys/fs/cgroup/memory/memory.limit_in_bytes", cg_lim) && cg_lim < (1ULL << 60)) {
             read_u64_file("/sys/fs/cgroup/memory/memory.usage_in_bytes", cg_use);
-            uint64_t cg_avail = (cg_lim > cg_use) ? (cg_lim - cg_use) : 0ULL;
-            avail_bytes = (avail_bytes == 0) ? cg_avail : min(avail_bytes, cg_avail);
+            uint64_t inactive_file = read_stat_key_u64("/sys/fs/cgroup/memory/memory.stat", "total_inactive_file");
+            uint64_t used = (cg_use > inactive_file) ? (cg_use - inactive_file) : 0ULL;
+            uint64_t cg_avail = (cg_lim > used) ? (cg_lim - used) : 0ULL;
+            apply_cap(cg_avail, "cgroup_v1");
         }
     }
 
-    if (avail_bytes == 0) avail_bytes = 512ULL << 20;
-    return avail_bytes;
+    if (have_measurement) {
+        dm.bytes = avail_bytes;
+        dm.measured = true;
+        dm.source = src;
+    } else {
+        dm.bytes = 512ULL << 20;
+        dm.measured = false;
+        dm.source = "fallback";
+    }
+    return dm;
+}
+
+static const DetectedMem& get_startup_mem() {
+    static const DetectedMem cached = detect_available_mem_bytes_impl();
+    return cached;
 }
 
 static int floor_log2_u64(uint64_t x) {
@@ -132,24 +226,26 @@ static int floor_log2_u64(uint64_t x) {
 }
 
 struct CliConfig {
-    double mem_limit_mib = 0.0; // <= 0 => auto-detect available RAM * DEFAULT_MEM_FRACTION / workers
+    double mem_limit_mib = 0.0; // <= 0 => auto-detect startup available RAM * DEFAULT_MEM_FRACTION / workers
     bool mem_explicit = false;
     double time_limit_s = 6.0;
     bool time_explicit = false;
     int workers = 1;
     int threads = 1;
     string ckpt_dir;
-    // Explicit optional overrides (<= 0 means derive from mem/time budget)
+    // Explicit optional overrides (< 0 means derive from mem/time budget; >= 0 is explicit ceiling)
     int ve_max_w = -1;
     int dense_max_eff_w = -1;
     int pruned_max_fw = -1;
     int wmb_wb = -1;
     uint64_t max_states = 0;
-    bool force_ckpt = false; // testing/diagnostic knob to exercise disk checkpointing on small graphs
+    bool force_ckpt = false;     // testing/diagnostic knob to exercise disk checkpointing on small graphs
+    bool force_wide_key = false; // testing/diagnostic knob to exercise WideKey on small graphs
 };
 
 struct ActiveBudgets {
     double mem_limit_mib = 256.0;
+    string mem_source = "fallback";
     uint64_t mem_bytes = 256ULL << 20;
     uint64_t stage_mem_bytes = 204ULL << 20;
     double time_limit_s = 6.0;
@@ -182,70 +278,76 @@ static ActiveBudgets derive_active_budgets(
     double stdin_time_s
 ) {
     ActiveBudgets B;
-    if (prob_mem_mib > 0.0) {
-        B.mem_limit_mib = prob_mem_mib;
-    } else if (cfg.mem_explicit && cfg.mem_limit_mib > 0.0) {
-        B.mem_limit_mib = cfg.mem_limit_mib;
+    if (isfinite(prob_mem_mib) && prob_mem_mib > 0.0) {
+        B.mem_limit_mib = min(prob_mem_mib, MAX_MEM_LIMIT_MIB);
+        B.mem_source = "protocol";
+    } else if (cfg.mem_explicit && isfinite(cfg.mem_limit_mib) && cfg.mem_limit_mib > 0.0) {
+        B.mem_limit_mib = min(cfg.mem_limit_mib, MAX_MEM_LIMIT_MIB);
+        B.mem_source = "cli";
     } else {
-        uint64_t avail = detect_available_mem_bytes();
-        double avail_mib = (double)avail / (1024.0 * 1024.0);
-        B.mem_limit_mib = max(64.0, (avail_mib * DEFAULT_MEM_FRACTION) / (double)max(1, cfg.workers));
+        const DetectedMem& dm = get_startup_mem();
+        B.mem_source = dm.source;
+        double avail_mib = (double)dm.bytes / (1024.0 * 1024.0);
+        double per_worker_avail = avail_mib / (double)max(1, cfg.workers);
+        // Never exceed detected per-worker cgroup/host RAM; honor zero remaining cgroup capacity cleanly.
+        B.mem_limit_mib = min(per_worker_avail, per_worker_avail * DEFAULT_MEM_FRACTION);
+        B.mem_limit_mib = min(B.mem_limit_mib, MAX_MEM_LIMIT_MIB);
     }
-    B.mem_bytes = max<uint64_t>(262144ULL, (uint64_t)(B.mem_limit_mib * 1024.0 * 1024.0));
-    B.stage_mem_bytes = max<uint64_t>(131072ULL, (B.mem_bytes * 8ULL) / 10ULL);
+    B.mem_bytes = (B.mem_limit_mib > 0.0) ? (uint64_t)floor(B.mem_limit_mib * 1024.0 * 1024.0) : 0ULL;
+    B.stage_mem_bytes = (B.mem_bytes / 10ULL) * 8ULL;
     B.ve_mem_bytes = B.stage_mem_bytes;
     B.dense_mem_bytes = B.stage_mem_bytes;
     B.stage4_mem_bytes = B.stage_mem_bytes;
 
-    // Time budget: explicit CLI --time-limit-s overrides default when stdin <= 0;
-    // positive per-problem stdin time_limit_s overrides unless stdin <= 0.
-    if (stdin_time_s > 0.0) B.time_limit_s = stdin_time_s;
-    else B.time_limit_s = max(0.01, cfg.time_limit_s);
+    // Time budget: positive finite per-problem stdin time_limit_s overrides CLI default.
+    if (isfinite(stdin_time_s) && stdin_time_s > 0.0) B.time_limit_s = min(stdin_time_s, 1.0e9);
+    else B.time_limit_s = min(max(1e-4, cfg.time_limit_s), 1.0e9);
 
     // Stage 2 ordering budgets scaled from time_limit_s
-    double ord_total = min(max(0.05, 0.25 * B.time_limit_s), 0.40 * B.time_limit_s);
+    double ord_total = min(max(0.01, 0.25 * B.time_limit_s), 0.40 * B.time_limit_s);
     B.ord_md_time_s = 0.40 * ord_total;
     B.ord_mf_time_s = 0.45 * ord_total;
     B.ord_rcm_time_s = 0.15 * ord_total;
 
     // Stage 3a (VE): 25 bytes/entry peak (s0, s1, new_tab = 24B + 1B traceback)
-    uint64_t ve_entries_cap = max<uint64_t>(1ULL, B.ve_mem_bytes / 25ULL);
-    int ve_mem_w = min(34, floor_log2_u64(ve_entries_cap));
+    uint64_t ve_entries_cap = B.ve_mem_bytes / 25ULL;
+    int ve_mem_w = (ve_entries_cap == 0ULL) ? -1 : min(34, floor_log2_u64(ve_entries_cap));
     if (cfg.ve_max_w >= 0) {
-        B.ve_max_w = min(cfg.ve_max_w, ve_mem_w);
-        B.ve_mem_capped = (cfg.ve_max_w >= ve_mem_w);
-    } else if (stdin_ve_w > 0) {
-        B.ve_max_w = min(stdin_ve_w, ve_mem_w);
-        B.ve_mem_capped = (stdin_ve_w >= ve_mem_w);
+        B.ve_max_w = (ve_mem_w < 0) ? -1 : min(cfg.ve_max_w, ve_mem_w);
+        B.ve_mem_capped = (ve_mem_w < 0) || (cfg.ve_max_w >= ve_mem_w);
+    } else if (stdin_ve_w >= 0) {
+        B.ve_max_w = (ve_mem_w < 0) ? -1 : min(stdin_ve_w, ve_mem_w);
+        B.ve_mem_capped = (ve_mem_w < 0) || (stdin_ve_w >= ve_mem_w);
     } else {
         B.ve_max_w = ve_mem_w;
         B.ve_mem_capped = true;
     }
 
     // Stage 3b (Dense FDP): 2 tables of i64 (16B) + >=1B traceback + overhead (~24B/state)
-    uint64_t dense_states_cap = max<uint64_t>(1ULL, B.dense_mem_bytes / 24ULL);
-    int dense_mem_eff_w = min(34, floor_log2_u64(dense_states_cap));
+    uint64_t dense_states_cap = B.dense_mem_bytes / 24ULL;
+    int dense_mem_eff_w = (dense_states_cap == 0ULL) ? -1 : min(34, floor_log2_u64(dense_states_cap));
     if (cfg.dense_max_eff_w >= 0) {
-        B.dense_max_eff_w = min(cfg.dense_max_eff_w, dense_mem_eff_w);
-        B.dense_mem_capped = (cfg.dense_max_eff_w >= dense_mem_eff_w);
+        B.dense_max_eff_w = (dense_mem_eff_w < 0) ? -1 : min(cfg.dense_max_eff_w, dense_mem_eff_w);
+        B.dense_mem_capped = (dense_mem_eff_w < 0) || (cfg.dense_max_eff_w >= dense_mem_eff_w);
     } else {
         B.dense_max_eff_w = dense_mem_eff_w;
         B.dense_mem_capped = true;
     }
 
-    // Stage 4 (Pruned sparse FDP): derive max_states from stage4_mem_bytes / STAGE4_BYTES_PER_STATE
-    uint64_t mem_states_cap = max<uint64_t>(64ULL, B.stage4_mem_bytes / STAGE4_BYTES_PER_STATE);
+    // Stage 4 (Pruned sparse FDP): derive max_states capped strictly below INT32_MAX
+    constexpr uint64_t MAX_I32_STATES = (uint64_t)numeric_limits<int32_t>::max() - 1ULL;
+    uint64_t mem_states_cap = min<uint64_t>(MAX_I32_STATES, B.stage4_mem_bytes / STAGE4_BYTES_PER_STATE);
     uint64_t ms_ovr = (cfg.max_states > 0) ? cfg.max_states : stdin_max_states;
-    B.max_states = (ms_ovr > 0) ? min(ms_ovr, mem_states_cap) : mem_states_cap;
+    B.max_states = (ms_ovr > 0) ? min<uint64_t>({ms_ovr, mem_states_cap, MAX_I32_STATES}) : mem_states_cap;
 
     // Stage 4 WMB width W_b: bounded by memory (32 * 2^wb bytes per mini-bucket) and time
-    uint64_t wmb_budget = max<uint64_t>(65536ULL, B.stage4_mem_bytes / 4ULL);
-    int wb_mem_hard = 4;
-    for (int w = 4; w <= 20; ++w) {
+    uint64_t wmb_budget = B.stage4_mem_bytes / 4ULL;
+    int wb_mem_hard = 2;
+    for (int w = 2; w <= 20; ++w) {
         if ((32ULL << w) <= wmb_budget / 8ULL) wb_mem_hard = w;
         else break;
     }
-    int wb_ovr = (cfg.wmb_wb > 0) ? cfg.wmb_wb : stdin_wmb_wb;
+    int wb_ovr = (cfg.wmb_wb > 0) ? cfg.wmb_wb : ((stdin_wmb_wb > 0) ? stdin_wmb_wb : 0);
     if (wb_ovr > 0) {
         B.wmb_wb = min(wb_ovr, wb_mem_hard);
         B.wmb_wb_explicit = true;
@@ -255,11 +357,11 @@ static ActiveBudgets derive_active_budgets(
         B.wmb_wb_explicit = false;
     }
 
-    // Stage 4 max frontier width: unbounded by default (WideKey handles fw > 126; memory & time budgets govern)
+    // Stage 4 max frontier width: unbounded by default (< 0); >= 0 is explicit ceiling
     if (cfg.pruned_max_fw >= 0) {
         B.pruned_max_fw = cfg.pruned_max_fw;
         B.pruned_fw_explicit = true;
-    } else if (stdin_pruned_fw > 0) {
+    } else if (stdin_pruned_fw >= 0) {
         B.pruned_max_fw = stdin_pruned_fw;
         B.pruned_fw_explicit = true;
     } else {
@@ -533,8 +635,16 @@ static ElimPlan compute_elim_order(int n, const vector<vector<int>>& adj, bool u
     return plan;
 }
 
-static bool detect_thin_levels(int n, const vector<vector<int>>& adj, vector<int>& out_order, int& out_fw) {
+static bool detect_thin_levels(
+    int n,
+    const vector<vector<int>>& adj,
+    vector<int>& out_order,
+    int& out_fw,
+    double time_limit_s,
+    const Timer& timer
+) {
     if (n <= 1) return false;
+    if (timer.elapsed() > time_limit_s) return false;
     int mindeg = n + 1;
     for (int i = 0; i < n; ++i) mindeg = min(mindeg, (int)adj[i].size());
     vector<int> vmin;
@@ -556,16 +666,19 @@ static bool detect_thin_levels(int n, const vector<vector<int>>& adj, vector<int
 
     int d = vmin[0];
     vector<int> dd = bfs_dist({d});
+    if (timer.elapsed() > time_limit_s) return false;
     int e = d, best_de = -1;
     for (int v : vmin) {
         if (dd[v] > best_de) { best_de = dd[v]; e = v; }
     }
     vector<int> de = bfs_dist({e});
+    if (timer.elapsed() > time_limit_s) return false;
     vector<int> S;
     for (int v : vmin) if (dd[v] < de[v]) S.push_back(v);
     if (S.empty()) S.push_back(d);
 
     vector<int> lvl = bfs_dist(S);
+    if (timer.elapsed() > time_limit_s) return false;
     int max_lvl = 0;
     for (int i = 0; i < n; ++i) {
         if (lvl[i] < 0) return false;
@@ -590,15 +703,18 @@ static bool detect_thin_levels(int n, const vector<vector<int>>& adj, vector<int
     out_order.reserve(n);
     for (int v : levels[0]) out_order.push_back(v);
 
+    // Reusable O(n) workspaces hoisted out of the level loop (reset only slot_verts per level -> O(n+m) total!)
+    vector<int> in_slot(n, 0);
+    vector<char> vis(n, 0);
     for (int t = 0; t < max_lvl; ++t) {
-        vector<int> in_slot(n, 0);
+        if ((t & 255) == 0 && timer.elapsed() > time_limit_s) return false;
         for (int v : levels[t]) in_slot[v] = 1;
         for (int v : levels[t + 1]) in_slot[v] = 2;
 
-        vector<char> vis(n, 0);
         struct Comp { int surplus; int min_id; vector<int> next_verts; };
         vector<Comp> comps;
         vector<int> slot_verts;
+        slot_verts.reserve(levels[t].size() + levels[t + 1].size());
         slot_verts.insert(slot_verts.end(), levels[t].begin(), levels[t].end());
         slot_verts.insert(slot_verts.end(), levels[t + 1].begin(), levels[t + 1].end());
 
@@ -648,6 +764,7 @@ static bool detect_thin_levels(int n, const vector<vector<int>>& adj, vector<int
             return a.min_id < b.min_id;
         });
         for (const auto& c : comps) for (int v : c.next_verts) out_order.push_back(v);
+        for (int v : slot_verts) { in_slot[v] = 0; vis[v] = 0; }
     }
     if ((int)out_order.size() != n) return false;
     out_fw = compute_frontier_width(n, adj, out_order);
@@ -707,6 +824,10 @@ struct ExactVEResult {
     bool hit_time_limit = false;
     bool used_disk_ckpt = false;
     int ckpt_block_B = 0;
+    bool has_certified_opt_lb = false;
+    i128 certified_opt_lb = 0;
+    uint64_t scatter_steps = 0;
+    uint64_t parallel_gather_steps = 0;
     Val opt = 0;
     vector<int> x;
     uint64_t peak_entries = 0;
@@ -727,6 +848,15 @@ static ExactVEResult<Val> run_exact_ve(
         vector<int> vars;
         vector<Val> tab;
     };
+
+    // Preflight initial factor, scope, and bucket storage against mem_budget_bytes before allocating!
+    uint64_t init_factors_est = (uint64_t)n + (uint64_t)edges.size();
+    uint64_t init_bytes_est = init_factors_est * (sizeof(Factor) + 4ULL * sizeof(Val) + 32ULL)
+                            + (uint64_t)n * (sizeof(vector<int>) + 16ULL);
+    if (init_bytes_est >= mem_budget_bytes) {
+        res.hit_mem_limit = true;
+        return res;
+    }
 
     vector<Factor> factors;
     factors.reserve(n + edges.size());
@@ -786,7 +916,7 @@ static ExactVEResult<Val> run_exact_ve(
         int k = (int)scope.size();
         if (k >= 60) { res.hit_mem_limit = true; return res; }
         uint64_t sz = 1ULL << k;
-        uint64_t live_bytes = live_entries * sizeof(Val);
+        uint64_t live_bytes = live_entries * sizeof(Val) + (uint64_t)factors.size() * (sizeof(Factor) + 16ULL);
         if (live_bytes + cum_tb_bytes >= mem_budget_bytes ||
             sz > (mem_budget_bytes - live_bytes - cum_tb_bytes) / BYTES_PER_STEP_ENTRY) {
             res.hit_mem_limit = true;
@@ -823,7 +953,13 @@ static ExactVEResult<Val> run_exact_ve(
             int vb = fm.v_bit;
             if (d_other == 0) {
                 Val c0 = tab[0], c1 = tab[1];
-                for (uint64_t m = 0; m < sz; ++m) { s0[m] += c0; s1[m] += c1; }
+                for (uint64_t m = 0; m < sz; ++m) {
+                    if ((m & 131071ULL) == 0 && timer.elapsed() > time_limit_s) {
+                        res.hit_time_limit = true;
+                        return res;
+                    }
+                    s0[m] += c0; s1[m] += c1;
+                }
             } else if (d_other == 1) {
                 int b0 = fm.scope_bits[0];
                 int i00 = 0, i01 = (vb == 0) ? 2 : 1;
@@ -831,6 +967,10 @@ static ExactVEResult<Val> run_exact_ve(
                 Val t00 = tab[i00], t01 = tab[i01], t10 = tab[i10], t11 = tab[i11];
                 uint64_t bit0 = (1ULL << b0);
                 for (uint64_t m = 0; m < sz; ++m) {
+                    if ((m & 131071ULL) == 0 && timer.elapsed() > time_limit_s) {
+                        res.hit_time_limit = true;
+                        return res;
+                    }
                     if (m & bit0) { s0[m] += t01; s1[m] += t11; }
                     else          { s0[m] += t00; s1[m] += t10; }
                 }
@@ -869,6 +1009,10 @@ static ExactVEResult<Val> run_exact_ve(
         vector<Val> new_tab(sz);
         vector<uint8_t> ch(sz);
         for (uint64_t m = 0; m < sz; ++m) {
+            if ((m & 131071ULL) == 0 && timer.elapsed() > time_limit_s) {
+                res.hit_time_limit = true;
+                return res;
+            }
             if (s1[m] < s0[m]) { new_tab[m] = s1[m]; ch[m] = 1; }
             else               { new_tab[m] = s0[m]; ch[m] = 0; }
         }
@@ -1001,8 +1145,14 @@ static bool run_dense_step_gather(
 
     if (timer.elapsed() > time_limit_s) { hit_time = true; return false; }
 
+    atomic<bool> timed_out{false};
     #pragma omp parallel for schedule(static) if(cur_sz >= 4096)
     for (size_t cidx = 0; cidx < cur_sz; ++cidx) {
+        if (timed_out.load(memory_order_relaxed)) continue;
+        if ((cidx & 65535ULL) == 0 && timer.elapsed() > time_limit_s) {
+            timed_out.store(true, memory_order_relaxed);
+            continue;
+        }
         uint64_t base_pm = pmask_lo[cidx & LO_MASK] | pmask_hi[cidx >> LO_BITS];
         int s_from_cur = 0;
         if (s_cbit >= 0) {
@@ -1010,7 +1160,7 @@ static bool run_dense_step_gather(
             else        s_from_cur = (int)((cidx >> s_cbit) & 1ULL);
         }
 
-        i64 best_g = INF64;
+        i64 best_g = UNREACHABLE_DP;
         uint8_t best_lb = 0;
 
         for (int lbits = 0; lbits < n_lv_states; ++lbits) {
@@ -1028,7 +1178,7 @@ static bool run_dense_step_gather(
             }
 
             i64 g = prev_ptr[pidx];
-            if (g >= INF64 / 2) continue;
+            if (g == UNREACHABLE_DP) continue;
             if (zero_field_sym) {
                 for (int k = 0; k < n_inc; ++k) {
                     int bu = (int)((pm >> inc_ob_ptr[k]) & 1ULL);
@@ -1040,7 +1190,7 @@ static bool run_dense_step_gather(
                     if ((pm >> inc_ob_ptr[k]) & 1ULL) g += inc_w_ptr[k];
                 }
             }
-            if (g < best_g) {
+            if (best_g == UNREACHABLE_DP || g < best_g) {
                 best_g = g;
                 best_lb = (uint8_t)lbits;
             }
@@ -1049,7 +1199,7 @@ static bool run_dense_step_gather(
         if (tb_ptr) tb_ptr[cidx] = best_lb;
     }
 
-    if (timer.elapsed() > time_limit_s) { hit_time = true; return false; }
+    if (timed_out.load(memory_order_relaxed) || timer.elapsed() > time_limit_s) { hit_time = true; return false; }
     return true;
 }
 
@@ -1075,7 +1225,7 @@ static bool run_dense_step_scatter(
     const bool zf_prev = (zero_field_sym && prev_w > 0);
     const bool zf_cur = (zero_field_sym && cur_w > 0);
 
-    dp_cur.assign(cur_sz, INF64);
+    dp_cur.assign(cur_sz, UNREACHABLE_DP);
     out_tb.is_gather = false;
     if (record_tb && leave_cnt > 0) {
         size_t total_bits = cur_sz * (size_t)leave_cnt;
@@ -1137,7 +1287,7 @@ static bool run_dense_step_scatter(
     for (size_t pidx = 0; pidx < prev_sz; ++pidx) {
         if ((pidx & 65535ULL) == 0 && timer.elapsed() > time_limit_s) { hit_time = true; return false; }
         i64 g0 = dp_prev[pidx];
-        if (g0 >= INF64 / 2) continue;
+        if (g0 == UNREACHABLE_DP) continue;
         uint64_t pmask = zf_prev ? ((uint64_t)pidx << 1) : (uint64_t)pidx;
         uint64_t plo = pmask & LO_MASK;
         uint64_t phi = pmask >> LO_BITS;
@@ -1174,7 +1324,7 @@ static bool run_dense_step_scatter(
                 cidx = (size_t)cmask;
             }
 
-            if (ng < dp_cur[cidx]) {
+            if (dp_cur[cidx] == UNREACHABLE_DP || ng < dp_cur[cidx]) {
                 dp_cur[cidx] = ng;
                 if (record_tb && leave_cnt > 0) {
                     size_t bit_off = cidx * (size_t)leave_cnt;
@@ -1190,6 +1340,125 @@ static bool run_dense_step_scatter(
     return true;
 }
 
+// Compute sum(|frontier|) in O(n) via difference array, preflight memory, and build
+// frontiers incrementally in O(n * fw) with periodic deadline checks (never O(n^2)!).
+static bool build_frontiers_budgeted(
+    int n,
+    const vector<int>& last_nbr,
+    uint64_t bytes_per_entry,
+    uint64_t fixed_per_stage_bytes,
+    uint64_t mem_budget_bytes,
+    double time_limit_s,
+    const Timer& timer,
+    vector<vector<int>>& out_active,
+    int& out_max_w,
+    uint64_t& out_sum_fw,
+    bool& hit_mem,
+    bool& hit_time
+) {
+    out_active.clear();
+    out_max_w = 0;
+    out_sum_fw = 0;
+    if (timer.elapsed() > time_limit_s) { hit_time = true; return false; }
+
+    vector<int> diff(n + 1, 0);
+    for (int j = 0; j < n; ++j) {
+        if (last_nbr[j] > j) {
+            diff[j] += 1;
+            diff[last_nbr[j]] -= 1;
+        }
+    }
+    uint64_t sum_fw = 0;
+    int cur_w = 0, max_w = 0;
+    for (int s = 0; s < n; ++s) {
+        cur_w += diff[s];
+        if (cur_w > max_w) max_w = cur_w;
+        sum_fw += (uint64_t)cur_w;
+    }
+    out_max_w = max_w;
+    out_sum_fw = sum_fw;
+
+    uint64_t fixed_total = (uint64_t)n * fixed_per_stage_bytes;
+    if (fixed_total >= mem_budget_bytes ||
+        sum_fw > (mem_budget_bytes - fixed_total) / max<uint64_t>(1ULL, bytes_per_entry)) {
+        hit_mem = true;
+        return false;
+    }
+
+    vector<vector<int>> expire_at(n);
+    for (int j = 0; j < n; ++j) {
+        if (last_nbr[j] > j) expire_at[last_nbr[j]].push_back(j);
+    }
+
+    out_active.resize(n);
+    vector<int> cur_list;
+    cur_list.reserve(max_w + 1);
+    vector<char> expired(n, 0);
+    for (int s = 0; s < n; ++s) {
+        if ((s & 255) == 0 && timer.elapsed() > time_limit_s) {
+            out_active.clear();
+            hit_time = true;
+            return false;
+        }
+        if (last_nbr[s] > s) cur_list.push_back(s);
+        if (!expire_at[s].empty()) {
+            for (int v : expire_at[s]) expired[v] = 1;
+            size_t wr = 0;
+            for (size_t rd = 0; rd < cur_list.size(); ++rd) {
+                if (!expired[cur_list[rd]]) cur_list[wr++] = cur_list[rd];
+            }
+            cur_list.resize(wr);
+            for (int v : expire_at[s]) expired[v] = 0;
+        }
+        out_active[s] = cur_list;
+    }
+    return true;
+}
+
+static bool write_all_fd(int fd, const void* buf, size_t nbytes) {
+    const uint8_t* p = static_cast<const uint8_t*>(buf);
+    size_t off = 0;
+    while (off < nbytes) {
+        ssize_t w = ::write(fd, p + off, nbytes - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (w == 0) return false;
+        off += (size_t)w;
+    }
+    return true;
+}
+
+static bool read_all_fd(int fd, void* buf, size_t nbytes) {
+    uint8_t* p = static_cast<uint8_t*>(buf);
+    size_t off = 0;
+    while (off < nbytes) {
+        ssize_t r = ::read(fd, p + off, nbytes - off);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (r == 0) return false;
+        off += (size_t)r;
+    }
+    return true;
+}
+
+struct CkptDirGuard {
+    string dir_path;
+    vector<string> files;
+    void cleanup() {
+        for (const auto& fp : files) ::unlink(fp.c_str());
+        files.clear();
+        if (!dir_path.empty()) {
+            ::rmdir(dir_path.c_str());
+            dir_path.clear();
+        }
+    }
+    ~CkptDirGuard() { cleanup(); }
+};
+
 static ExactVEResult<i64> run_exact_dense_frontier_dp(
     int n,
     const vector<i64>& lin_orig,
@@ -1204,6 +1473,7 @@ static ExactVEResult<i64> run_exact_dense_frontier_dp(
     bool force_ckpt
 ) {
     ExactVEResult<i64> res;
+    if (timer.elapsed() > time_limit_s) { res.hit_time_limit = true; return res; }
     vector<int> pos_of(n);
     for (int p = 0; p < n; ++p) pos_of[order[p]] = p;
 
@@ -1221,20 +1491,32 @@ static ExactVEResult<i64> run_exact_dense_frontier_dp(
         last_nbr[pu] = max(last_nbr[pu], pv);
     }
 
-    vector<vector<int>> active(n);
+    // Preflight frontier & DenseStageInfo memory BEFORE allocating (O(n) diff array + O(n*fw) build)
+    vector<vector<int>> active;
     int max_w = 0;
-    for (int s = 0; s < n; ++s) {
-        for (int j = 0; j <= s; ++j) if (last_nbr[j] > s) active[s].push_back(j);
-        max_w = max(max_w, (int)active[s].size());
+    uint64_t sum_fw = 0;
+    const uint64_t stage_fixed_bytes = sizeof(DenseStageInfo) + 64ULL;
+    if (!build_frontiers_budgeted(
+            n, last_nbr, 24ULL, stage_fixed_bytes, mem_budget_bytes, time_limit_s, timer,
+            active, max_w, sum_fw, res.hit_mem_limit, res.hit_time_limit)) {
+        return res;
     }
     if (max_w > 60) { res.hit_mem_limit = true; return res; }
     int eff_w = zero_field_sym ? max(0, max_w - 1) : max_w;
     if (eff_w > max_eff_w) { res.hit_mem_limit = true; return res; }
+    uint64_t stages_overhead_bytes = (uint64_t)n * stage_fixed_bytes + sum_fw * 24ULL;
+    uint64_t max_states = 1ULL << eff_w;
+    uint64_t dp_pair_bytes = 2ULL * max_states * sizeof(i64);
+    if (stages_overhead_bytes >= mem_budget_bytes || dp_pair_bytes > mem_budget_bytes - stages_overhead_bytes) {
+        res.hit_mem_limit = true;
+        return res;
+    }
 
     vector<DenseStageInfo> stages(n);
     uint64_t total_tb_bytes = 0;
     uint64_t max_stage_tb_bytes = 0;
     for (int s = 0; s < n; ++s) {
+        if ((s & 255) == 0 && timer.elapsed() > time_limit_s) { res.hit_time_limit = true; return res; }
         DenseStageInfo& st = stages[s];
         st.prev_f = (s > 0) ? active[s - 1] : vector<int>{};
         st.cur_f = active[s];
@@ -1281,14 +1563,15 @@ static ExactVEResult<i64> run_exact_dense_frontier_dp(
         total_tb_bytes += st_tb;
         max_stage_tb_bytes = max(max_stage_tb_bytes, st_tb);
     }
+    // Release duplicate `active` storage now that `stages` owns prev_f/cur_f
+    active.clear();
+    active.shrink_to_fit();
 
-    uint64_t max_states = 1ULL << eff_w;
-    uint64_t dp_pair_bytes = 2ULL * max_states * sizeof(i64);
-    if (dp_pair_bytes + max_stage_tb_bytes > mem_budget_bytes) {
+    if (stages_overhead_bytes + dp_pair_bytes + max_stage_tb_bytes > mem_budget_bytes) {
         res.hit_mem_limit = true;
         return res;
     }
-    uint64_t tb_ram_budget = mem_budget_bytes - dp_pair_bytes;
+    uint64_t tb_ram_budget = mem_budget_bytes - dp_pair_bytes - stages_overhead_bytes;
     bool use_disk_ckpt = force_ckpt || (total_tb_bytes > tb_ram_budget);
 
     i128 K_spin = 0;
@@ -1299,9 +1582,16 @@ static ExactVEResult<i64> run_exact_dense_frontier_dp(
 
     auto run_step = [&](int s, const vector<i64>& dp_p, vector<i64>& dp_c, bool rec_tb, DenseStageTrace& tr) -> bool {
         bool hit_t = false;
-        bool ok = stages[s].use_gather
-            ? run_dense_step_gather(s, stages[s], zero_field_sym, dp_p, dp_c, rec_tb, tr, time_limit_s, timer, hit_t)
-            : run_dense_step_scatter(s, stages[s], zero_field_sym, dp_p, dp_c, rec_tb, tr, time_limit_s, timer, hit_t);
+        bool ok = false;
+        if (stages[s].use_gather) {
+            int cw = (int)stages[s].cur_f.size();
+            int ce = (zero_field_sym && cw > 0) ? (cw - 1) : cw;
+            if ((1ULL << ce) >= 4096ULL) ++res.parallel_gather_steps;
+            ok = run_dense_step_gather(s, stages[s], zero_field_sym, dp_p, dp_c, rec_tb, tr, time_limit_s, timer, hit_t);
+        } else {
+            ++res.scatter_steps;
+            ok = run_dense_step_scatter(s, stages[s], zero_field_sym, dp_p, dp_c, rec_tb, tr, time_limit_s, timer, hit_t);
+        }
         if (hit_t) res.hit_time_limit = true;
         return ok;
     };
@@ -1358,34 +1648,63 @@ static ExactVEResult<i64> run_exact_dense_frontier_dp(
         for (int s = n - 1; s >= 0; --s) traceback_stage(s, traces[s], xp);
     } else {
         // Two-level disk-checkpointed traceback: memory scales as O(block_B * 2^eff_w) <= mem_budget_bytes
-        int block_B = (int)max<uint64_t>(1ULL, min<uint64_t>(64ULL, tb_ram_budget / max<uint64_t>(1ULL, max_stage_tb_bytes)));
+        uint64_t max_b_ram = max<uint64_t>(1ULL, tb_ram_budget / max<uint64_t>(1ULL, max_stage_tb_bytes));
+        uint64_t sqrt_n = (uint64_t)max(1, (int)ceil(sqrt((double)max(1, n))));
+        uint64_t target_b = max<uint64_t>(64ULL, sqrt_n);
+        int block_B = (int)max<uint64_t>(1ULL, min<uint64_t>({(uint64_t)n, target_b, max_b_ram}));
         if (force_ckpt && n >= 4) block_B = min(block_B, max(1, n / 3));
         res.used_disk_ckpt = true;
         res.ckpt_block_B = block_B;
 
+        // Create private 0700 per-run directory via mkdtemp and clean up automatically via RAII
+        CkptDirGuard ckpt_guard;
+        string tmpl = ckpt_dir + "/qubo_dp_ckpt_XXXXXX";
+        vector<char> tmpl_buf(tmpl.begin(), tmpl.end());
+        tmpl_buf.push_back('\0');
+        char* mk = ::mkdtemp(tmpl_buf.data());
+        if (!mk) {
+            cerr << "WARNING: Failed to create private checkpoint dir under " << ckpt_dir << "\n";
+            res.hit_mem_limit = true;
+            return res;
+        }
+        ckpt_guard.dir_path = string(mk);
+
+        // Preflight estimated total checkpoint disk footprint against filesystem available space
+        uint64_t est_ckpt_bytes = 0;
+        for (int s = 0; s < n; s += block_B) {
+            int pw = (s > 0) ? (int)stages[s - 1].cur_f.size() : 0;
+            int pe = (zero_field_sym && pw > 0) ? (pw - 1) : pw;
+            uint64_t psz = (s == 0) ? 1ULL : (1ULL << pe);
+            est_ckpt_bytes += sizeof(uint64_t) + psz * sizeof(i64);
+        }
+        struct statvfs svfs {};
+        if (::statvfs(ckpt_guard.dir_path.c_str(), &svfs) == 0) {
+            uint64_t avail_disk = (uint64_t)svfs.f_bavail * (uint64_t)svfs.f_frsize;
+            if (est_ckpt_bytes > (avail_disk / 10ULL) * 9ULL) {
+                cerr << "WARNING: Estimated checkpoint disk usage (" << est_ckpt_bytes
+                     << " B) exceeds available space (" << avail_disk << " B)\n";
+                res.hit_mem_limit = true;
+                return res;
+            }
+        }
+
         vector<int> ckpt_steps;
         vector<string> ckpt_files;
         vector<size_t> ckpt_sizes;
-        const long long run_pid = (long long)getpid();
-        static uint64_t run_seq = 0;
-        const long long run_nonce = (long long)chrono::steady_clock::now().time_since_epoch().count() + (long long)(++run_seq);
-
-        auto cleanup_ckpts = [&]() {
-            for (const auto& fp : ckpt_files) remove(fp.c_str());
-            ckpt_files.clear();
-        };
 
         auto write_ckpt = [&](int step_idx, const vector<i64>& vec) -> bool {
-            string fp = ckpt_dir + "/qubo_dp_ckpt_" + to_string(run_pid) + "_" + to_string(run_nonce) + "_" + to_string(step_idx) + ".bin";
-            ofstream fout(fp, ios::binary | ios::trunc);
-            if (!fout) return false;
+            string fp = ckpt_guard.dir_path + "/step_" + to_string(step_idx) + ".bin";
+            int fd = ::open(fp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+            if (fd < 0) return false;
+            ckpt_guard.files.push_back(fp);
             uint64_t sz = vec.size();
-            fout.write(reinterpret_cast<const char*>(&sz), sizeof(sz));
-            if (sz > 0) fout.write(reinterpret_cast<const char*>(vec.data()), (streamsize)(sz * sizeof(i64)));
-            fout.flush();
-            if (!fout) { fout.close(); remove(fp.c_str()); return false; }
-            fout.close();
-            if (!fout) { remove(fp.c_str()); return false; }
+            bool ok = write_all_fd(fd, &sz, sizeof(sz));
+            if (ok && sz > 0) ok = write_all_fd(fd, vec.data(), (size_t)sz * sizeof(i64));
+            if (::close(fd) != 0) ok = false;
+            if (!ok) {
+                ::unlink(fp.c_str());
+                return false;
+            }
             ckpt_steps.push_back(step_idx);
             ckpt_files.push_back(fp);
             ckpt_sizes.push_back((size_t)sz);
@@ -1393,34 +1712,45 @@ static ExactVEResult<i64> run_exact_dense_frontier_dp(
         };
 
         auto read_ckpt = [&](const string& fp, size_t expected_sz, vector<i64>& vec) -> bool {
-            ifstream f(fp, ios::binary);
-            if (!f) return false;
+            int fd = ::open(fp.c_str(), O_RDONLY | O_NOFOLLOW);
+            if (fd < 0) return false;
             uint64_t sz = 0;
-            f.read(reinterpret_cast<char*>(&sz), sizeof(sz));
-            if (!f || sz != expected_sz) return false;
-            vec.resize((size_t)sz);
-            if (sz > 0) {
-                f.read(reinterpret_cast<char*>(vec.data()), (streamsize)(sz * sizeof(i64)));
-                if (!f) return false;
+            bool ok = read_all_fd(fd, &sz, sizeof(sz)) && (sz == expected_sz);
+            if (ok) {
+                vec.resize((size_t)sz);
+                if (sz > 0) ok = read_all_fd(fd, vec.data(), (size_t)sz * sizeof(i64));
             }
-            return true;
+            ::close(fd);
+            return ok;
         };
 
         DenseStageTrace dummy_tb;
         for (int s = 0; s < n; ++s) {
             if (s % block_B == 0) {
                 if (!write_ckpt(s, dp_prev)) {
-                    cerr << "WARNING: Failed to write checkpoint in " << ckpt_dir << " at step " << s << "\n";
-                    cleanup_ckpts();
+                    cerr << "WARNING: Failed to write checkpoint in " << ckpt_guard.dir_path << " at step " << s << "\n";
                     res.hit_mem_limit = true;
                     return res;
                 }
             }
-            if (!run_step(s, dp_prev, dp_cur, false, dummy_tb)) { cleanup_ckpts(); return res; }
+            if (!run_step(s, dp_prev, dp_cur, false, dummy_tb)) return res;
             res.peak_entries = max<uint64_t>(res.peak_entries, dp_cur.size());
             dp_prev.swap(dp_cur);
         }
         final_dp0 = dp_prev[0];
+        // Preserve already-certified exact optimum before backward traceback replay starts!
+        if (final_dp0 != UNREACHABLE_DP) {
+            if (zero_field_sym) {
+                i128 num = K_spin + (i128)final_dp0;
+                if (num % 4 == 0) {
+                    res.has_certified_opt_lb = true;
+                    res.certified_opt_lb = num / 4;
+                }
+            } else {
+                res.has_certified_opt_lb = true;
+                res.certified_opt_lb = (i128)final_dp0;
+            }
+        }
 
         int n_blocks = (int)ckpt_steps.size();
         for (int b = n_blocks - 1; b >= 0; --b) {
@@ -1428,18 +1758,19 @@ static ExactVEResult<i64> run_exact_dense_frontier_dp(
             int s_end = (b + 1 < n_blocks) ? ckpt_steps[b + 1] : n;
             int len = s_end - s_start;
             vector<DenseStageTrace> blk_tb(len);
-            if (!read_ckpt(ckpt_files[b], ckpt_sizes[b], dp_prev)) { cleanup_ckpts(); res.hit_mem_limit = true; return res; }
+            if (!read_ckpt(ckpt_files[b], ckpt_sizes[b], dp_prev)) { res.hit_mem_limit = true; return res; }
             for (int off = 0; off < len; ++off) {
-                if (!run_step(s_start + off, dp_prev, dp_cur, true, blk_tb[off])) { cleanup_ckpts(); return res; }
+                if (!run_step(s_start + off, dp_prev, dp_cur, true, blk_tb[off])) return res;
                 dp_prev.swap(dp_cur);
             }
             for (int off = len - 1; off >= 0; --off) {
                 traceback_stage(s_start + off, blk_tb[off], xp);
             }
-            remove(ckpt_files[b].c_str());
+            ::unlink(ckpt_files[b].c_str());
         }
     }
 
+    if (final_dp0 == UNREACHABLE_DP) return res;
     res.x.assign(n, 0);
     for (int p = 0; p < n; ++p) res.x[order[p]] = xp[p];
     if (zero_field_sym) {
@@ -1476,25 +1807,32 @@ struct PrunedDPResult {
     bool hit_mem_limit = false;
     bool hit_time_limit = false;
     bool used_wide_key = false;
-    i64 ub = INF64;
-    i64 lb = -INF64;
+    bool has_lb = false;
+    i128 ub = 0;
+    i128 lb = 0;
+    i128 wmb_lb = 0;
+    bool has_wmb_lb = false;
     vector<int> best_x;
     uint64_t peak_states = 0;
     double wmb_s = 0.0;
 };
 
-static inline i64 eval_qubo_int(int n, const vector<i64>& lin, const vector<tuple<int, int, i64>>& edges, const vector<int>& x) {
+static inline i128 eval_qubo_int_128(int n, const vector<i64>& lin, const vector<tuple<int, int, i64>>& edges, const vector<int>& x) {
     i128 acc = 0;
     for (int i = 0; i < n; ++i) if (x[i]) acc += lin[i];
     for (const auto& [u, v, w] : edges) if (x[u] && x[v]) acc += w;
-    return (i64)acc;
+    return acc;
 }
 
-static inline i64 trivial_lb_int(int n, const vector<i64>& lin, const vector<tuple<int, int, i64>>& edges) {
+static inline i64 eval_qubo_int(int n, const vector<i64>& lin, const vector<tuple<int, int, i64>>& edges, const vector<int>& x) {
+    return (i64)eval_qubo_int_128(n, lin, edges, x);
+}
+
+static inline i128 trivial_lb_int_128(int n, const vector<i64>& lin, const vector<tuple<int, int, i64>>& edges) {
     i128 acc = 0;
     for (int i = 0; i < n; ++i) if (lin[i] < 0) acc += lin[i];
     for (const auto& [u, v, w] : edges) if (w < 0) acc += w;
-    return (i64)acc;
+    return acc;
 }
 
 static void local_polish_1flip(
@@ -1502,17 +1840,21 @@ static void local_polish_1flip(
     const vector<i64>& lin,
     const vector<vector<pair<int, i64>>>& wadj,
     vector<int>& x,
-    i64& obj,
-    int fixed_v = -1
+    i128& obj,
+    int fixed_v = -1,
+    double time_limit_s = 1e9,
+    const Timer* timer = nullptr
 ) {
     bool improved = true;
     int passes = 0;
     while (improved && passes < 64) {
+        if (timer && timer->elapsed() > time_limit_s) break;
         improved = false;
         ++passes;
         for (int v = 0; v < n; ++v) {
+            if (timer && (v & 4095) == 0 && timer->elapsed() > time_limit_s) return;
             if (v == fixed_v) continue;
-            i64 delta = lin[v];
+            i128 delta = lin[v];
             for (const auto& [u, w] : wadj[v]) if (x[u]) delta += w;
             if (x[v] == 0) {
                 if (delta < 0) { x[v] = 1; obj += delta; improved = true; }
@@ -1544,8 +1886,8 @@ static void run_forward_pruned_impl(
     const vector<SuffixStage>& suffixes,
     const vector<int>& order,
     int fixed_p,
-    i64 lb0,
-    i64& best_ub,
+    i128 lb0,
+    i128& best_ub,
     vector<int>& best_xp,
     uint64_t max_states,
     uint64_t mem_budget_bytes,
@@ -1553,7 +1895,7 @@ static void run_forward_pruned_impl(
     const Timer& timer,
     PrunedDPResult& res
 ) {
-    auto eval_suffix = [&](int s, const Key& mask) -> i64 {
+    auto eval_suffix = [&](int s, const Key& mask) -> i128 {
         const auto& st = suffixes[s];
         i128 tot = st.const_term;
         for (const auto& [fbits, vals] : st.terms) {
@@ -1562,13 +1904,37 @@ static void run_forward_pruned_impl(
                 if (key_test_bit(mask, fbits[j])) fidx |= (1ULL << j);
             tot += vals[fidx];
         }
-        return (i64)div_ceil_i128(tot, WMB_SCALE);
+        return div_ceil_i128(tot, WMB_SCALE);
     };
+
+    // Preflight keep_map + inc_bit storage against mem_budget_bytes
+    uint64_t km_entries = 0;
+    for (int s = 0; s < n; ++s) km_entries += (uint64_t)active_at[s].size();
+    uint64_t km_bytes = km_entries * sizeof(pair<int, int>) + (uint64_t)n * 64ULL;
+    if (km_bytes >= mem_budget_bytes) {
+        res.hit_mem_limit = true;
+        res.ub = best_ub;
+        res.lb = lb0;
+        res.has_lb = true;
+        res.best_x.assign(n, 0);
+        for (int p = 0; p < n; ++p) res.best_x[order[p]] = best_xp[p];
+        return;
+    }
+    uint64_t rem_fwd_mem = mem_budget_bytes - km_bytes;
 
     vector<vector<pair<int, i64>>> inc_bit(n);
     vector<vector<pair<int, int>>> keep_map(n);
     vector<int> s_new_bit(n, -1);
     for (int s = 0; s < n; ++s) {
+        if ((s & 255) == 0 && timer.elapsed() > time_limit_s) {
+            res.hit_time_limit = true;
+            res.ub = best_ub;
+            res.lb = lb0;
+            res.has_lb = true;
+            res.best_x.assign(n, 0);
+            for (int p = 0; p < n; ++p) res.best_x[order[p]] = best_xp[p];
+            return;
+        }
         const auto& prev_f = (s > 0) ? active_at[s - 1] : vector<int>{};
         const auto& cur_f = active_at[s];
         for (const auto& [u, w] : incoming[s]) {
@@ -1585,56 +1951,71 @@ static void run_forward_pruned_impl(
         }
     }
 
+    struct TraceLink { int32_t parent; uint8_t bit; };
+
+    // Memory-bounded beam warm-start using compact per-layer parent links (NOT O(n) bit vectors per node!)
     const int BEAM = 256;
-    struct BeamNode { i64 f_est; i64 g; Key mask; vector<uint8_t> bits; };
-    vector<BeamNode> beam;
-    beam.push_back({lb0, 0, make_empty_key((Key*)nullptr, key_nwords), {}});
-    for (int s = 0; s < n && !beam.empty(); ++s) {
-        if (timer.elapsed() > time_limit_s) { res.hit_time_limit = true; break; }
-        vector<BeamNode> nxt;
-        nxt.reserve(beam.size() * 2);
-        int b_lo = 0, b_hi = (s == fixed_p) ? 0 : 1;
-        for (const auto& nd : beam) {
-            Key base_mask = make_empty_key((Key*)nullptr, key_nwords);
-            for (const auto& [ob, nb] : keep_map[s])
-                if (key_test_bit(nd.mask, ob)) key_set_bit(base_mask, nb);
-            i64 delta1 = lin[s];
-            for (const auto& [ob, w] : inc_bit[s])
-                if (key_test_bit(nd.mask, ob)) delta1 += w;
-            for (int b = b_lo; b <= b_hi; ++b) {
-                i64 ng = nd.g + (b ? delta1 : 0);
-                Key nm = base_mask;
-                if (b && s_new_bit[s] >= 0) key_set_bit(nm, s_new_bit[s]);
-                i64 R = eval_suffix(s, nm);
-                if (ng + R >= best_ub) continue;
-                vector<uint8_t> nbits = nd.bits;
-                nbits.push_back((uint8_t)b);
-                nxt.push_back({ng + R, ng, std::move(nm), std::move(nbits)});
+    uint64_t beam_est_bytes = (uint64_t)n * (uint64_t)BEAM * sizeof(TraceLink)
+                            + (uint64_t)(2 * BEAM) * (sizeof(i128) * 2 + sizeof(Key) + key_extra_bytes((Key*)nullptr, key_nwords));
+    if (beam_est_bytes <= rem_fwd_mem / 4ULL && timer.elapsed() < time_limit_s) {
+        struct BeamNode { i128 f_est; i128 g; Key mask; int32_t parent; uint8_t bit; };
+        vector<vector<TraceLink>> beam_tb(n);
+        vector<BeamNode> beam;
+        beam.push_back({lb0, 0, make_empty_key((Key*)nullptr, key_nwords), -1, 0});
+        bool beam_finished = true;
+        for (int s = 0; s < n && !beam.empty(); ++s) {
+            if (timer.elapsed() > time_limit_s) { res.hit_time_limit = true; beam_finished = false; break; }
+            vector<BeamNode> nxt;
+            nxt.reserve(beam.size() * 2);
+            int b_lo = 0, b_hi = (s == fixed_p) ? 0 : 1;
+            for (int32_t pidx = 0; pidx < (int32_t)beam.size(); ++pidx) {
+                const auto& nd = beam[pidx];
+                Key base_mask = make_empty_key((Key*)nullptr, key_nwords);
+                for (const auto& [ob, nb] : keep_map[s])
+                    if (key_test_bit(nd.mask, ob)) key_set_bit(base_mask, nb);
+                i128 delta1 = lin[s];
+                for (const auto& [ob, w] : inc_bit[s])
+                    if (key_test_bit(nd.mask, ob)) delta1 += w;
+                for (int b = b_lo; b <= b_hi; ++b) {
+                    i128 ng = nd.g + (b ? delta1 : (i128)0);
+                    Key nm = base_mask;
+                    if (b && s_new_bit[s] >= 0) key_set_bit(nm, s_new_bit[s]);
+                    i128 R = eval_suffix(s, nm);
+                    if (ng + R >= best_ub) continue;
+                    nxt.push_back({ng + R, ng, std::move(nm), pidx, (uint8_t)b});
+                }
             }
+            if (nxt.empty()) { beam.clear(); break; }
+            sort(nxt.begin(), nxt.end(), [](const BeamNode& a, const BeamNode& b) {
+                if (a.mask != b.mask) return a.mask < b.mask;
+                return a.g < b.g;
+            });
+            vector<BeamNode> uniq;
+            uniq.reserve(nxt.size());
+            for (auto& nd : nxt)
+                if (uniq.empty() || uniq.back().mask != nd.mask) uniq.push_back(std::move(nd));
+            sort(uniq.begin(), uniq.end(), [](const BeamNode& a, const BeamNode& b) {
+                if (a.f_est != b.f_est) return a.f_est < b.f_est;
+                return a.g < b.g;
+            });
+            if ((int)uniq.size() > BEAM) uniq.resize(BEAM);
+            beam_tb[s].resize(uniq.size());
+            for (size_t i = 0; i < uniq.size(); ++i) beam_tb[s][i] = {uniq[i].parent, uniq[i].bit};
+            beam = std::move(uniq);
         }
-        if (nxt.empty()) break;
-        sort(nxt.begin(), nxt.end(), [](const BeamNode& a, const BeamNode& b) {
-            if (a.mask != b.mask) return a.mask < b.mask;
-            return a.g < b.g;
-        });
-        vector<BeamNode> uniq;
-        uniq.reserve(nxt.size());
-        for (auto& nd : nxt)
-            if (uniq.empty() || uniq.back().mask != nd.mask) uniq.push_back(std::move(nd));
-        sort(uniq.begin(), uniq.end(), [](const BeamNode& a, const BeamNode& b) {
-            if (a.f_est != b.f_est) return a.f_est < b.f_est;
-            return a.g < b.g;
-        });
-        if ((int)uniq.size() > BEAM) uniq.resize(BEAM);
-        beam = std::move(uniq);
-    }
-    for (const auto& nd : beam) {
-        if ((int)nd.bits.size() == n) {
-            vector<int> cand(n);
-            for (int p = 0; p < n; ++p) cand[p] = nd.bits[p];
-            i64 cobj = nd.g;
-            local_polish_1flip(n, lin, wadj, cand, cobj, fixed_p);
-            if (cobj < best_ub) { best_ub = cobj; best_xp = cand; }
+        if (beam_finished && !beam.empty()) {
+            for (size_t bi = 0; bi < beam.size(); ++bi) {
+                if (timer.elapsed() > time_limit_s) break;
+                vector<int> cand(n, 0);
+                int32_t cur = (int32_t)bi;
+                for (int s = n - 1; s >= 0; --s) {
+                    cand[s] = beam_tb[s][cur].bit;
+                    cur = beam_tb[s][cur].parent;
+                }
+                i128 cobj = beam[bi].g;
+                local_polish_1flip(n, lin, wadj, cand, cobj, fixed_p, time_limit_s, &timer);
+                if (cobj < best_ub) { best_ub = cobj; best_xp = cand; }
+            }
         }
     }
 
@@ -1642,33 +2023,45 @@ static void run_forward_pruned_impl(
         res.solved = true;
         res.ub = best_ub;
         res.lb = best_ub;
+        res.has_lb = true;
         res.best_x.assign(n, 0);
         for (int p = 0; p < n; ++p) res.best_x[order[p]] = best_xp[p];
         res.peak_states = 1;
         return;
     }
 
-    struct StateRec { Key mask; i64 g; i64 r_val; };
-    struct TraceLink { int32_t parent; uint8_t bit; };
+    struct StateRec { Key mask; i128 g; i128 r_val; };
     vector<vector<TraceLink>> tb(n);
     vector<StateRec> cur_layer;
     cur_layer.push_back({make_empty_key((Key*)nullptr, key_nwords), 0, lb0});
 
     bool capped = false;
-    i64 certified_lb = lb0;
+    i128 certified_lb = lb0;
     uint64_t cum_tb_bytes = 0;
     const uint64_t bytes_per_state = STAGE4_BYTES_PER_STATE + 2ULL * key_extra_bytes((Key*)nullptr, key_nwords);
+    constexpr uint64_t MAX_I32_STATES = (uint64_t)numeric_limits<int32_t>::max() - 1ULL;
 
     for (int s = 0; s < n; ++s) {
         if (timer.elapsed() > time_limit_s) { capped = true; res.hit_time_limit = true; break; }
         uint64_t cur_layer_bytes = (uint64_t)cur_layer.size() * (sizeof(StateRec) + key_extra_bytes((Key*)nullptr, key_nwords));
-        if (cum_tb_bytes + cur_layer_bytes >= mem_budget_bytes) {
+        if (cum_tb_bytes + cur_layer_bytes >= rem_fwd_mem) {
             capped = true;
             res.hit_mem_limit = true;
             break;
         }
-        uint64_t avail_for_next = mem_budget_bytes - cum_tb_bytes - cur_layer_bytes;
-        uint64_t stage_state_cap = min<uint64_t>(max_states, max<uint64_t>(16ULL, avail_for_next / bytes_per_state));
+        uint64_t avail_for_next = rem_fwd_mem - cum_tb_bytes - cur_layer_bytes;
+        uint64_t budget_cap = avail_for_next / bytes_per_state;
+        if (budget_cap == 0ULL) {
+            capped = true;
+            res.hit_mem_limit = true;
+            break;
+        }
+        uint64_t stage_state_cap = min<uint64_t>({max_states, budget_cap, MAX_I32_STATES});
+        if (stage_state_cap == 0ULL) {
+            capped = true;
+            res.hit_mem_limit = true;
+            break;
+        }
         size_t reserve_sz = min<size_t>(cur_layer.size() * 2 + 16, (size_t)min<uint64_t>(stage_state_cap + 16, 1000000ULL));
 
         unordered_map<Key, int, KeyHash> next_idx;
@@ -1690,11 +2083,11 @@ static void run_forward_pruned_impl(
             Key base_mask = make_empty_key((Key*)nullptr, key_nwords);
             for (const auto& [ob, nb] : keep_map[s])
                 if (key_test_bit(st.mask, ob)) key_set_bit(base_mask, nb);
-            i64 delta1 = lin[s];
+            i128 delta1 = lin[s];
             for (const auto& [ob, w] : inc_bit[s])
                 if (key_test_bit(st.mask, ob)) delta1 += w;
             for (int b = b_lo; b <= b_hi; ++b) {
-                i64 ng = st.g + (b ? delta1 : 0);
+                i128 ng = st.g + (b ? delta1 : (i128)0);
                 Key nm = base_mask;
                 if (b && s_new_bit[s] >= 0) key_set_bit(nm, s_new_bit[s]);
 
@@ -1706,7 +2099,7 @@ static void run_forward_pruned_impl(
                         next_tb[it->second] = {idx, (uint8_t)b};
                     }
                 } else {
-                    i64 R = eval_suffix(s, nm);
+                    i128 R = eval_suffix(s, nm);
                     if (ng + R >= best_ub) continue;
                     if ((uint64_t)next_layer.size() >= stage_state_cap) {
                         capped = true;
@@ -1723,13 +2116,14 @@ static void run_forward_pruned_impl(
         }
         if (capped) break;
 
-        i64 stage_min_lb = best_ub;
+        i128 stage_min_lb = best_ub;
         for (const auto& st : next_layer)
             if (st.g + st.r_val < stage_min_lb) stage_min_lb = st.g + st.r_val;
         if (stage_min_lb > certified_lb) certified_lb = stage_min_lb;
 
         res.peak_states = max<uint64_t>(res.peak_states, next_layer.size());
-        cum_tb_bytes += (uint64_t)next_tb.size() * sizeof(TraceLink);
+        next_tb.shrink_to_fit();
+        cum_tb_bytes += (uint64_t)next_tb.capacity() * sizeof(TraceLink);
         tb[s] = std::move(next_tb);
         cur_layer = std::move(next_layer);
 
@@ -1737,6 +2131,7 @@ static void run_forward_pruned_impl(
             res.solved = true;
             res.ub = best_ub;
             res.lb = best_ub;
+            res.has_lb = true;
             res.best_x.assign(n, 0);
             for (int p = 0; p < n; ++p) res.best_x[order[p]] = best_xp[p];
             return;
@@ -1758,10 +2153,12 @@ static void run_forward_pruned_impl(
         res.solved = true;
         res.ub = best_ub;
         res.lb = best_ub;
+        res.has_lb = true;
     } else {
         res.solved = false;
         res.ub = best_ub;
         res.lb = max(lb0, certified_lb);
+        res.has_lb = true;
     }
     res.best_x.assign(n, 0);
     for (int p = 0; p < n; ++p) res.best_x[order[p]] = best_xp[p];
@@ -1778,7 +2175,8 @@ static PrunedDPResult run_wmb_pruned_frontier_dp(
     double time_limit_s,
     const Timer& timer,
     bool zero_field_sym,
-    bool run_forward_dp
+    bool run_forward_dp,
+    bool force_wide_key = false
 ) {
     PrunedDPResult res;
     Timer t_wmb;
@@ -1803,24 +2201,27 @@ static PrunedDPResult run_wmb_pruned_frontier_dp(
         wadj[pv].emplace_back(pu, w);
     }
 
-    auto eval_pos = [&](const vector<int>& xp) -> i64 {
+    auto eval_pos = [&](const vector<int>& xp) -> i128 {
         i128 acc = 0;
         for (int p = 0; p < n; ++p) if (xp[p]) acc += lin[p];
         for (const auto& [pu, pv, w] : edges) if (xp[pu] && xp[pv]) acc += w;
-        return (i64)acc;
+        return acc;
     };
 
     int fixed_p = zero_field_sym ? 0 : -1;
 
-    // Compute fast initial primal incumbent + trivial certified lower bound immediately so even
-    // early WMB time/memory aborts still report valid primal and dual bounds.
+    // Compute fast initial primal incumbent + exact i128 trivial lower bound immediately so even
+    // early WMB time/memory aborts still report valid primal and dual bounds (never -INF64!).
     vector<int> best_xp(n, 0);
-    i64 best_ub = eval_pos(best_xp);
-    local_polish_1flip(n, lin, wadj, best_xp, best_ub, fixed_p);
-    i64 triv_lb = trivial_lb_int(n, lin, edges);
+    i128 best_ub = eval_pos(best_xp);
+    if (timer.elapsed() < time_limit_s) {
+        local_polish_1flip(n, lin, wadj, best_xp, best_ub, fixed_p, time_limit_s, &timer);
+    }
+    i128 triv_lb = trivial_lb_int_128(n, lin, edges);
     auto populate_partial = [&]() {
         res.ub = best_ub;
-        res.lb = max(res.lb, triv_lb);
+        res.lb = res.has_lb ? max(res.lb, triv_lb) : triv_lb;
+        res.has_lb = true;
         res.best_x.assign(n, 0);
         for (int p = 0; p < n; ++p) res.best_x[order[p]] = best_xp[p];
     };
@@ -1829,27 +2230,45 @@ static PrunedDPResult run_wmb_pruned_frontier_dp(
     for (int p = 0; p < n; ++p) last_nbr[p] = p;
     for (const auto& [pu, pv, w] : edges) last_nbr[pu] = max(last_nbr[pu], pv);
 
-    vector<vector<int>> active_at(n);
+    // Preflight frontier storage in O(n) via diff array before allocating active_at!
+    const uint64_t wmb_mem_cap = (mem_budget_bytes / 10ULL) * 7ULL;
+    vector<vector<int>> active_at;
     int max_fw = 0;
-    for (int s = 0; s < n; ++s) {
-        for (int j = 0; j <= s; ++j) if (last_nbr[j] > s) active_at[s].push_back(j);
-        max_fw = max(max_fw, (int)active_at[s].size());
+    uint64_t sum_fw = 0;
+    bool front_mem = false, front_time = false;
+    if (!build_frontiers_budgeted(
+            n, last_nbr, 16ULL, 64ULL, mem_budget_bytes, time_limit_s, timer,
+            active_at, max_fw, sum_fw, front_mem, front_time)) {
+        res.aborted = true;
+        if (front_mem) res.hit_mem_limit = true;
+        if (front_time) res.hit_time_limit = true;
+        res.wmb_s = t_wmb.elapsed();
+        populate_partial();
+        return res;
     }
-    const bool use_wide_key = (max_fw > 126);
-    res.used_wide_key = use_wide_key;
+    const uint64_t frontier_bytes = sum_fw * 8ULL + (uint64_t)n * 32ULL;
+    const uint64_t init_wmb_est = ((uint64_t)n + (uint64_t)edges.size()) * (sizeof(WmbFactor) + 4ULL * sizeof(i128) + 32ULL);
+    if (frontier_bytes + init_wmb_est >= wmb_mem_cap) {
+        res.aborted = true;
+        res.hit_mem_limit = true;
+        res.wmb_s = t_wmb.elapsed();
+        populate_partial();
+        return res;
+    }
+
+    const bool use_wide_key = force_wide_key || (max_fw > 126);
 
     vector<WmbFactor> active_factors;
     active_factors.reserve(n + edges.size());
     vector<char> fact_alive;
     i128 c_const = 0;
     vector<SuffixStage> suffixes(n);
-    uint64_t wmb_live_bytes = 0;
+    uint64_t wmb_live_bytes = frontier_bytes;
     uint64_t suffix_store_bytes = 0;
-    const uint64_t wmb_mem_cap = max<uint64_t>(65536ULL, (mem_budget_bytes * 7ULL) / 10ULL);
 
     auto add_factor = [&](vector<int> vs, vector<i128> vals) {
         if (vs.empty()) { c_const += vals[0]; return; }
-        wmb_live_bytes += (uint64_t)vals.size() * sizeof(i128);
+        wmb_live_bytes += (uint64_t)vals.size() * sizeof(i128) + sizeof(WmbFactor) + (uint64_t)vs.size() * sizeof(int);
         active_factors.push_back({std::move(vs), std::move(vals)});
         fact_alive.push_back(1);
     };
@@ -1949,7 +2368,8 @@ static PrunedDPResult run_wmb_pruned_frontier_dp(
         for (int k = 0; k < r; ++k) {
             int d = (int)mbs[k].scope.size();
             if (d >= 30) { step_mem_ok = false; break; }
-            uint64_t tb_b = (2ULL << d) * sizeof(i128);
+            // Account for simultaneous live input tabs[k] (2*2^d) AND output factor (2^d) + descriptor
+            uint64_t tb_b = (3ULL << d) * sizeof(i128) + sizeof(WmbFactor) + (uint64_t)d * sizeof(int);
             if (tb_b > wmb_mem_cap || step_tab_bytes > wmb_mem_cap - tb_b) { step_mem_ok = false; break; }
             step_tab_bytes += tb_b;
         }
@@ -2092,17 +2512,20 @@ static PrunedDPResult run_wmb_pruned_frontier_dp(
         }
     }
 
-    i64 lb0 = max(triv_lb, (i64)div_ceil_i128(c_const, WMB_SCALE));
+    i128 lb0 = max(triv_lb, div_ceil_i128(c_const, WMB_SCALE));
     res.lb = lb0;
+    res.has_lb = true;
+    res.wmb_lb = lb0;
+    res.has_wmb_lb = true;
     res.ran_wmb = true;
     res.wmb_s = t_wmb.elapsed();
 
-    // Multi-start 1-flip polish for tight primal incumbent
-    {
+    // Multi-start 1-flip polish for tight primal incumbent (respects time_limit_s)
+    if (timer.elapsed() < time_limit_s) {
         vector<int> cand(n, 1);
         if (fixed_p >= 0) cand[fixed_p] = 0;
-        i64 cobj = eval_pos(cand);
-        local_polish_1flip(n, lin, wadj, cand, cobj, fixed_p);
+        i128 cobj = eval_pos(cand);
+        local_polish_1flip(n, lin, wadj, cand, cobj, fixed_p, time_limit_s, &timer);
         if (cobj < best_ub) { best_ub = cobj; best_xp = cand; }
 
         uint64_t rng = 0x9e3779b97f4a7c15ULL ^ (uint64_t)n;
@@ -2115,20 +2538,21 @@ static PrunedDPResult run_wmb_pruned_frontier_dp(
             if (timer.elapsed() > time_limit_s) break;
             for (int p = 0; p < n; ++p) cand[p] = (p == fixed_p) ? 0 : (int)(next_u64() & 1);
             cobj = eval_pos(cand);
-            local_polish_1flip(n, lin, wadj, cand, cobj, fixed_p);
+            local_polish_1flip(n, lin, wadj, cand, cobj, fixed_p, time_limit_s, &timer);
             if (cobj < best_ub) { best_ub = cobj; best_xp = cand; }
         }
     }
 
-    if (run_forward_dp && !suffixes.empty()) {
-        uint64_t fwd_mem = (mem_budget_bytes > suffix_store_bytes) ? (mem_budget_bytes - suffix_store_bytes) : 65536ULL;
+    if (run_forward_dp && !suffixes.empty() && mem_budget_bytes > suffix_store_bytes + frontier_bytes) {
+        uint64_t fwd_mem = mem_budget_bytes - suffix_store_bytes - frontier_bytes;
         if (!use_wide_key) {
             run_forward_pruned_impl<u128, U128Hash>(
                 n, 2, lin, incoming, wadj, active_at, suffixes, order, fixed_p,
                 lb0, best_ub, best_xp, max_states, fwd_mem, time_limit_s, timer, res
             );
         } else {
-            size_t nwords = (size_t)((max_fw + 63) / 64);
+            res.used_wide_key = true;
+            size_t nwords = max<size_t>(1, (size_t)((max_fw + 63) / 64));
             run_forward_pruned_impl<WideKey, WideKeyHash>(
                 n, nwords, lin, incoming, wadj, active_at, suffixes, order, fixed_p,
                 lb0, best_ub, best_xp, max_states, fwd_mem, time_limit_s, timer, res
@@ -2139,10 +2563,42 @@ static PrunedDPResult run_wmb_pruned_frontier_dp(
 
     res.ub = best_ub;
     res.lb = lb0;
+    res.has_lb = true;
     res.solved = (lb0 >= best_ub);
     res.best_x.assign(n, 0);
     for (int p = 0; p < n; ++p) res.best_x[order[p]] = best_xp[p];
     return res;
+}
+
+static bool parse_strict_double(const string& tok, double& out) {
+    if (tok.empty()) return false;
+    char* end = nullptr;
+    errno = 0;
+    double v = strtod(tok.c_str(), &end);
+    if (errno == ERANGE || end != tok.c_str() + tok.size() || !isfinite(v)) return false;
+    out = v;
+    return true;
+}
+
+static bool parse_strict_int(const string& tok, int& out) {
+    if (tok.empty()) return false;
+    char* end = nullptr;
+    errno = 0;
+    long long v = strtoll(tok.c_str(), &end, 10);
+    if (errno == ERANGE || end != tok.c_str() + tok.size()) return false;
+    if (v < numeric_limits<int>::min() || v > numeric_limits<int>::max()) return false;
+    out = (int)v;
+    return true;
+}
+
+static bool parse_strict_u64(const string& tok, uint64_t& out) {
+    if (tok.empty() || tok[0] == '-' || tok[0] == '+') return false;
+    char* end = nullptr;
+    errno = 0;
+    unsigned long long v = strtoull(tok.c_str(), &end, 10);
+    if (errno == ERANGE || end != tok.c_str() + tok.size()) return false;
+    out = (uint64_t)v;
+    return true;
 }
 
 static void print_usage(const char* prog) {
@@ -2152,12 +2608,13 @@ static void print_usage(const char* prog) {
          << "  --workers <N>           Concurrent worker count for auto RAM division (default: 1)\n"
          << "  --threads <N>           OpenMP threads for Stage 3b dense frontier DP (default: 1)\n"
          << "  --ckpt-dir <dir>        Directory for Stage 3b disk-checkpointed traceback (default: $TMPDIR or /tmp)\n"
-         << "  --ve-max-w <W>          Optional explicit Stage 3a VE width override\n"
+         << "  --ve-max-w <W>          Optional explicit Stage 3a VE width override (-1=auto, >=0=explicit cap)\n"
          << "  --dense-max-eff-w <W>   Optional explicit Stage 3b dense FDP effective-width override\n"
          << "  --pruned-max-fw <W>     Optional explicit Stage 4 pruned DP max frontier-width override\n"
          << "  --max-states <N>        Optional explicit Stage 4 max active states override\n"
          << "  --wmb-wb <W>            Optional explicit Stage 4 WMB mini-bucket width override\n"
          << "  --force-ckpt            Force Stage 3b disk-checkpointed traceback (for testing/diagnostics)\n"
+         << "  --force-wide-key        Force Stage 4 WideKey path on small graphs (for testing/diagnostics)\n"
          << "  --help                  Show this message\n";
 }
 
@@ -2168,6 +2625,9 @@ static void print_usage(const char* prog) {
 int main(int argc, char** argv) {
     ios::sync_with_stdio(false);
     cin.tie(nullptr);
+
+    // Cache startup host/cgroup memory measurement once for reproducible per-worker budgets.
+    (void)get_startup_mem();
 
     CliConfig cfg;
     const char* env_tmp = getenv("TMPDIR");
@@ -2186,29 +2646,85 @@ int main(int argc, char** argv) {
             print_usage(argv[0]);
             return 0;
         } else if (a == "--mem-limit-mib") {
-            cfg.mem_limit_mib = stod(need_val(a));
-            cfg.mem_explicit = (cfg.mem_limit_mib > 0.0);
+            string val = need_val(a);
+            double v = 0.0;
+            if (!parse_strict_double(val, v) || v < 0.0 || v > MAX_MEM_LIMIT_MIB) {
+                cerr << "ERROR: Invalid --mem-limit-mib value (expected finite value in [0, 1e9]): " << val << "\n";
+                return 1;
+            }
+            cfg.mem_limit_mib = v;
+            cfg.mem_explicit = (v > 0.0);
         } else if (a == "--time-limit-s") {
-            cfg.time_limit_s = stod(need_val(a));
+            string val = need_val(a);
+            double v = 0.0;
+            if (!parse_strict_double(val, v) || v <= 0.0 || v > 1.0e9) {
+                cerr << "ERROR: Invalid --time-limit-s value (expected finite value > 0): " << val << "\n";
+                return 1;
+            }
+            cfg.time_limit_s = v;
             cfg.time_explicit = true;
         } else if (a == "--workers") {
-            cfg.workers = max(1, stoi(need_val(a)));
+            string val = need_val(a);
+            int v = 0;
+            if (!parse_strict_int(val, v) || v < 1) {
+                cerr << "ERROR: Invalid --workers value (expected integer >= 1): " << val << "\n";
+                return 1;
+            }
+            cfg.workers = v;
         } else if (a == "--threads") {
-            cfg.threads = max(1, stoi(need_val(a)));
+            string val = need_val(a);
+            int v = 0;
+            if (!parse_strict_int(val, v) || v < 1) {
+                cerr << "ERROR: Invalid --threads value (expected integer >= 1): " << val << "\n";
+                return 1;
+            }
+            cfg.threads = v;
         } else if (a == "--ckpt-dir") {
             cfg.ckpt_dir = need_val(a);
         } else if (a == "--ve-max-w") {
-            cfg.ve_max_w = stoi(need_val(a));
+            string val = need_val(a);
+            int v = 0;
+            if (!parse_strict_int(val, v) || v < -1) {
+                cerr << "ERROR: Invalid --ve-max-w value: " << val << "\n";
+                return 1;
+            }
+            cfg.ve_max_w = v;
         } else if (a == "--dense-max-eff-w") {
-            cfg.dense_max_eff_w = stoi(need_val(a));
+            string val = need_val(a);
+            int v = 0;
+            if (!parse_strict_int(val, v) || v < -1) {
+                cerr << "ERROR: Invalid --dense-max-eff-w value: " << val << "\n";
+                return 1;
+            }
+            cfg.dense_max_eff_w = v;
         } else if (a == "--pruned-max-fw") {
-            cfg.pruned_max_fw = stoi(need_val(a));
+            string val = need_val(a);
+            int v = 0;
+            if (!parse_strict_int(val, v) || v < -1) {
+                cerr << "ERROR: Invalid --pruned-max-fw value: " << val << "\n";
+                return 1;
+            }
+            cfg.pruned_max_fw = v;
         } else if (a == "--max-states") {
-            cfg.max_states = stoull(need_val(a));
+            string val = need_val(a);
+            uint64_t v = 0;
+            if (!parse_strict_u64(val, v)) {
+                cerr << "ERROR: Invalid --max-states value (expected non-negative integer): " << val << "\n";
+                return 1;
+            }
+            cfg.max_states = v;
         } else if (a == "--wmb-wb") {
-            cfg.wmb_wb = stoi(need_val(a));
+            string val = need_val(a);
+            int v = 0;
+            if (!parse_strict_int(val, v) || v < -1) {
+                cerr << "ERROR: Invalid --wmb-wb value: " << val << "\n";
+                return 1;
+            }
+            cfg.wmb_wb = v;
         } else if (a == "--force-ckpt") {
             cfg.force_ckpt = true;
+        } else if (a == "--force-wide-key") {
+            cfg.force_wide_key = true;
         } else {
             cerr << "ERROR: Unknown option: " << a << "\n";
             print_usage(argv[0]);
@@ -2223,19 +2739,43 @@ int main(int argc, char** argv) {
     string tok;
     while (cin >> tok) {
         if (tok == "QUIT") break;
-        if (tok != "PROBLEM" && tok != "PROBLEM_BUDGET") continue;
+        if (tok != "PROBLEM" && tok != "PROBLEM_BUDGET") {
+            cerr << "ERROR: Unexpected protocol token: " << tok << "\n";
+            return 1;
+        }
 
         int n = 0, m = 0, is_exact_int = 1;
-        int stdin_ve_w = 0, stdin_pruned_fw = 0, stdin_wmb_wb = 0;
+        int stdin_ve_w = -1, stdin_pruned_fw = -1, stdin_wmb_wb = -1;
         uint64_t stdin_max_states = 0;
         double stdin_time_s = 0.0;
         double prob_mem_mib = 0.0;
 
         if (tok == "PROBLEM") {
-            cin >> n >> m >> is_exact_int >> stdin_ve_w >> stdin_pruned_fw >> stdin_wmb_wb >> stdin_max_states >> stdin_time_s;
+            string s_ms, s_tl;
+            if (!(cin >> n >> m >> is_exact_int >> stdin_ve_w >> stdin_pruned_fw >> stdin_wmb_wb >> s_ms >> s_tl)) {
+                cerr << "ERROR: Malformed PROBLEM header\n";
+                return 1;
+            }
+            if (!parse_strict_u64(s_ms, stdin_max_states) || !parse_strict_double(s_tl, stdin_time_s) || stdin_time_s < 0.0) {
+                cerr << "ERROR: Invalid numeric parameter in PROBLEM header\n";
+                return 1;
+            }
         } else {
             // PROBLEM_BUDGET <n> <m> <is_exact_int> <mem_limit_mib> <time_limit_s>
-            cin >> n >> m >> is_exact_int >> prob_mem_mib >> stdin_time_s;
+            string s_mem, s_tl;
+            if (!(cin >> n >> m >> is_exact_int >> s_mem >> s_tl)) {
+                cerr << "ERROR: Malformed PROBLEM_BUDGET header\n";
+                return 1;
+            }
+            if (!parse_strict_double(s_mem, prob_mem_mib) || prob_mem_mib < 0.0 ||
+                !parse_strict_double(s_tl, stdin_time_s) || stdin_time_s < 0.0) {
+                cerr << "ERROR: Invalid numeric parameter in PROBLEM_BUDGET header\n";
+                return 1;
+            }
+        }
+        if (n < 0 || m < 0 || (is_exact_int != 0 && is_exact_int != 1)) {
+            cerr << "ERROR: Invalid problem dimensions/flags\n";
+            return 1;
         }
 
         ActiveBudgets B = derive_active_budgets(
@@ -2245,9 +2785,19 @@ int main(int argc, char** argv) {
         vector<i64> lin_i(n, 0);
         vector<double> lin_d(n, 0.0);
         if (is_exact_int) {
-            for (int i = 0; i < n; ++i) cin >> lin_i[i];
+            for (int i = 0; i < n; ++i) {
+                if (!(cin >> lin_i[i])) {
+                    cerr << "ERROR: Unexpected EOF reading linear coefficient " << i << "\n";
+                    return 1;
+                }
+            }
         } else {
-            for (int i = 0; i < n; ++i) cin >> lin_d[i];
+            for (int i = 0; i < n; ++i) {
+                if (!(cin >> lin_d[i]) || !isfinite(lin_d[i])) {
+                    cerr << "ERROR: Invalid linear coefficient " << i << "\n";
+                    return 1;
+                }
+            }
         }
 
         vector<tuple<int, int, i64>> edges_i;
@@ -2257,7 +2807,14 @@ int main(int argc, char** argv) {
             edges_i.reserve(m);
             for (int k = 0; k < m; ++k) {
                 int u, v; i64 w;
-                cin >> u >> v >> w;
+                if (!(cin >> u >> v >> w)) {
+                    cerr << "ERROR: Unexpected EOF reading integer edge " << k << "\n";
+                    return 1;
+                }
+                if (u < 0 || u >= n || v < 0 || v >= n) {
+                    cerr << "ERROR: Out-of-range edge vertex (" << u << ", " << v << ")\n";
+                    return 1;
+                }
                 if (w == 0 || u == v) continue;
                 if (u > v) swap(u, v);
                 edges_i.emplace_back(u, v, w);
@@ -2268,7 +2825,14 @@ int main(int argc, char** argv) {
             edges_d.reserve(m);
             for (int k = 0; k < m; ++k) {
                 int u, v; double w;
-                cin >> u >> v >> w;
+                if (!(cin >> u >> v >> w) || !isfinite(w)) {
+                    cerr << "ERROR: Invalid float edge " << k << "\n";
+                    return 1;
+                }
+                if (u < 0 || u >= n || v < 0 || v >= n) {
+                    cerr << "ERROR: Out-of-range edge vertex (" << u << ", " << v << ")\n";
+                    return 1;
+                }
                 if (w == 0.0 || u == v) continue;
                 if (u > v) swap(u, v);
                 edges_d.emplace_back(u, v, w);
@@ -2423,6 +2987,8 @@ int main(int argc, char** argv) {
         bool any_thin = false, all_thin = (C > 0), all_zero_field = true;
         int ve_comps = 0, dense_comps = 0, pruned_comps = 0, bound_comps = 0, skip_comps = 0;
         uint64_t peak_states = 0;
+        uint64_t total_scatter_steps = 0;
+        uint64_t total_parallel_gather_steps = 0;
         double total_wmb_s = 0.0;
         bool any_hit_mem = false;
         bool any_hit_time = false;
@@ -2432,7 +2998,14 @@ int main(int argc, char** argv) {
         bool all_optimal = true;
         bool all_have_lb = true;
         i128 total_obj_i = obj_iso_i, total_lb_i = obj_iso_i;
-        double total_obj_d = obj_iso_d, total_lb_d = obj_iso_d;
+        double total_obj_d = obj_iso_d, total_lb_d = 0.0;
+        if (!is_exact_int) {
+            for (int i = 0; i < n; ++i) {
+                if (!hub_fixed_v[i] && radj[i].empty() && lin_d[i] < 0.0) {
+                    total_lb_d = add_down_f64(total_lb_d, lin_d[i]);
+                }
+            }
+        }
 
         vector<int> comp_order(C);
         iota(comp_order.begin(), comp_order.end(), 0);
@@ -2440,252 +3013,347 @@ int main(int argc, char** argv) {
             return comps[a].size() < comps[b].size();
         });
 
-        auto fallback_component_bounds = [&](int c) {
+        auto fallback_component_bounds = [&](int c, bool has_tighter_lb = false, i128 tighter_lb_i = 0) {
             int nc = (int)comps[c].size();
             if (is_exact_int) {
                 vector<i64> clin(nc);
                 for (int j = 0; j < nc; ++j) clin[j] = lin_i[comps[c][j]];
-                vector<vector<pair<int, i64>>> wadj(nc);
-                for (const auto& [u, v, w] : comp_edges_i[c]) {
-                    wadj[u].emplace_back(v, w);
-                    wadj[v].emplace_back(u, w);
-                }
                 vector<int> cx(nc, 0);
-                i64 cobj = 0;
-                local_polish_1flip(nc, clin, wadj, cx, cobj, -1);
-                i64 clb = trivial_lb_int(nc, clin, comp_edges_i[c]);
+                i128 cobj = 0;
+                if (total_timer.elapsed() < B.time_limit_s) {
+                    vector<vector<pair<int, i64>>> wadj(nc);
+                    for (const auto& [u, v, w] : comp_edges_i[c]) {
+                        wadj[u].emplace_back(v, w);
+                        wadj[v].emplace_back(u, w);
+                    }
+                    local_polish_1flip(nc, clin, wadj, cx, cobj, -1, B.time_limit_s, &total_timer);
+                }
+                i128 clb = trivial_lb_int_128(nc, clin, comp_edges_i[c]);
+                if (has_tighter_lb && tighter_lb_i > clb) clb = tighter_lb_i;
                 for (int j = 0; j < nc; ++j) x_sol[comps[c][j]] = cx[j];
                 total_obj_i += cobj;
                 total_lb_i += clb;
             } else {
-                // Trivial valid primal (all-zero = 0.0) and trivial valid dual lower bound
+                // Trivial valid primal (all-zero = 0.0) and conservative downward-rounded dual LB
                 double clb = 0.0;
                 for (int j = 0; j < nc; ++j) {
                     x_sol[comps[c][j]] = 0;
-                    if (lin_d[comps[c][j]] < 0.0) clb += lin_d[comps[c][j]];
+                    if (lin_d[comps[c][j]] < 0.0) clb = add_down_f64(clb, lin_d[comps[c][j]]);
                 }
                 for (const auto& [u, v, w] : comp_edges_d[c]) {
-                    if (w < 0.0) clb += w;
+                    if (w < 0.0) clb = add_down_f64(clb, w);
                 }
                 total_obj_d += 0.0;
-                total_lb_d += clb;
+                total_lb_d = add_down_f64(total_lb_d, clb);
             }
         };
 
-        for (int c : comp_order) {
-            int nc = (int)comps[c].size();
-            max_comp_n = max(max_comp_n, nc);
+        try {
+            for (int c : comp_order) {
+                int nc = (int)comps[c].size();
+                max_comp_n = max(max_comp_n, nc);
 
-            vector<vector<int>> cadj(nc);
-            if (is_exact_int) {
-                for (const auto& [u, v, w] : comp_edges_i[c]) { cadj[u].push_back(v); cadj[v].push_back(u); }
-            } else {
-                for (const auto& [u, v, w] : comp_edges_d[c]) { cadj[u].push_back(v); cadj[v].push_back(u); }
-            }
+                vector<vector<int>> cadj(nc);
+                if (is_exact_int) {
+                    for (const auto& [u, v, w] : comp_edges_i[c]) { cadj[u].push_back(v); cadj[v].push_back(u); }
+                } else {
+                    for (const auto& [u, v, w] : comp_edges_d[c]) { cadj[u].push_back(v); cadj[v].push_back(u); }
+                }
 
-            bool comp_zf = false;
-            if (is_exact_int) {
-                comp_zf = true;
-                vector<i128> h(nc, 0);
-                for (int j = 0; j < nc; ++j) h[j] = (i128)2 * lin_i[comps[c][j]];
-                for (const auto& [u, v, w] : comp_edges_i[c]) { h[u] += w; h[v] += w; }
-                for (int j = 0; j < nc; ++j) if (h[j] != 0) { comp_zf = false; break; }
-            }
-            if (!comp_zf) all_zero_field = false;
+                bool comp_zf = false;
+                bool comp_i64_safe = true;
+                if (is_exact_int) {
+                    comp_zf = true;
+                    vector<i128> h(nc, 0);
+                    i128 comp_abs = 0;
+                    for (int j = 0; j < nc; ++j) {
+                        i64 lv = lin_i[comps[c][j]];
+                        h[j] = (i128)2 * lv;
+                        comp_abs += (lv < 0) ? -(i128)lv : (i128)lv;
+                    }
+                    for (const auto& [u, v, w] : comp_edges_i[c]) {
+                        h[u] += w; h[v] += w;
+                        comp_abs += (w < 0) ? -(i128)w : (i128)w;
+                    }
+                    for (int j = 0; j < nc; ++j) if (h[j] != 0) { comp_zf = false; break; }
+                    i128 safe_lim = (i128)numeric_limits<i64>::max() - 16;
+                    if (comp_zf) safe_lim /= 2;
+                    comp_i64_safe = (comp_abs <= safe_lim);
+                }
+                if (!comp_zf) all_zero_field = false;
 
-            int dg = compute_degeneracy(nc, cadj);
-            max_dg = max(max_dg, dg);
+                bool comp_hit_mem = false;
+                bool comp_hit_time = false;
+                bool comp_has_cert_lb = false;
+                i128 comp_cert_lb = 0;
 
-            vector<int> tl_order;
-            int tl_fw = nc;
-            bool is_thin = detect_thin_levels(nc, cadj, tl_order, tl_fw);
-            if (is_thin) any_thin = true;
-            else all_thin = false;
+                if (B.stage_mem_bytes == 0ULL) {
+                    comp_hit_mem = true;
+                    ++skip_comps;
+                    all_optimal = false;
+                    any_hit_mem = true;
+                    fallback_component_bounds(c);
+                    continue;
+                }
+                if (total_timer.elapsed() >= B.time_limit_s) {
+                    comp_hit_time = true;
+                    ++skip_comps;
+                    all_optimal = false;
+                    any_hit_time = true;
+                    fallback_component_bounds(c);
+                    continue;
+                }
 
-            // Stage 2: Budget-scaled ordering (no hardcoded nc <= 600 / nc <= 4000 / 1.5s / 2.0s / 50 / 52)
-            int md_w = dg, mf_w = dg;
-            ElimPlan mf_plan;
-            bool comp_hit_mem = false;
-            bool comp_hit_time = false;
+                int dg = compute_degeneracy(nc, cadj);
+                max_dg = max(max_dg, dg);
 
-            double rem_for_ord = max(0.0, B.time_limit_s - total_timer.elapsed());
-            if (rem_for_ord <= 0.0) {
-                comp_hit_time = true;
-                mf_plan.aborted = true;
-                mf_plan.width = dg;
-            } else if (dg <= B.dg_skip) {
-                double md_cap = min(B.ord_md_time_s, rem_for_ord * 0.45);
-                auto md_plan = compute_elim_order(nc, cadj, false, B.width_abort, md_cap);
-                md_w = md_plan.aborted ? max(md_plan.width, B.width_abort + 1) : md_plan.width;
-                double rem_after_md = max(0.0, B.time_limit_s - total_timer.elapsed());
-                if (rem_after_md > 0.0 && (!md_plan.aborted || md_plan.width <= B.width_abort)) {
-                    double mf_cap = min(B.ord_mf_time_s, rem_after_md * 0.55);
-                    mf_plan = compute_elim_order(nc, cadj, true, B.width_abort, mf_cap);
-                    mf_w = mf_plan.aborted ? max(mf_plan.width, B.width_abort + 1) : mf_plan.width;
-                    if (mf_plan.aborted && !md_plan.aborted) {
+                vector<int> tl_order;
+                int tl_fw = nc;
+                bool is_thin = detect_thin_levels(nc, cadj, tl_order, tl_fw, B.time_limit_s, total_timer);
+                if (is_thin) any_thin = true;
+                else all_thin = false;
+
+                // Stage 2: Budget-scaled ordering (no hardcoded nc cutoffs)
+                int md_w = dg, mf_w = dg;
+                ElimPlan mf_plan;
+                bool ord_hit_mem_cutoff = false;
+                bool ord_hit_time = false;
+
+                double rem_for_ord = max(0.0, B.time_limit_s - total_timer.elapsed());
+                if (rem_for_ord <= 0.0) {
+                    comp_hit_time = true;
+                    ord_hit_time = true;
+                    mf_plan.aborted = true;
+                    mf_plan.width = dg;
+                } else if (dg <= B.dg_skip) {
+                    double md_cap = min(B.ord_md_time_s, rem_for_ord * 0.45);
+                    auto md_plan = compute_elim_order(nc, cadj, false, B.width_abort, md_cap);
+                    md_w = md_plan.aborted ? max(md_plan.width, B.width_abort + 1) : md_plan.width;
+                    double rem_after_md = max(0.0, B.time_limit_s - total_timer.elapsed());
+                    if (rem_after_md > 0.0 && (!md_plan.aborted || md_plan.width <= B.width_abort)) {
+                        double mf_cap = min(B.ord_mf_time_s, rem_after_md * 0.55);
+                        mf_plan = compute_elim_order(nc, cadj, true, B.width_abort, mf_cap);
+                        mf_w = mf_plan.aborted ? max(mf_plan.width, B.width_abort + 1) : mf_plan.width;
+                        if (mf_plan.aborted && !md_plan.aborted) {
+                            mf_plan = std::move(md_plan);
+                            mf_w = md_w;
+                        }
+                    } else {
                         mf_plan = std::move(md_plan);
                         mf_w = md_w;
                     }
+                    if (mf_plan.aborted) {
+                        if (mf_plan.width > B.width_abort) ord_hit_mem_cutoff = true;
+                        else ord_hit_time = true;
+                    }
                 } else {
-                    mf_plan = std::move(md_plan);
-                    mf_w = md_w;
+                    md_w = dg; mf_w = dg;
+                    mf_plan.aborted = true;
+                    mf_plan.width = dg;
+                    ord_hit_mem_cutoff = true;
                 }
-            } else {
-                md_w = dg; mf_w = dg;
-                mf_plan.aborted = true;
-                mf_plan.width = dg;
-            }
-            max_md_w = max(max_md_w, md_w);
-            max_mf_w = max(max_mf_w, mf_w);
+                max_md_w = max(max_md_w, md_w);
+                max_mf_w = max(max_mf_w, mf_w);
 
-            vector<int> best_forder;
-            int best_fw = nc;
-            if (is_thin && tl_fw < best_fw) { best_fw = tl_fw; best_forder = tl_order; }
-            if (!mf_plan.order.empty() && (int)mf_plan.order.size() == nc) {
-                int fw1 = compute_frontier_width(nc, cadj, mf_plan.order);
-                if (fw1 < best_fw) { best_fw = fw1; best_forder = mf_plan.order; }
-                vector<int> rev = mf_plan.order;
-                reverse(rev.begin(), rev.end());
-                int fw2 = compute_frontier_width(nc, cadj, rev);
-                if (fw2 < best_fw) { best_fw = fw2; best_forder = std::move(rev); }
-            }
-            {
-                double rem_rcm = max(0.0, B.time_limit_s - total_timer.elapsed());
-                if (rem_rcm > 0.0) {
-                    bool rcm_to = false;
-                    auto rcm = compute_rcm_order(nc, cadj, min(B.ord_rcm_time_s, rem_rcm * 0.35), rcm_to);
-                    if (!rcm_to && (int)rcm.size() == nc) {
-                        int fw3 = compute_frontier_width(nc, cadj, rcm);
-                        if (fw3 < best_fw) { best_fw = fw3; best_forder = std::move(rcm); }
+                vector<int> best_forder;
+                int best_fw = nc;
+                if (is_thin && tl_fw < best_fw) { best_fw = tl_fw; best_forder = tl_order; }
+                if (!mf_plan.order.empty() && (int)mf_plan.order.size() == nc) {
+                    int fw1 = compute_frontier_width(nc, cadj, mf_plan.order);
+                    if (fw1 < best_fw) { best_fw = fw1; best_forder = mf_plan.order; }
+                    vector<int> rev = mf_plan.order;
+                    reverse(rev.begin(), rev.end());
+                    int fw2 = compute_frontier_width(nc, cadj, rev);
+                    if (fw2 < best_fw) { best_fw = fw2; best_forder = std::move(rev); }
+                }
+                {
+                    double rem_rcm = max(0.0, B.time_limit_s - total_timer.elapsed());
+                    if (rem_rcm > 0.0) {
+                        bool rcm_to = false;
+                        auto rcm = compute_rcm_order(nc, cadj, min(B.ord_rcm_time_s, rem_rcm * 0.35), rcm_to);
+                        if (!rcm_to && (int)rcm.size() == nc) {
+                            int fw3 = compute_frontier_width(nc, cadj, rcm);
+                            if (fw3 < best_fw) { best_fw = fw3; best_forder = std::move(rcm); }
+                        }
                     }
                 }
-            }
-            max_fw = max(max_fw, best_fw);
+                // Always fall back to identity ordering so Stages 3b/4 are never left without an order
+                if (best_forder.empty()) {
+                    best_forder.resize(nc);
+                    iota(best_forder.begin(), best_forder.end(), 0);
+                    best_fw = compute_frontier_width(nc, cadj, best_forder);
+                }
+                max_fw = max(max_fw, best_fw);
 
-            // Stage 3a: Exact Min-Fill Variable Elimination (memory-budget driven!)
-            bool comp_done = false;
-            bool comp_solved = false;
-            if (!mf_plan.aborted && mf_w <= B.ve_max_w && total_timer.elapsed() < B.time_limit_s) {
-                // Pre-check cumulative traceback bytes against ve_mem_bytes before allocating
-                if (mf_plan.total_entries <= B.ve_mem_bytes) {
-                    if (is_exact_int) {
+                // Stage 3a: Exact Min-Fill Variable Elimination (memory-budget driven!)
+                bool comp_done = false;
+                bool comp_solved = false;
+                bool ve_mem_hit = false;
+                bool can_run_ve_order = (!mf_plan.aborted && mf_w <= B.ve_max_w)
+                                     || (ord_hit_time && !ord_hit_mem_cutoff && (int)mf_plan.order.size() == nc && B.ve_max_w >= 0);
+                if (can_run_ve_order && (!is_exact_int || comp_i64_safe) && total_timer.elapsed() < B.time_limit_s) {
+                    if (mf_plan.aborted || mf_plan.total_entries <= B.ve_mem_bytes) {
+                        if (is_exact_int) {
+                            vector<i64> clin(nc);
+                            for (int j = 0; j < nc; ++j) clin[j] = lin_i[comps[c][j]];
+                            auto ve = run_exact_ve<i64>(
+                                nc, clin, comp_edges_i[c], mf_plan.order, B.time_limit_s, total_timer, B.ve_mem_bytes
+                            );
+                            if (ve.ok && eval_qubo_int_128(nc, clin, comp_edges_i[c], ve.x) == (i128)ve.opt) {
+                                for (int j = 0; j < nc; ++j) x_sol[comps[c][j]] = ve.x[j];
+                                total_obj_i += ve.opt; total_lb_i += ve.opt;
+                                peak_states = max(peak_states, ve.peak_entries);
+                                ++ve_comps; comp_done = true; comp_solved = true;
+                            } else {
+                                if (ve.hit_mem_limit) ve_mem_hit = true;
+                                if (ve.hit_time_limit) comp_hit_time = true;
+                            }
+                        } else {
+                            vector<double> clin(nc);
+                            for (int j = 0; j < nc; ++j) clin[j] = lin_d[comps[c][j]];
+                            auto ve = run_exact_ve<double>(
+                                nc, clin, comp_edges_d[c], mf_plan.order, B.time_limit_s, total_timer, B.ve_mem_bytes
+                            );
+                            if (ve.ok) {
+                                for (int j = 0; j < nc; ++j) x_sol[comps[c][j]] = ve.x[j];
+                                total_obj_d += ve.opt;
+                                total_lb_d = add_down_f64(total_lb_d, ve.opt);
+                                peak_states = max(peak_states, ve.peak_entries);
+                                ++ve_comps; comp_done = true; comp_solved = true;
+                            } else {
+                                if (ve.hit_mem_limit) ve_mem_hit = true;
+                                if (ve.hit_time_limit) comp_hit_time = true;
+                            }
+                        }
+                    } else {
+                        ve_mem_hit = true;
+                    }
+                } else if (B.ve_mem_capped && (ord_hit_mem_cutoff || (!mf_plan.aborted && mf_w > B.ve_max_w))) {
+                    ve_mem_hit = true;
+                } else if (!is_exact_int && ord_hit_time && total_timer.elapsed() >= B.time_limit_s) {
+                    comp_hit_time = true;
+                }
+                if (comp_done) continue;
+                // Float64 has no downstream integer stages: propagate Stage 3a memory hit directly!
+                if (!is_exact_int && ve_mem_hit) comp_hit_mem = true;
+
+                // Stage 3b: Exact Dense Frontier DP (with private disk-checkpointed traceback & optional OpenMP!)
+                bool dense_mem_hit = false;
+                if (is_exact_int && comp_i64_safe && !best_forder.empty() && total_timer.elapsed() < B.time_limit_s) {
+                    int comp_eff_w = comp_zf ? max(0, best_fw - 1) : best_fw;
+                    if (comp_eff_w <= B.dense_max_eff_w) {
                         vector<i64> clin(nc);
                         for (int j = 0; j < nc; ++j) clin[j] = lin_i[comps[c][j]];
-                        auto ve = run_exact_ve<i64>(
-                            nc, clin, comp_edges_i[c], mf_plan.order, B.time_limit_s, total_timer, B.ve_mem_bytes
+                        auto df = run_exact_dense_frontier_dp(
+                            nc, clin, comp_edges_i[c], best_forder, comp_zf,
+                            B.time_limit_s, total_timer, B.dense_max_eff_w, B.dense_mem_bytes,
+                            cfg.ckpt_dir, cfg.force_ckpt
                         );
-                        if (ve.ok && eval_qubo_int(nc, clin, comp_edges_i[c], ve.x) == ve.opt) {
-                            for (int j = 0; j < nc; ++j) x_sol[comps[c][j]] = ve.x[j];
-                            total_obj_i += ve.opt; total_lb_i += ve.opt;
-                            peak_states = max(peak_states, ve.peak_entries);
-                            ++ve_comps; comp_done = true; comp_solved = true;
-                        } else {
-                            if (ve.hit_mem_limit) comp_hit_mem = true;
-                            if (ve.hit_time_limit) comp_hit_time = true;
+                        total_scatter_steps += df.scatter_steps;
+                        total_parallel_gather_steps += df.parallel_gather_steps;
+                        if (df.used_disk_ckpt) any_used_ckpt = true;
+                        if (df.has_certified_opt_lb) {
+                            comp_has_cert_lb = true;
+                            comp_cert_lb = df.certified_opt_lb;
                         }
-                    } else {
-                        vector<double> clin(nc);
-                        for (int j = 0; j < nc; ++j) clin[j] = lin_d[comps[c][j]];
-                        auto ve = run_exact_ve<double>(
-                            nc, clin, comp_edges_d[c], mf_plan.order, B.time_limit_s, total_timer, B.ve_mem_bytes
-                        );
-                        if (ve.ok) {
-                            for (int j = 0; j < nc; ++j) x_sol[comps[c][j]] = ve.x[j];
-                            total_obj_d += ve.opt; total_lb_d += ve.opt;
-                            peak_states = max(peak_states, ve.peak_entries);
-                            ++ve_comps; comp_done = true; comp_solved = true;
+                        if (df.ok && eval_qubo_int_128(nc, clin, comp_edges_i[c], df.x) == (i128)df.opt) {
+                            for (int j = 0; j < nc; ++j) x_sol[comps[c][j]] = df.x[j];
+                            total_obj_i += df.opt; total_lb_i += df.opt;
+                            peak_states = max(peak_states, df.peak_entries);
+                            ++dense_comps; comp_done = true; comp_solved = true;
                         } else {
-                            if (ve.hit_mem_limit) comp_hit_mem = true;
-                            if (ve.hit_time_limit) comp_hit_time = true;
+                            if (df.hit_mem_limit) dense_mem_hit = true;
+                            if (df.hit_time_limit) comp_hit_time = true;
                         }
+                    } else if (B.dense_mem_capped) {
+                        dense_mem_hit = true;
                     }
-                } else {
-                    comp_hit_mem = true;
                 }
-            } else if (!mf_plan.aborted && mf_w > B.ve_max_w && B.ve_mem_capped) {
-                comp_hit_mem = true;
-            }
-            if (comp_done) continue;
+                if (comp_done) continue;
 
-            // Stage 3b: Exact Dense Frontier DP (with disk-checkpointed traceback & optional OpenMP!)
-            if (is_exact_int && !best_forder.empty() && total_timer.elapsed() < B.time_limit_s) {
-                int comp_eff_w = comp_zf ? max(0, best_fw - 1) : best_fw;
-                if (comp_eff_w <= B.dense_max_eff_w) {
+                // Stage 4: Exact Backward WMB-MM + Pruned Sparse Frontier DP (no hardcoded nc <= 2500!)
+                if (is_exact_int && comp_i64_safe && !best_forder.empty() && best_fw <= B.pruned_max_fw &&
+                    total_timer.elapsed() < B.time_limit_s) {
                     vector<i64> clin(nc);
                     for (int j = 0; j < nc; ++j) clin[j] = lin_i[comps[c][j]];
-                    auto df = run_exact_dense_frontier_dp(
-                        nc, clin, comp_edges_i[c], best_forder, comp_zf,
-                        B.time_limit_s, total_timer, B.dense_max_eff_w, B.dense_mem_bytes,
-                        cfg.ckpt_dir, cfg.force_ckpt
-                    );
-                    if (df.used_disk_ckpt) any_used_ckpt = true;
-                    if (df.ok && eval_qubo_int(nc, clin, comp_edges_i[c], df.x) == df.opt) {
-                        for (int j = 0; j < nc; ++j) x_sol[comps[c][j]] = df.x[j];
-                        total_obj_i += df.opt; total_lb_i += df.opt;
-                        peak_states = max(peak_states, df.peak_entries);
-                        ++dense_comps; comp_done = true; comp_solved = true;
-                    } else {
-                        if (df.hit_mem_limit) comp_hit_mem = true;
-                        if (df.hit_time_limit) comp_hit_time = true;
+                    int wb_use = B.wmb_wb;
+                    if (!B.wmb_wb_explicit && best_fw >= 24 && wb_use < 12) {
+                        uint64_t wmb_budget = B.stage4_mem_bytes / 4ULL;
+                        if ((32ULL << 12) <= wmb_budget / 8ULL) wb_use = 12;
                     }
-                } else if (B.dense_mem_capped) {
-                    comp_hit_mem = true;
-                }
-            }
-            if (comp_done) continue;
+                    auto pr = run_wmb_pruned_frontier_dp(
+                        nc, clin, comp_edges_i[c], best_forder, wb_use, B.max_states, B.stage4_mem_bytes,
+                        B.time_limit_s, total_timer, comp_zf, true, cfg.force_wide_key
+                    );
+                    total_wmb_s += pr.wmb_s;
+                    peak_states = max(peak_states, pr.peak_states);
+                    if (pr.used_wide_key) any_used_wide_key = true;
+                    // Stage 4's own memory/time flags govern integer component cascade outcome (no false Stage 3a/3b pollution!)
+                    if (pr.hit_mem_limit) comp_hit_mem = true;
+                    if (pr.hit_time_limit) comp_hit_time = true;
 
-            // Stage 4: Exact Backward WMB-MM + Pruned Sparse Frontier DP (no hardcoded nc <= 2500!)
-            if (is_exact_int && !best_forder.empty() && best_fw <= B.pruned_max_fw &&
-                total_timer.elapsed() < B.time_limit_s) {
-                vector<i64> clin(nc);
-                for (int j = 0; j < nc; ++j) clin[j] = lin_i[comps[c][j]];
-                int wb_use = B.wmb_wb;
-                if (!B.wmb_wb_explicit && best_fw >= 24 && wb_use < 12) {
-                    // Gently boost W_b on wider components only if memory budget permits
-                    uint64_t wmb_budget = max<uint64_t>(65536ULL, B.stage4_mem_bytes / 4ULL);
-                    if ((32ULL << 12) <= wmb_budget / 8ULL) wb_use = 12;
-                }
-                auto pr = run_wmb_pruned_frontier_dp(
-                    nc, clin, comp_edges_i[c], best_forder, wb_use, B.max_states, B.stage4_mem_bytes,
-                    B.time_limit_s, total_timer, comp_zf, true
-                );
-                total_wmb_s += pr.wmb_s;
-                peak_states = max(peak_states, pr.peak_states);
-                if (pr.used_wide_key) any_used_wide_key = true;
-                if (pr.hit_mem_limit) comp_hit_mem = true;
-                if (pr.hit_time_limit) comp_hit_time = true;
+                    i128 triv_c = trivial_lb_int_128(nc, clin, comp_edges_i[c]);
+                    if (comp_has_cert_lb && comp_cert_lb > triv_c) triv_c = comp_cert_lb;
 
-                if (pr.solved && eval_qubo_int(nc, clin, comp_edges_i[c], pr.best_x) == pr.ub) {
-                    for (int j = 0; j < nc; ++j) x_sol[comps[c][j]] = pr.best_x[j];
-                    total_obj_i += pr.ub; total_lb_i += pr.lb;
-                    ++pruned_comps; comp_done = true; comp_solved = true;
-                } else if (pr.ran_wmb) {
-                    for (int j = 0; j < nc; ++j) x_sol[comps[c][j]] = pr.best_x[j];
-                    total_obj_i += pr.ub; total_lb_i += pr.lb;
-                    ++bound_comps; all_optimal = false; comp_done = true;
-                } else if (!pr.best_x.empty()) {
-                    for (int j = 0; j < nc; ++j) x_sol[comps[c][j]] = pr.best_x[j];
-                    total_obj_i += pr.ub; total_lb_i += pr.lb;
-                    ++bound_comps; all_optimal = false; comp_done = true;
-                }
-            } else if (total_timer.elapsed() >= B.time_limit_s) {
-                comp_hit_time = true;
-            }
-
-            if (!comp_solved) {
-                if (comp_hit_mem) any_hit_mem = true;
-                if (comp_hit_time) any_hit_time = true;
-            }
-
-            if (!comp_done) {
-                ++skip_comps;
-                all_optimal = false;
-                if (comp_hit_mem || comp_hit_time) {
-                    // Graceful budget reporting: emit valid primal & certified dual bounds even on early budget exit
-                    fallback_component_bounds(c);
+                    if (pr.solved && !pr.best_x.empty() && eval_qubo_int_128(nc, clin, comp_edges_i[c], pr.best_x) == pr.ub) {
+                        for (int j = 0; j < nc; ++j) x_sol[comps[c][j]] = pr.best_x[j];
+                        total_obj_i += pr.ub; total_lb_i += pr.lb;
+                        ++pruned_comps; comp_done = true; comp_solved = true;
+                    } else if (!pr.best_x.empty()) {
+                        // Re-evaluate primal witness explicitly (never trust unverified pr.ub or failed solved lb!)
+                        i128 verified_ub = eval_qubo_int_128(nc, clin, comp_edges_i[c], pr.best_x);
+                        i128 safe_lb = triv_c;
+                        if (pr.solved) {
+                            if (pr.has_wmb_lb && pr.wmb_lb > safe_lb) safe_lb = pr.wmb_lb;
+                        } else if (pr.has_lb && pr.lb > safe_lb) {
+                            safe_lb = pr.lb;
+                        }
+                        for (int j = 0; j < nc; ++j) x_sol[comps[c][j]] = pr.best_x[j];
+                        total_obj_i += verified_ub; total_lb_i += safe_lb;
+                        ++bound_comps; all_optimal = false; comp_done = true;
+                    }
                 } else {
-                    all_have_lb = false;
+                    if (total_timer.elapsed() >= B.time_limit_s) {
+                        comp_hit_time = true;
+                    } else if (is_exact_int && !comp_i64_safe) {
+                        // Magnitude exceeds safe i64 kernel bound: emit valid exact i128 fallback bounds
+                        comp_hit_mem = true;
+                    } else if (is_exact_int && !B.pruned_fw_explicit && (ve_mem_hit || dense_mem_hit)) {
+                        comp_hit_mem = true;
+                    }
                 }
+
+                if (!comp_solved) {
+                    if (comp_hit_mem) any_hit_mem = true;
+                    if (comp_hit_time) any_hit_time = true;
+                }
+
+                if (!comp_done) {
+                    ++skip_comps;
+                    all_optimal = false;
+                    // Always populate valid fallback bounds on unresolved components so any budget exit
+                    // (including mixed multi-component runs) has complete, valid global obj/lb/x!
+                    fallback_component_bounds(c, comp_has_cert_lb, comp_cert_lb);
+                    if (!comp_hit_mem && !comp_hit_time) {
+                        all_have_lb = false;
+                    }
+                }
+            }
+        } catch (const bad_alloc&) {
+            any_hit_mem = true;
+            all_optimal = false;
+            all_have_lb = true;
+            x_sol.assign(n, 0);
+            if (is_exact_int) {
+                total_obj_i = 0;
+                total_lb_i = 0;
+                for (int i = 0; i < n; ++i) if (lin_i[i] < 0) total_lb_i += lin_i[i];
+                for (const auto& [u, v, w] : edges_i) if (w < 0) total_lb_i += w;
+            } else {
+                total_obj_d = 0.0;
+                total_lb_d = 0.0;
+                for (int i = 0; i < n; ++i) if (lin_d[i] < 0.0) total_lb_d = add_down_f64(total_lb_d, lin_d[i]);
+                for (const auto& [u, v, w] : edges_d) if (w < 0.0) total_lb_d = add_down_f64(total_lb_d, w);
             }
         }
 
@@ -2718,10 +3386,13 @@ int main(int argc, char** argv) {
              << ",\"pruned_comps\":" << pruned_comps << ",\"bound_comps\":" << bound_comps
              << ",\"skip_comps\":" << skip_comps
              << ",\"peak_states\":" << peak_states
+             << ",\"scatter_steps\":" << total_scatter_steps
+             << ",\"parallel_gather_steps\":" << total_parallel_gather_steps
              << ",\"dp_s\":" << fixed << setprecision(6) << dp_s
              << ",\"wmb_s\":" << fixed << setprecision(6) << total_wmb_s
              << ",\"exact_int\":" << (is_exact_int ? "true" : "false")
              << ",\"mem_limit_mib\":" << fixed << setprecision(2) << B.mem_limit_mib
+             << ",\"mem_source\":\"" << B.mem_source << "\""
              << ",\"time_limit_s\":" << fixed << setprecision(3) << B.time_limit_s
              << ",\"derived_ve_max_w\":" << B.ve_max_w
              << ",\"derived_dense_max_eff_w\":" << B.dense_max_eff_w
@@ -2732,9 +3403,13 @@ int main(int argc, char** argv) {
              << ",\"used_disk_ckpt\":" << (any_used_ckpt ? "true" : "false")
              << ",\"used_wide_key\":" << (any_used_wide_key ? "true" : "false");
 
-        if (all_optimal || all_have_lb) {
-            if (is_exact_int) cout << ",\"obj\":" << (i64)total_obj_i << ",\"lb\":" << (i64)total_lb_i;
-            else cout << ",\"obj\":" << setprecision(15) << total_obj_d << ",\"lb\":" << setprecision(15) << total_lb_d;
+        if (all_optimal || all_have_lb || any_hit_time || any_hit_mem) {
+            if (is_exact_int) {
+                cout << ",\"obj\":" << i128_to_string(total_obj_i) << ",\"lb\":" << i128_to_string(total_lb_i);
+            } else {
+                cout << defaultfloat << setprecision(17)
+                     << ",\"obj\":" << total_obj_d << ",\"lb\":" << total_lb_d;
+            }
             cout << ",\"x\":\"";
             for (int i = 0; i < n; ++i) cout << (x_sol[i] ? '1' : '0');
             cout << "\"";
