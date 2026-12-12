@@ -334,6 +334,89 @@ class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
                 gen.prepare_submission_root(tmpdir, "README.md", flag="--portfolio-dir", overwrite=True)
             self.assertTrue(reg_file.exists())
 
+            # Round-2 B1: symlinked parent directory under qoblib_root must NEVER redirect deletion outside checkout!
+            outside_dir = Path(tmpdir) / "outside_precious"
+            outside_dir.mkdir()
+            ext_sub = outside_dir / "target_sub"
+            ext_sub.mkdir()
+            ext_file = ext_sub / "vital.txt"
+            ext_file.write_text("must survive", encoding="utf-8")
+            fake_checkout = Path(tmpdir) / "fake_qoblib"
+            (fake_checkout / "06-portfolio").mkdir(parents=True)
+            (fake_checkout / "06-portfolio" / "submissions").symlink_to(outside_dir)
+            with self.assertRaisesRegex(ValueError, "symlinked parent"):
+                gen.prepare_submission_root(
+                    str(fake_checkout / "06-portfolio" / "submissions"),
+                    "target_sub",
+                    flag="--portfolio-dir",
+                    overwrite=True,
+                    qoblib_root=str(fake_checkout),
+                )
+            self.assertTrue(ext_file.exists())
+
+            # Round-2 B2: concurrent directory creation without --overwrite must NEVER rmtree!
+            from unittest import mock
+
+            race_root = Path(tmpdir) / "race_checkout"
+            race_parent = race_root / "06-portfolio" / "submissions"
+            race_parent.mkdir(parents=True)
+            race_target = race_parent / "race_sub"
+            race_keep = race_target / "created_concurrently.txt"
+
+            orig_check = gen.check_submission_root_target
+
+            def racing_check(*args, **kwargs):
+                res = orig_check(*args, **kwargs)
+                # Simulate another process creating race_target right after pre-validation!
+                if not race_target.exists():
+                    race_target.mkdir()
+                    race_keep.write_text("concurrent", encoding="utf-8")
+                return res
+
+            with mock.patch.object(gen, "check_submission_root_target", side_effect=racing_check):
+                with self.assertRaises(FileExistsError):
+                    gen.prepare_submission_root(
+                        str(race_parent),
+                        "race_sub",
+                        flag="--portfolio-dir",
+                        overwrite=False,
+                        qoblib_root=str(race_root),
+                    )
+            self.assertTrue(race_keep.exists())
+
+    def test_a050_row_bounds_rejection_floored_flag_and_legacy_infeas_guard(self):
+        """Regression for Round-2 B4 & N4: legacy infeas_lb guard, bound_is_floored bypass, and proved rejection."""
+        from decimal import Decimal
+
+        # Exact 0.7500 margin with exact dyadic float -100.25:
+        # accepted when bound_is_floored=True, rejected when legacy (False) because -0.0001 guard -> 0.7499!
+        base_proved = {
+            "instance": "a050_synth_proved",
+            "best_obj": -100,
+            "raw_cert_lb": -100.25,
+            "infeas_lb": 8271947.7,
+            "proved_optimal": True,
+        }
+        res_fresh = gen.compute_a050_row_bounds({**base_proved, "bound_is_floored": True})
+        self.assertEqual(res_fresh["opt_bound_str"], "-100.0")
+        self.assertEqual(res_fresh["safe_margin_dec"], Decimal("0.7500"))
+        self.assertEqual(res_fresh["safe_infeas_dec"], Decimal("8271947.7"))
+
+        with self.assertRaisesRegex(ValueError, "fails strict certification guard"):
+            gen.compute_a050_row_bounds({**base_proved, "bound_is_floored": False})
+
+        # Legacy spectral infeas_lb=8271947.7 (true 8271947.6987...) must be guarded by -0.1 -> 8271947.6
+        res_legacy_ok = gen.compute_a050_row_bounds(
+            {**base_proved, "raw_cert_lb": -100.125, "bound_is_floored": False}
+        )
+        self.assertEqual(res_legacy_ok["safe_infeas_dec"], Decimal("8271947.6"))
+
+        # Low infeas_lb <= best_obj must also reject proved row even if raw_cert_lb is tight
+        with self.assertRaisesRegex(ValueError, "fails strict certification guard"):
+            gen.compute_a050_row_bounds(
+                {**base_proved, "raw_cert_lb": -100.0, "infeas_lb": -100.0, "bound_is_floored": True}
+            )
+
     def test_mocked_highs_invalid_status_and_none_bound_cli_formatting(self):
         """Regression for Round-1 B4: invalid HiGHS statuses produce cert_lb=None and format cleanly as N/A."""
         from unittest import mock
@@ -407,63 +490,90 @@ class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
                 self.assertFalse(r_sw["beats_gur_lb"])
 
     def test_ceil_lb_and_closed_never_contradict_floored_cert_lb(self):
-        """Regression for Round-1 B4: if HiGHS LB is UB - 0.995, cert_lb floors below UB - 0.995 and closed=False."""
+        """Regression for Round-1 B4 & Round-2 B5: test BOTH sides of 0.75 margin on a FEASIBLE fixture for OA and sweep."""
         from unittest import mock
         import highspy
         import portfolio_a050_exact_oa as oa
+        import sweep_a050_all48 as sweep
 
-        txt = build_synthetic_portfolio_qs(T=1, n_assets=50, B_MAX=4, C_CASH=10)
+        # Feasible capacities (C_CASH=3 <= 7, B_MAX=2 <= 3) so all-zeros k=0 is genuinely feasible!
+        txt = build_synthetic_portfolio_qs(T=1, n_assets=50, B_MAX=2, C_CASH=3)
         inst = self._parse_text_helper(txt, n_assets=50)
-        ub_zero = inst.eval_raw_from_k(common.np.zeros((inst.T, inst.G), dtype=int), raise_on_infeasible=False)
-        target_dual = (ub_zero - 0.995) - inst.const_term
+        ub_zero = inst.eval_raw_from_k(common.np.zeros((inst.T, inst.G), dtype=int), raise_on_infeasible=True)
+        self.assertLess(abs(ub_zero), 10**9, f"Fixture must yield a finite feasible incumbent, got {ub_zero}")
 
-        class FakeInfo:
-            objective_function_value = target_dual
-            mip_dual_bound = target_dual
+        def make_fake_highs(target_dual: float):
+            class FakeInfo:
+                objective_function_value = target_dual
+                mip_dual_bound = target_dual
 
-        class FakeSol:
-            def __init__(self, n):
-                self.col_value = [0.0] * n
+            class FakeSol:
+                def __init__(self, n):
+                    self.col_value = [0.0] * n
 
-        class FakeHighs:
-            def __init__(self):
-                self._ncols = 0
-                self._mip = False
+            class FakeHighs:
+                def __init__(self):
+                    self._ncols = 0
+                    self._mip = False
 
-            def setOptionValue(self, *args, **kwargs):
-                pass
+                def setOptionValue(self, *args, **kwargs):
+                    pass
 
-            def passModel(self, lp):
-                self._ncols = lp.num_col_
+                def passModel(self, lp):
+                    self._ncols = lp.num_col_
 
-            def addCol(self, *args, **kwargs):
-                self._ncols += 1
+                def addCol(self, *args, **kwargs):
+                    self._ncols += 1
 
-            def addRow(self, *args, **kwargs):
-                pass
+                def addRow(self, *args, **kwargs):
+                    pass
 
-            def changeColIntegrality(self, *args, **kwargs):
-                self._mip = True
+                def changeColIntegrality(self, *args, **kwargs):
+                    self._mip = True
 
-            def run(self):
-                pass
+                def run(self):
+                    pass
 
-            def getModelStatus(self):
-                return highspy.HighsModelStatus.kOptimal
+                def getModelStatus(self):
+                    return highspy.HighsModelStatus.kOptimal
 
-            def getInfo(self):
-                return FakeInfo()
+                def getInfo(self):
+                    return FakeInfo()
 
-            def getSolution(self):
-                return FakeSol(self._ncols)
+                def getSolution(self):
+                    return FakeSol(self._ncols)
+
+            return FakeHighs
 
         with tempfile.TemporaryDirectory() as td:
-            qs_p = Path(td) / "border.qs"
+            qs_dir = Path(td) / "06-portfolio" / "models" / "unconstrained_quadratic_optimization" / "qs_files"
+            qs_dir.mkdir(parents=True)
+            qs_p = qs_dir / "border.qs"
             qs_p.write_text(txt, encoding="utf-8")
-            with mock.patch.object(highspy, "Highs", FakeHighs):
-                r = oa.solve_a050_exact_oa(str(qs_p), time_lim_total=5.0, threads=1)
-            self.assertFalse(r["closed"])
-            self.assertLessEqual(r["cert_lb"], ub_zero - 0.995)
+
+            # Below 0.75 margin (LB = UB - 0.995 -> margin = 0.005 < 0.75): must NOT close!
+            below_dual = (ub_zero - 0.995) - inst.const_term
+            with mock.patch.object(highspy, "Highs", make_fake_highs(below_dual)):
+                r_oa_lo = oa.solve_a050_exact_oa(str(qs_p), time_lim_total=5.0, threads=1)
+                with mock.patch.object(sweep, "QOBLIB", td):
+                    r_sw_lo = sweep.solve_one(("border.qs", ub_zero, "TIME_LIMIT", ub_zero - 100.0, 100, 5.0, 1))
+            self.assertEqual(r_oa_lo["raw_ub"], ub_zero)
+            self.assertFalse(r_oa_lo["closed"])
+            self.assertLessEqual(r_oa_lo["cert_lb"], ub_zero - 0.995)
+            self.assertEqual(r_sw_lo["raw_ub"], ub_zero)
+            self.assertFalse(r_sw_lo["closed"])
+            self.assertLessEqual(r_sw_lo["cert_lb"], ub_zero - 0.995)
+
+            # Above 0.75 margin (LB = UB - 0.20 -> margin = 0.80 >= 0.75): MUST close!
+            above_dual = (ub_zero - 0.20) - inst.const_term
+            with mock.patch.object(highspy, "Highs", make_fake_highs(above_dual)):
+                r_oa_hi = oa.solve_a050_exact_oa(str(qs_p), time_lim_total=5.0, threads=1)
+                with mock.patch.object(sweep, "QOBLIB", td):
+                    r_sw_hi = sweep.solve_one(("border.qs", ub_zero, "TIME_LIMIT", ub_zero - 100.0, 100, 5.0, 1))
+            self.assertEqual(r_oa_hi["raw_ub"], ub_zero)
+            self.assertTrue(r_oa_hi["closed"])
+            self.assertEqual(r_sw_hi["raw_ub"], ub_zero)
+            self.assertTrue(r_sw_hi["closed"])
 
     def _parse_text_helper(self, text: str, n_assets: int = 50):
         with tempfile.TemporaryDirectory() as td:
@@ -554,6 +664,15 @@ class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
         pr_body = (REPO_ROOT / "qoblib-submission" / "PR_BODY.md").read_text(encoding="utf-8")
         self.assertIn("without an independently replayable exact rational dual certificate", pr_body)
         self.assertIn("strictly worse than the archived QOBLIB best-known values", pr_body)
+        # Round-2 B3/N1/N3: verify published prose statistics match submitted rows exactly
+        for doc_name, doc_txt in (("PR_BODY.md", pr_body), ("patch", patch_txt)):
+            self.assertIn("0.8581", doc_txt, f"Missing verified min margin 0.8581 in {doc_name}")
+            self.assertIn("7,706,150.1", doc_txt, f"Missing verified min exclusion gap in {doc_name}")
+            self.assertIn("0.0307%", doc_txt, f"Missing verified min open primal gap in {doc_name}")
+            self.assertIn("99.5722%", doc_txt, f"Missing verified max open primal gap in {doc_name}")
+            self.assertIn("a050_open40_with_k.json", doc_txt, f"Missing open40 archive provenance in {doc_name}")
+            self.assertNotIn("0.8582", doc_txt, f"Stale 0.8582 margin remained in {doc_name}")
+            self.assertNotIn("5,031%", doc_txt, f"Stale 5,031% gap remained in {doc_name}")
 
     def test_real_a050_solver_end_to_end_when_qoblib_present(self):
         qoblib_dir = os.environ.get("QOBLIB_DIR")
