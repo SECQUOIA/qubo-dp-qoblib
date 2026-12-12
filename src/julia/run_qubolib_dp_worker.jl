@@ -16,6 +16,7 @@ const Exact = Rational{BigInt}
 function exact_float(x::Real)
     v = Float64(x)
     isfinite(v) || error("Non-finite float: $x")
+    Exact(v) == Exact(x) || error("Inexact Float64 conversion: $x -> $v")
     return v
 end
 
@@ -126,46 +127,93 @@ function build_qt_model(braw)
     return QUBOTools.Model{Int, Float64, Int}(vm, f)
 end
 
-# Try to find an exact small integer multiplier S so all nonzero entries in L, Q are exact integers
-# with max |scaled| <= 1e11 (safe inside int64 and i128*1024 WMB).
-function find_exact_int_scale(L::Vector{Float64}, Q::Dict{Tuple{Int, Int}, Float64})
-    max_abs = 0.0
+# Exact Rational{BigInt} integrality check: finds the smallest exact integer multiplier S
+# such that every nonzero coefficient in (L, Q) satisfies denominator(r * S) == 1 and
+# max |r * S| <= max_scaled (safe inside Int64 and i128 * WMB_SCALE without rounding).
+# Approximate decimal scaling is strictly separated under `allow_approx_decimal` and never
+# tagged `exact_int = true`.
+function find_exact_int_scale(
+    L::AbstractVector{<:Real},
+    Q::AbstractDict{Tuple{Int, Int}, <:Real};
+    max_scaled::BigInt = BigInt(10)^11,
+    allow_approx_decimal::Bool = false,
+    approx_abs_tol::Float64 = 1.0e-9,
+)
+    max_abs = Exact(0)
     for v in L
-        a = abs(v)
+        r = Exact(v)
+        a = abs(r)
         a > max_abs && (max_abs = a)
     end
     for (_, v) in Q
-        a = abs(v)
+        r = Exact(v)
+        a = abs(r)
         a > max_abs && (max_abs = a)
     end
-    if max_abs == 0.0
-        return (true, 1)
+    if max_abs == 0
+        return (exact_int = true, approx_decimal_rounded = false, scale = Int64(1))
     end
-    for S in (1, 2, 4, 8, 10, 20, 100, 1000, 10000, 100000, 1000000)
-        if max_abs * S > 1.0e11
+
+    # Exact LCM of denominators in Rational{BigInt}
+    S = BigInt(1)
+    exact_ok = true
+    for v in L
+        v == 0 && continue
+        r = Exact(v)
+        S = lcm(S, denominator(r))
+        if S > max_scaled || max_abs * S > max_scaled
+            exact_ok = false
             break
         end
-        ok = true
-        for v in L
-            v == 0.0 && continue
-            sv = v * S
-            if abs(sv - round(sv)) > 1.0e-9 * max(1.0, abs(sv))
-                ok = false; break
-            end
-        end
-        ok || continue
+    end
+    if exact_ok
         for (_, v) in Q
-            v == 0.0 && continue
-            sv = v * S
-            if abs(sv - round(sv)) > 1.0e-9 * max(1.0, abs(sv))
-                ok = false; break
+            v == 0 && continue
+            r = Exact(v)
+            S = lcm(S, denominator(r))
+            if S > max_scaled || max_abs * S > max_scaled
+                exact_ok = false
+                break
             end
-        end
-        if ok
-            return (true, S)
         end
     end
-    return (false, 1)
+    if exact_ok
+        return (exact_int = true, approx_decimal_rounded = false, scale = Int64(S))
+    end
+
+    if allow_approx_decimal
+        max_abs_f = Float64(max_abs)
+        for dec_S in (1, 10, 100, 1000, 10000, 100000, 1000000)
+            if max_abs_f * dec_S > Float64(max_scaled)
+                break
+            end
+            ok = true
+            for v in L
+                vf = Float64(v)
+                vf == 0.0 && continue
+                sv = vf * dec_S
+                tol = max(approx_abs_tol, 64.0 * eps(abs(sv)))
+                if abs(sv - round(sv)) > tol
+                    ok = false; break
+                end
+            end
+            ok || continue
+            for (_, v) in Q
+                vf = Float64(v)
+                vf == 0.0 && continue
+                sv = vf * dec_S
+                tol = max(approx_abs_tol, 64.0 * eps(abs(sv)))
+                if abs(sv - round(sv)) > tol
+                    ok = false; break
+                end
+            end
+            if ok
+                return (exact_int = false, approx_decimal_rounded = true, scale = Int64(dec_S))
+            end
+        end
+    end
+
+    return (exact_int = false, approx_decimal_rounded = false, scale = Int64(1))
 end
 
 function run_dp_call(
@@ -180,7 +228,10 @@ function run_dp_call(
     pruned_max_fw::Int,
     wmb_wb::Int,
     max_states::Int,
-    time_limit_s::Float64,
+    time_limit_s::Float64;
+    L_exact::Union{Nothing, Vector{Exact}} = nothing,
+    Q_exact::Union{Nothing, Dict{Tuple{Int, Int}, Exact}} = nothing,
+    allow_approx_decimal::Bool = false,
 )
     sgn = (sense == :min ? 1 : -1)
     dir = (sgn * scale >= 0.0 ? 1 : -1)
@@ -190,42 +241,76 @@ function run_dp_call(
             "status" => (n == 0 ? "OPTIMAL_EMPTY" : "OPTIMAL_TRIVIAL"),
             "n" => n, "m" => 0, "n_comp" => 0, "n_iso" => n, "max_comp_n" => 0,
             "dg" => 0, "md_w" => 0, "mf_w" => 0, "fw" => 0, "is_thin" => false,
-            "zero_field" => true, "ve_comps" => 0, "pruned_comps" => 0,
+            "zero_field" => true, "ve_comps" => 0, "dense_comps" => 0, "pruned_comps" => 0,
             "bound_comps" => 0, "skip_comps" => 0, "peak_states" => 0,
             "dp_s" => 0.0, "wmb_s" => 0.0, "exact_int" => true,
+            "hit_mem_limit" => false, "hit_time_limit" => false,
+            "used_disk_ckpt" => false, "used_wide_key" => false,
+            "time_limit_s" => time_limit_s,
+            "approx_decimal_rounded" => false,
             "obj_dp" => val, "lb_dp" => val, "x_res" => zeros(Int, n),
         )
     end
 
-    is_exact_int, S = find_exact_int_scale(L, Q)
+    L_src = L_exact === nothing ? Exact[Exact(v) for v in L] : L_exact
+    Q_src = Q_exact === nothing ? Dict{Tuple{Int, Int}, Exact}(p => Exact(v) for (p, v) in Q if v != 0.0) : Q_exact
+
+    sc_info = find_exact_int_scale(L_src, Q_src; allow_approx_decimal = allow_approx_decimal)
+    is_exact_int = sc_info.exact_int
+    approx_decimal_rounded = sc_info.approx_decimal_rounded
+    S = sc_info.scale
+    send_as_int = is_exact_int || approx_decimal_rounded
+
     # Count nonzero edges
-    edges_nz = Tuple{Int, Int, Float64}[]
-    sizehint!(edges_nz, length(Q))
-    for ((u, v), w) in Q
-        w == 0.0 && continue
-        push!(edges_nz, (u - 1, v - 1, dir * w))
+    edges_nz = Tuple{Int, Int, Exact}[]
+    sizehint!(edges_nz, length(Q_src))
+    for ((u, v), w) in Q_src
+        w == 0 && continue
+        push!(edges_nz, (u - 1, v - 1, Exact(dir) * w))
     end
     m = length(edges_nz)
 
-    # Write PROBLEM header + data to C++ worker
-    println(dp_in, "PROBLEM $n $m $(is_exact_int ? 1 : 0) $ve_max_w $pruned_max_fw $wmb_wb $max_states $time_limit_s")
+    # Write PROBLEM_BUDGET when all legacy width/state args are auto (<= 0),
+    # otherwise send PROBLEM (converting <= 0 individual fields to -1 auto sentinel).
+    if ve_max_w <= 0 && pruned_max_fw <= 0 && wmb_wb <= 0 && max_states <= 0
+        println(dp_in, "PROBLEM_BUDGET $n $m $(send_as_int ? 1 : 0) 0 $time_limit_s")
+    else
+        ve_arg = ve_max_w <= 0 ? -1 : ve_max_w
+        fw_arg = pruned_max_fw <= 0 ? -1 : pruned_max_fw
+        wb_arg = wmb_wb <= 0 ? -1 : wmb_wb
+        ms_arg = max_states <= 0 ? 0 : max_states
+        println(dp_in, "PROBLEM $n $m $(send_as_int ? 1 : 0) $ve_arg $fw_arg $wb_arg $ms_arg $time_limit_s")
+    end
     if is_exact_int
         for i in 1:n
             i > 1 && write(dp_in, ' ')
-            print(dp_in, Int64(round(dir * L[i] * S)))
+            sv = Exact(dir) * L_src[i] * BigInt(S)
+            denominator(sv) == 1 || error("Expected exact integer scaled linear coeff, got $sv")
+            print(dp_in, Int64(numerator(sv)))
         end
         write(dp_in, '\n')
         for (u, v, w) in edges_nz
-            println(dp_in, u, ' ', v, ' ', Int64(round(w * S)))
+            sv = w * BigInt(S)
+            denominator(sv) == 1 || error("Expected exact integer scaled quadratic coeff, got $sv")
+            println(dp_in, u, ' ', v, ' ', Int64(numerator(sv)))
+        end
+    elseif approx_decimal_rounded
+        for i in 1:n
+            i > 1 && write(dp_in, ' ')
+            print(dp_in, Int64(round(Float64(Exact(dir) * L_src[i]) * S)))
+        end
+        write(dp_in, '\n')
+        for (u, v, w) in edges_nz
+            println(dp_in, u, ' ', v, ' ', Int64(round(Float64(w) * S)))
         end
     else
         for i in 1:n
             i > 1 && write(dp_in, ' ')
-            @printf(dp_in, "%.17g", dir * L[i])
+            @printf(dp_in, "%.17g", Float64(Exact(dir) * L_src[i]))
         end
         write(dp_in, '\n')
         for (u, v, w) in edges_nz
-            @printf(dp_in, "%d %d %.17g\n", u, v, w)
+            @printf(dp_in, "%d %d %.17g\n", u, v, Float64(w))
         end
     end
     flush(dp_in)
@@ -247,9 +332,51 @@ function run_dp_call(
         res["lb_dp"] = nothing
         res["x_res"] = nothing
     end
+    res["exact_int"] = is_exact_int
+    res["approx_decimal_rounded"] = approx_decimal_rounded
     res["int_scale"] = S
     delete!(res, "x")
     return res
+end
+
+function build_empty_residual_record(native, prep, x_orig::Vector{Int}, save_witness::Bool; time_limit_s::Float64 = 0.0)
+    v_exact = eval_native_exact(native, x_orig)
+    obj_dp_exact = Exact(prep.scale) * Exact(prep.offset)
+    obj_dp_f = Float64(prep.scale * prep.offset)
+    v_diff_f = abs(Float64(v_exact) - obj_dp_f)
+    v_diff_exact_rat = abs(v_exact - obj_dp_exact)
+    v_diff_exact = Float64(v_diff_exact_rat)
+    verified_ok = if prep.residual_exact
+        v_exact == obj_dp_exact
+    else
+        v_diff_f <= 1e-5 * max(1.0, abs(Float64(v_exact)))
+    end
+    status_str = verified_ok ? "OPTIMAL_PREPROCESSED" : "VERIFY_FAILED_PREPROCESSED"
+    mres = Dict{String, Any}(
+        "status" => status_str,
+        "n" => 0, "m" => 0, "n_comp" => 0, "n_iso" => 0, "max_comp_n" => 0,
+        "dg" => 0, "md_w" => 0, "mf_w" => 0, "fw" => 0,
+        "is_thin" => false, "zero_field" => true,
+        "ve_comps" => 0, "dense_comps" => 0, "pruned_comps" => 0, "bound_comps" => 0, "skip_comps" => 0,
+        "peak_states" => 0, "dp_s" => 0.0, "wmb_s" => 0.0,
+        "hit_mem_limit" => false, "hit_time_limit" => false,
+        "used_disk_ckpt" => false, "used_wide_key" => false,
+        "time_limit_s" => time_limit_s,
+        "exact_int" => (verified_ok && prep.residual_exact),
+        "approx_decimal_rounded" => false,
+        "residual_exact" => prep.residual_exact,
+        "prep_s" => prep.t_prep, "total_s" => prep.t_prep,
+        "obj_dp" => obj_dp_f, "lb_dp" => obj_dp_f,
+        "obj_verified" => Float64(v_exact),
+        "obj_verified_str" => string(v_exact),
+        "verify_diff" => v_diff_f,
+        "verify_diff_exact" => v_diff_exact,
+        "verify_diff_exact_str" => string(v_diff_exact_rat),
+    )
+    if save_witness
+        mres["x_orig"] = join(x_orig)
+    end
+    return mres
 end
 
 function run_preprocess_budgeted(braw, mode::Symbol, prep_budget_s::Float64)
@@ -298,6 +425,27 @@ function warm_preprocessing()
     end
 end
 
+function load_completed_instance_ids(out_jsonl::AbstractString)
+    done_ids = Set{Int}()
+    if isfile(out_jsonl)
+        open(out_jsonl, "r") do io
+            for line in eachline(io)
+                s = strip(line)
+                isempty(s) && continue
+                try
+                    obj = JSON.parse(s)
+                    # Only mark completed non-error records as done so ERROR_WORKER rows retry on resume.
+                    if get(obj, "status", "") != "ERROR_WORKER" && haskey(obj, "raw")
+                        push!(done_ids, Int(obj["instance_id"]))
+                    end
+                catch
+                end
+            end
+        end
+    end
+    return done_ids
+end
+
 function main()
     h5_path = ARGS[1]
     dp_bin = ARGS[2]
@@ -310,6 +458,10 @@ function main()
     max_states = parse(Int, ARGS[9])
     dp_time_limit_s = parse(Float64, ARGS[10])
     save_witness = length(ARGS) >= 11 && ARGS[11] == "1"
+    mem_limit_mib = length(ARGS) >= 12 ? ARGS[12] : get(ENV, "QUBO_DP_MEM_LIMIT_MIB", "")
+    dp_threads = length(ARGS) >= 13 ? ARGS[13] : get(ENV, "QUBO_DP_THREADS", "")
+    dp_workers = get(ENV, "QUBO_DP_WORKERS", "")
+    dp_ckpt_dir = get(ENV, "QUBO_DP_CKPT_DIR", "")
 
     ids = Int[]
     open(ids_file, "r") do io
@@ -320,120 +472,106 @@ function main()
         end
     end
 
-    # Resume support: skip already-written instance IDs
-    done_ids = Set{Int}()
-    if isfile(out_jsonl)
-        open(out_jsonl, "r") do io
-            for line in eachline(io)
-                s = strip(line)
-                isempty(s) && continue
-                try
-                    obj = JSON.parse(s)
-                    push!(done_ids, Int(obj["instance_id"]))
-                catch
-                end
-            end
-        end
-    end
+    # Resume support: skip already-completed non-error instance IDs
+    done_ids = load_completed_instance_ids(out_jsonl)
 
     warm_preprocessing()
 
-    # Launch persistent C++ DP worker
-    proc = open(`$dp_bin`, "r+")
+    # Launch persistent C++ DP worker with optional resource-budget flags
+    dp_cmd_args = String[dp_bin, "--time-limit-s", string(dp_time_limit_s)]
+    !isempty(mem_limit_mib) && append!(dp_cmd_args, ["--mem-limit-mib", mem_limit_mib])
+    !isempty(dp_threads) && append!(dp_cmd_args, ["--threads", dp_threads])
+    !isempty(dp_workers) && append!(dp_cmd_args, ["--workers", dp_workers])
+    !isempty(dp_ckpt_dir) && append!(dp_cmd_args, ["--ckpt-dir", dp_ckpt_dir])
+    proc = open(Cmd(dp_cmd_args), "r+")
 
     open(out_jsonl, "a") do out_io
         h5open(h5_path, "r") do h5
             done_cnt = 0
             for inst_id in ids
                 inst_id in done_ids && continue
-                native = read_native_tuple(h5, inst_id)
-                braw = exact_bool_tuple(native)
-                n_cur = native.n
+                n_cur = 0
+                try
+                    native = read_native_tuple(h5, inst_id)
+                    braw = exact_bool_tuple(native)
+                    n_cur = native.n
 
-                rec = Dict{String, Any}(
-                    "instance_id" => inst_id,
-                    "n_orig" => native.n,
-                    "m_orig" => length(native.Q),
-                    "sense" => String(native.sense),
-                    "domain" => String(native.domain),
-                )
+                    rec = Dict{String, Any}(
+                        "instance_id" => inst_id,
+                        "n_orig" => native.n,
+                        "m_orig" => length(native.Q),
+                        "sense" => String(native.sense),
+                        "domain" => String(native.domain),
+                    )
 
-                # --- RAW ---
-                raw_dp = run_dp_call(
-                    proc, proc, braw.n, braw.L, braw.Q, braw.scale, braw.offset, braw.sense,
-                    ve_max_w, pruned_max_fw, wmb_wb, max_states, dp_time_limit_s
-                )
-                raw_x = pop!(raw_dp, "x_res")
-                if raw_x !== nothing
-                    v_exact = eval_native_exact(native, raw_x)
-                    raw_dp["obj_verified"] = Float64(v_exact)
-                    raw_dp["obj_verified_str"] = string(v_exact)
-                    raw_dp["verify_diff"] = abs(Float64(v_exact) - Float64(raw_dp["obj_dp"]))
-                    if save_witness
-                        raw_dp["x_orig"] = join(raw_x)
-                    end
-                else
-                    raw_dp["obj_verified"] = nothing
-                    raw_dp["verify_diff"] = nothing
-                end
-                raw_dp["prep_s"] = 0.0
-                raw_dp["total_s"] = Float64(raw_dp["dp_s"])
-                raw_dp["residual_exact"] = true
-                rec["raw"] = raw_dp
-
-                # --- STRONG & WEAK ---
-                for mode in (:strong, :weak)
-                    mkey = String(mode)
-                    prep = run_preprocess_budgeted(braw, mode, prep_budget_s)
-                    if prep.n_res == 0
-                        x_orig = Int.(QUBOPreprocessing.reconstruct(prep.mat, Int[]).state)
-                        v_exact = eval_native_exact(native, x_orig)
-                        mres = Dict{String, Any}(
-                            "status" => "OPTIMAL_PREPROCESSED",
-                            "n" => 0, "m" => 0, "n_comp" => 0, "n_iso" => 0, "max_comp_n" => 0,
-                            "dg" => 0, "md_w" => 0, "mf_w" => 0, "fw" => 0,
-                            "is_thin" => false, "zero_field" => true,
-                            "ve_comps" => 0, "pruned_comps" => 0, "bound_comps" => 0, "skip_comps" => 0,
-                            "peak_states" => 0, "dp_s" => 0.0, "wmb_s" => 0.0,
-                            "exact_int" => true, "residual_exact" => prep.residual_exact,
-                            "prep_s" => prep.t_prep, "total_s" => prep.t_prep,
-                            "obj_dp" => Float64(v_exact), "lb_dp" => Float64(v_exact),
-                            "obj_verified" => Float64(v_exact),
-                            "obj_verified_str" => string(v_exact),
-                            "verify_diff" => 0.0,
-                        )
+                    # --- RAW ---
+                    raw_dp = run_dp_call(
+                        proc, proc, braw.n, braw.L, braw.Q, braw.scale, braw.offset, braw.sense,
+                        ve_max_w, pruned_max_fw, wmb_wb, max_states, dp_time_limit_s;
+                        L_exact = braw.L_exact, Q_exact = braw.Q_exact,
+                    )
+                    raw_x = pop!(raw_dp, "x_res")
+                    if raw_x !== nothing
+                        v_exact = eval_native_exact(native, raw_x)
+                        raw_dp["obj_verified"] = Float64(v_exact)
+                        raw_dp["obj_verified_str"] = string(v_exact)
+                        raw_dp["verify_diff"] = abs(Float64(v_exact) - Float64(raw_dp["obj_dp"]))
                         if save_witness
-                            mres["x_orig"] = join(x_orig)
+                            raw_dp["x_orig"] = join(raw_x)
                         end
-                        rec[mkey] = mres
                     else
-                        mdp = run_dp_call(
-                            proc, proc, prep.n_res, prep.L_res, prep.Q_res, prep.scale, prep.offset, braw.sense,
-                            ve_max_w, pruned_max_fw, wmb_wb, max_states, dp_time_limit_s
-                        )
-                        x_res = pop!(mdp, "x_res")
-                        if x_res !== nothing
-                            x_orig = Int.(QUBOPreprocessing.reconstruct(prep.mat, x_res).state)
-                            v_exact = eval_native_exact(native, x_orig)
-                            mdp["obj_verified"] = Float64(v_exact)
-                            mdp["obj_verified_str"] = string(v_exact)
-                            mdp["verify_diff"] = abs(Float64(v_exact) - Float64(mdp["obj_dp"]))
-                            if save_witness
-                                mdp["x_orig"] = join(x_orig)
-                            end
-                        else
-                            mdp["obj_verified"] = nothing
-                            mdp["verify_diff"] = nothing
-                        end
-                        mdp["prep_s"] = prep.t_prep
-                        mdp["total_s"] = prep.t_prep + Float64(mdp["dp_s"])
-                        mdp["residual_exact"] = prep.residual_exact
-                        rec[mkey] = mdp
+                        raw_dp["obj_verified"] = nothing
+                        raw_dp["verify_diff"] = nothing
                     end
-                end
+                    raw_dp["prep_s"] = 0.0
+                    raw_dp["total_s"] = Float64(raw_dp["dp_s"])
+                    raw_dp["residual_exact"] = true
+                    rec["raw"] = raw_dp
 
-                println(out_io, JSON.json(rec))
-                flush(out_io)
+                    # --- STRONG & WEAK ---
+                    for mode in (:strong, :weak)
+                        mkey = String(mode)
+                        prep = run_preprocess_budgeted(braw, mode, prep_budget_s)
+                        if prep.n_res == 0
+                            x_orig = Int.(QUBOPreprocessing.reconstruct(prep.mat, Int[]).state)
+                            rec[mkey] = build_empty_residual_record(native, prep, x_orig, save_witness; time_limit_s = dp_time_limit_s)
+                        else
+                            mdp = run_dp_call(
+                                proc, proc, prep.n_res, prep.L_res, prep.Q_res, prep.scale, prep.offset, braw.sense,
+                                ve_max_w, pruned_max_fw, wmb_wb, max_states, dp_time_limit_s
+                            )
+                            x_res = pop!(mdp, "x_res")
+                            if x_res !== nothing
+                                x_orig = Int.(QUBOPreprocessing.reconstruct(prep.mat, x_res).state)
+                                v_exact = eval_native_exact(native, x_orig)
+                                mdp["obj_verified"] = Float64(v_exact)
+                                mdp["obj_verified_str"] = string(v_exact)
+                                mdp["verify_diff"] = abs(Float64(v_exact) - Float64(mdp["obj_dp"]))
+                                if save_witness
+                                    mdp["x_orig"] = join(x_orig)
+                                end
+                            else
+                                mdp["obj_verified"] = nothing
+                                mdp["verify_diff"] = nothing
+                            end
+                            mdp["prep_s"] = prep.t_prep
+                            mdp["total_s"] = prep.t_prep + Float64(mdp["dp_s"])
+                            mdp["residual_exact"] = prep.residual_exact
+                            rec[mkey] = mdp
+                        end
+                    end
+
+                    println(out_io, JSON.json(rec))
+                    flush(out_io)
+                catch err
+                    err_rec = Dict{String, Any}(
+                        "instance_id" => inst_id,
+                        "status" => "ERROR_WORKER",
+                        "error" => sprint(showerror, err),
+                    )
+                    println(out_io, JSON.json(err_rec))
+                    flush(out_io)
+                end
                 done_cnt += 1
                 if n_cur >= 500 || (done_cnt % 15 == 0)
                     GC.gc(true)
@@ -448,4 +586,6 @@ function main()
     close(proc)
 end
 
-main()
+if abspath(PROGRAM_FILE) == @__FILE__
+    main()
+end

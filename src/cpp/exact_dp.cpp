@@ -2,9 +2,10 @@
 // Exact Chapter 38 QUBO Variable Elimination (Min-Degree & Min-Fill) + Exact Frontier DP
 // Uses exact int64_t arithmetic with overflow checks and independent witness verification.
 #include <algorithm>
-#include <cassert>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -21,6 +22,82 @@
 using i64 = int64_t;
 using i128 = __int128_t;
 
+static bool parse_strict_int(const std::string& tok, int& out) {
+    if (tok.empty() || tok[0] == ' ' || tok[0] == '\t') return false;
+    errno = 0;
+    char* end = nullptr;
+    long long v = std::strtoll(tok.c_str(), &end, 10);
+    if (errno == ERANGE || end == tok.c_str() || *end != '\0') return false;
+    if (v < std::numeric_limits<int>::min() || v > std::numeric_limits<int>::max()) return false;
+    out = static_cast<int>(v);
+    return true;
+}
+
+static bool parse_exact_i64(const std::string& tok, i64& out) {
+    if (tok.empty()) return false;
+    size_t idx = 0;
+    bool neg = false;
+    if (tok[idx] == '+' || tok[idx] == '-') {
+        neg = (tok[idx] == '-');
+        ++idx;
+    }
+    if (idx >= tok.size()) return false;
+    std::string digits;
+    int frac_digits = 0;
+    bool seen_dot = false;
+    bool seen_digit = false;
+    while (idx < tok.size() && tok[idx] != 'e' && tok[idx] != 'E') {
+        char c = tok[idx++];
+        if (c >= '0' && c <= '9') {
+            seen_digit = true;
+            if (!digits.empty() || c != '0') digits.push_back(c);
+            if (seen_dot) ++frac_digits;
+        } else if (c == '.' && !seen_dot) {
+            seen_dot = true;
+        } else {
+            return false;
+        }
+    }
+    if (!seen_digit) return false;
+    long long exp10 = 0;
+    if (idx < tok.size()) {
+        ++idx;
+        bool exp_neg = false;
+        if (idx < tok.size() && (tok[idx] == '+' || tok[idx] == '-')) {
+            exp_neg = (tok[idx] == '-');
+            ++idx;
+        }
+        if (idx >= tok.size()) return false;
+        long long e = 0;
+        while (idx < tok.size()) {
+            char c = tok[idx++];
+            if (c < '0' || c > '9') return false;
+            if (e < 1000000) e = e * 10 + (c - '0');
+        }
+        exp10 = exp_neg ? -e : e;
+    }
+    if (digits.empty()) {
+        out = 0;
+        return true;
+    }
+    while (!digits.empty() && digits.back() == '0') {
+        digits.pop_back();
+        ++exp10;
+    }
+    long long net_exp = exp10 - frac_digits;
+    if (net_exp < 0) return false;
+    if ((long long)digits.size() + net_exp > 19) return false;
+    i128 val = 0;
+    for (char c : digits) val = val * 10 + (c - '0');
+    for (long long k = 0; k < net_exp; ++k) val *= 10;
+    if (neg) val = -val;
+    if (val < (i128)std::numeric_limits<i64>::min() || val > (i128)std::numeric_limits<i64>::max()) {
+        return false;
+    }
+    out = (i64)val;
+    return true;
+}
+
 struct QUBO {
     int n = 0;
     i64 offset = 0;
@@ -33,6 +110,8 @@ bool load_qs_plain(const std::string& path, QUBO& Q) {
     if (!in) return false;
     std::string line;
     bool got_hdr = false;
+    int declared_m = 0;
+    int64_t parsed_entries = 0;
     while (std::getline(in, line)) {
         size_t p = line.find_first_not_of(" \t\r\n");
         if (p == std::string::npos) continue;
@@ -40,41 +119,95 @@ bool load_qs_plain(const std::string& path, QUBO& Q) {
             auto pos = line.find("ObjectiveOffset");
             if (pos != std::string::npos) {
                 std::istringstream iss(line.substr(pos + 15));
-                double dv = 0;
-                if (iss >> dv) Q.offset = (i64)llround(dv);
+                std::string tok;
+                if (iss >> tok) {
+                    i64 off_v = 0;
+                    if (!parse_exact_i64(tok, off_v)) {
+                        std::cerr << "ERROR: Non-integer or invalid ObjectiveOffset: " << tok << "\n";
+                        return false;
+                    }
+                    Q.offset = off_v;
+                }
             }
             continue;
         }
         std::istringstream iss(line);
         if (!got_hdr) {
-            int m = 0;
-            iss >> Q.n >> m;
+            std::string ntok, mtok, extra;
+            if (!(iss >> ntok >> mtok) || (iss >> extra) ||
+                !parse_strict_int(ntok, Q.n) || !parse_strict_int(mtok, declared_m) ||
+                Q.n < 0 || declared_m < 0) return false;
             Q.lin.assign(Q.n, 0);
             Q.quad.assign(Q.n, {});
             got_hdr = true;
         } else {
-            int i, j;
-            i64 v;
-            if (!(iss >> i >> j >> v)) continue;
+            std::string itok, jtok, vtok, extra;
+            int i = 0, j = 0;
+            if (!(iss >> itok >> jtok >> vtok) || (iss >> extra) ||
+                !parse_strict_int(itok, i) || !parse_strict_int(jtok, j)) {
+                std::cerr << "ERROR: Malformed .qs entry line: " << line << "\n";
+                return false;
+            }
+            if (parsed_entries >= declared_m) {
+                std::cerr << "ERROR: .qs entry count exceeds header declared " << declared_m << "\n";
+                return false;
+            }
+            ++parsed_entries;
+            i64 v = 0;
+            if (!parse_exact_i64(vtok, v)) {
+                std::cerr << "ERROR: Non-integer or invalid coefficient: " << vtok << "\n";
+                return false;
+            }
+            if (i < 1 || i > Q.n || j < 1 || j > Q.n) {
+                std::cerr << "ERROR: Out-of-range variable index: (" << i << ", " << j << ")\n";
+                return false;
+            }
             --i; --j;
             if (v == 0) continue;
             if (i == j) {
-                Q.lin[i] += v;
+                i128 sum = (i128)Q.lin[i] + (i128)v;
+                if (sum < (i128)std::numeric_limits<i64>::min() / 4 || sum > (i128)std::numeric_limits<i64>::max() / 4) {
+                    std::cerr << "ERROR: Aggregated linear coefficient overflows safe int64 range\n";
+                    return false;
+                }
+                Q.lin[i] = (i64)sum;
             } else {
                 // .qs stores upper triangle of symmetric matrix Q -> term is 2 * Q_ij * x_i * x_j
-                Q.quad[i][j] += 2 * v;
-                Q.quad[j][i] += 2 * v;
+                i128 qadd = (i128)2 * (i128)v;
+                i128 sum = (i128)Q.quad[i][j] + qadd;
+                if (sum < (i128)std::numeric_limits<i64>::min() / 4 || sum > (i128)std::numeric_limits<i64>::max() / 4) {
+                    std::cerr << "ERROR: Aggregated quadratic coefficient overflows safe int64 range\n";
+                    return false;
+                }
+                Q.quad[i][j] = (i64)sum;
+                Q.quad[j][i] = (i64)sum;
             }
         }
     }
-    // Remove exact zero edges
+    if (!got_hdr) return false;
+    if (parsed_entries != declared_m) {
+        std::cerr << "ERROR: .qs entry count mismatch: header declared " << declared_m
+                  << " entries but parsed " << parsed_entries << "\n";
+        return false;
+    }
+    // Verify safe cumulative arithmetic bound before entering i64 DP
+    i128 abs_sum = (Q.offset < 0) ? -(i128)Q.offset : (i128)Q.offset;
     for (int i = 0; i < Q.n; ++i) {
+        abs_sum += (Q.lin[i] < 0) ? -(i128)Q.lin[i] : (i128)Q.lin[i];
         for (auto it = Q.quad[i].begin(); it != Q.quad[i].end(); ) {
-            if (it->second == 0) it = Q.quad[i].erase(it);
-            else ++it;
+            if (it->second == 0) {
+                it = Q.quad[i].erase(it);
+            } else {
+                if (it->first > i) abs_sum += (it->second < 0) ? -(i128)it->second : (i128)it->second;
+                ++it;
+            }
         }
     }
-    return got_hdr;
+    if (abs_sum > ((i128)1 << 61)) {
+        std::cerr << "ERROR: Cumulative QUBO coefficient magnitude exceeds safe int64 DP bound\n";
+        return false;
+    }
+    return true;
 }
 
 i64 eval_qubo(const QUBO& Q, const std::vector<int>& x) {
@@ -257,10 +390,16 @@ ReducedQUBO apply_prop38_2(const QUBO& Q) {
                 R.sub.quad[v][u] = (i64)qij;
             }
         }
-        assert(lin2 % 2 == 0);
+        if (lin2 % 2 != 0) {
+            std::cerr << "CHECK FAILED: odd linear parity in apply_prop38_2\n";
+            std::exit(6);
+        }
         R.sub.lin[u] = (i64)(lin2 / 2);
     }
-    assert(c4 % 4 == 0);
+    if (c4 % 4 != 0) {
+        std::cerr << "CHECK FAILED: non-divisible constant offset in apply_prop38_2\n";
+        std::exit(6);
+    }
     R.sub.offset = (i64)(c4 / 4);
     return R;
 }
@@ -492,7 +631,11 @@ ElimResult solve_exact_ve(const QUBO& Q_in, const std::string& mode, int width_c
     }
 
     for (auto& f : factors) {
-        assert(f.scope.empty());
+        if (!f.scope.empty()) {
+            res.solved = false;
+            res.reason = "CHECK_NONEMPTY_FACTOR";
+            return res;
+        }
         const_val += f.vals[0];
     }
 

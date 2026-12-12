@@ -1,9 +1,10 @@
 // C++ Shared Library: Exact Chapter 38 Bounded-Treewidth DP Pricing Oracle + Clique & Odd-Hole Separators
 // Designed to be called via ctypes from Python + HiGHS Master LP!
 #include <algorithm>
-#include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <numeric>
@@ -462,7 +463,10 @@ int add_targeted_tw_subgraph(void* ptr, const double* x, int W_max, int max_vert
     H.local_to_global = l2g;
     for (int u = 0; u < nv; ++u)
         for (int w : h_adj[u]) if (u < w) {
-            assert(has_edge(ctx, l2g[u], l2g[w]));
+            if (!has_edge(ctx, l2g[u], l2g[w])) {
+                std::fprintf(stderr, "CHECK FAILED: twdp_oracle added non-existent edge (%d, %d)\n", l2g[u], l2g[w]);
+                return -1;
+            }
             H.local_edges.push_back({u, w});
         }
 
@@ -483,7 +487,10 @@ int add_targeted_tw_subgraph(void* ptr, const double* x, int W_max, int max_vert
         for (int cs : es.child_steps) for (int u : H.plan[cs].scope) if (u != v) sc.push_back(u);
         std::sort(sc.begin(), sc.end());
         sc.erase(std::unique(sc.begin(), sc.end()), sc.end());
-        assert((int)sc.size() <= W_max);
+        if ((int)sc.size() > W_max || (int)sc.size() >= 32) {
+            std::fprintf(stderr, "CHECK FAILED: twdp_oracle scope size %zu exceeds W_max=%d\n", sc.size(), W_max);
+            return -1;
+        }
         if ((int)sc.size() > H.width) H.width = (int)sc.size();
         es.scope = sc;
         uint32_t rm = 0;
@@ -532,13 +539,26 @@ double solve_tw_subgraph_double(void* ptr, int hid, const double* local_w, int* 
 
 i64 solve_tw_subgraph_int64(void* ptr, int hid, const i64* local_w, int* out_local_x) {
     auto* ctx = static_cast<GraphCtx*>(ptr);
+    if (!ctx || hid < 0 || hid >= (int)ctx->subs.size()) {
+        std::fprintf(stderr, "CHECK FAILED: twdp_oracle invalid subgraph handle %d\n", hid);
+        std::abort();
+    }
     const auto& H = ctx->subs[hid];
     i64 val = solve_sub_impl<i64>(H, local_w, out_local_x);
-    // Independent feasibility & objective verification!
-    for (auto& [u, w] : H.local_edges) assert(!(out_local_x[u] && out_local_x[w]));
+    // Always-on independent feasibility & objective verification (must not vanish under -DNDEBUG)
+    for (auto& [u, w] : H.local_edges) {
+        if (out_local_x[u] && out_local_x[w]) {
+            std::fprintf(stderr, "CHECK FAILED: twdp_oracle witness violates edge (%d, %d)\n", u, w);
+            std::abort();
+        }
+    }
     i64 chk = 0;
     for (int i = 0; i < H.nv; ++i) if (out_local_x[i]) chk += local_w[i];
-    assert(chk == val);
+    if (chk != val) {
+        std::fprintf(stderr, "CHECK FAILED: twdp_oracle objective mismatch (%lld != %lld)\n",
+                     (long long)chk, (long long)val);
+        std::abort();
+    }
     return val;
 }
 
