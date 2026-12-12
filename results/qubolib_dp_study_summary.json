@@ -3,6 +3,7 @@
   "total_cohort": 3975,
   "missing": 0,
   "audit": {
+    "worker_errors": 0,
     "verify_failures": 0,
     "cross_mode_exact_mismatches": 0,
     "cross_mode_rounded_diffs": 0,
@@ -279,7 +280,7 @@
         "g000547.txt",
         "max",
         23772.24316,
-        23843.18826101013,
+        23843.188261010127,
         "raw",
         false
       ],
@@ -477,7 +478,7 @@
         "g000985.txt",
         "max",
         2640.768865,
-        2647.222663670049,
+        2647.2226636700493,
         "raw",
         false
       ],
@@ -2412,13 +2413,13 @@
     "new_cat_proofs_str": 1570,
     "new_cat_proofs_wk": 1603,
     "new_cat_proofs_beyond_zero": 1333,
-    "hub_fixed_raw": 593,
-    "hub_fixed_wk": 583,
-    "w_drop_str": 1176,
-    "w_drop_wk": 1202,
-    "comp_split_str": 4,
+    "hub_fixed_raw": 515,
+    "hub_fixed_wk": 502,
+    "w_drop_str": 1183,
+    "w_drop_wk": 1210,
+    "comp_split_str": 5,
     "comp_split_wk": 2,
-    "exact_int_raw": 3575
+    "exact_int_raw": 3568
   },
   "non_arxiv_bucket": {
     "N": 3095,
@@ -2446,13 +2447,13 @@
     "new_cat_proofs_str": 696,
     "new_cat_proofs_wk": 729,
     "new_cat_proofs_beyond_zero": 463,
-    "hub_fixed_raw": 593,
-    "hub_fixed_wk": 583,
-    "w_drop_str": 1172,
-    "w_drop_wk": 1198,
-    "comp_split_str": 4,
+    "hub_fixed_raw": 515,
+    "hub_fixed_wk": 502,
+    "w_drop_str": 1179,
+    "w_drop_wk": 1206,
+    "comp_split_str": 5,
     "comp_split_wk": 2,
-    "exact_int_raw": 2695
+    "exact_int_raw": 2688
   },
   "by_col": {
     "arXiv-1903-10928-3r3x": {
@@ -2685,13 +2686,13 @@
       "new_cat_proofs_str": 696,
       "new_cat_proofs_wk": 729,
       "new_cat_proofs_beyond_zero": 458,
-      "hub_fixed_raw": 579,
-      "hub_fixed_wk": 566,
-      "w_drop_str": 1036,
-      "w_drop_wk": 1060,
-      "comp_split_str": 4,
+      "hub_fixed_raw": 501,
+      "hub_fixed_wk": 485,
+      "w_drop_str": 1043,
+      "w_drop_wk": 1068,
+      "comp_split_str": 5,
       "comp_split_wk": 2,
-      "exact_int_raw": 2210
+      "exact_int_raw": 2203
     }
   },
   "by_mqfam": {
@@ -2891,10 +2892,10 @@
       "new_cat_proofs_str": 0,
       "new_cat_proofs_wk": 0,
       "new_cat_proofs_beyond_zero": 0,
-      "hub_fixed_raw": 39,
-      "hub_fixed_wk": 51,
-      "w_drop_str": 11,
-      "w_drop_wk": 11,
+      "hub_fixed_raw": 14,
+      "hub_fixed_wk": 18,
+      "w_drop_str": 10,
+      "w_drop_wk": 10,
       "comp_split_str": 0,
       "comp_split_wk": 0,
       "exact_int_raw": 28
@@ -2925,13 +2926,13 @@
       "new_cat_proofs_str": 426,
       "new_cat_proofs_wk": 460,
       "new_cat_proofs_beyond_zero": 249,
-      "hub_fixed_raw": 388,
+      "hub_fixed_raw": 383,
       "hub_fixed_wk": 377,
-      "w_drop_str": 712,
-      "w_drop_wk": 730,
-      "comp_split_str": 4,
+      "w_drop_str": 714,
+      "w_drop_wk": 733,
+      "comp_split_str": 5,
       "comp_split_wk": 2,
-      "exact_int_raw": 1377
+      "exact_int_raw": 1371
     },
     "BiqMac": {
       "N": 258,
@@ -2993,10 +2994,10 @@
       "new_cat_proofs_str": 51,
       "new_cat_proofs_wk": 51,
       "new_cat_proofs_beyond_zero": 37,
-      "hub_fixed_raw": 57,
-      "hub_fixed_wk": 47,
-      "w_drop_str": 98,
-      "w_drop_wk": 96,
+      "hub_fixed_raw": 15,
+      "hub_fixed_wk": 5,
+      "w_drop_str": 105,
+      "w_drop_wk": 103,
       "comp_split_str": 0,
       "comp_split_wk": 0,
       "exact_int_raw": 64
@@ -3129,10 +3130,10 @@
       "new_cat_proofs_str": 3,
       "new_cat_proofs_wk": 3,
       "new_cat_proofs_beyond_zero": 2,
-      "hub_fixed_raw": 13,
-      "hub_fixed_wk": 13,
-      "w_drop_str": 7,
-      "w_drop_wk": 8,
+      "hub_fixed_raw": 8,
+      "hub_fixed_wk": 8,
+      "w_drop_str": 6,
+      "w_drop_wk": 7,
       "comp_split_str": 0,
       "comp_split_wk": 0,
       "exact_int_raw": 27
@@ -3231,13 +3232,13 @@
       "new_cat_proofs_str": 1,
       "new_cat_proofs_wk": 1,
       "new_cat_proofs_beyond_zero": 1,
-      "hub_fixed_raw": 1,
-      "hub_fixed_wk": 1,
+      "hub_fixed_raw": 0,
+      "hub_fixed_wk": 0,
       "w_drop_str": 0,
       "w_drop_wk": 0,
       "comp_split_str": 0,
       "comp_split_wk": 0,
-      "exact_int_raw": 1
+      "exact_int_raw": 0
     },
     "ImageSegmentation": {
       "N": 100,

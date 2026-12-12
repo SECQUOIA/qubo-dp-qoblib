@@ -163,10 +163,10 @@ class TestIssue5WitnessLabelsAndVerifier(unittest.TestCase):
         self.assertNotIn("total_new_catalogue_proofs", summary)
         self.assertNotIn("new_proofs_float64_ve_non_arxiv", summary)
         self.assertEqual(summary["total_new_solver_optimal_statuses"], 1619)
-        self.assertEqual(summary["exact_integer_proofs_total"], 1479)
-        self.assertEqual(summary["exact_integer_proofs_non_arxiv"], 605)
+        self.assertEqual(summary["exact_integer_proofs_total"], 1478)
+        self.assertEqual(summary["exact_integer_proofs_non_arxiv"], 604)
         self.assertEqual(summary["exact_integer_proofs_arxiv"], 874)
-        self.assertEqual(summary["binary64_ve_statuses_non_arxiv"], 134)
+        self.assertEqual(summary["binary64_ve_statuses_non_arxiv"], 135)
         self.assertEqual(summary["rounded_empty_residual_statuses_non_arxiv"], 6)
         self.assertEqual(
             summary["exact_integer_proofs_total"]
@@ -174,8 +174,8 @@ class TestIssue5WitnessLabelsAndVerifier(unittest.TestCase):
             + summary["rounded_empty_residual_statuses_non_arxiv"],
             1619,
         )
-        self.assertEqual(summary["exact_integer_incumbent_improvements"], 105)
-        self.assertEqual(summary["continuous_weight_incumbent_improvements"], 114)
+        self.assertEqual(summary["exact_integer_incumbent_improvements"], 104)
+        self.assertEqual(summary["continuous_weight_incumbent_improvements"], 115)
 
         with open(REPO_ROOT / "witnesses/qubolib/qubolib_219_incumbent_improvements.csv", newline="", encoding="utf-8") as f:
             rdr = csv.DictReader(f)
@@ -186,7 +186,7 @@ class TestIssue5WitnessLabelsAndVerifier(unittest.TestCase):
             rows = list(rdr)
         self.assertEqual(len(rows), 219)
         by_name = {r["name"]: r for r in rows}
-        for subopt in ("g000331.txt", "g000468.txt", "g001152.txt", "g001242.txt", "g001897.txt", "g002356.txt"):
+        for subopt in ("g000331.txt", "g000468.txt", "g001152.txt", "g001242.txt", "g001897.txt", "g002356.txt", "g002552.txt"):
             self.assertIn(subopt, by_name)
             self.assertEqual(by_name[subopt]["exact_int_cert"], "False")
             self.assertEqual(by_name[subopt]["certification_tier"], "binary64_ve_solver_status")
@@ -327,8 +327,8 @@ class TestIssue5WitnessLabelsAndVerifier(unittest.TestCase):
         )
         self.assertNotIn("1619 new proofs verified", proc.stdout)
         self.assertIn("archive integrity only", proc.stdout)
-        self.assertIn("1479 exact-integer proofs", proc.stdout)
-        self.assertIn("134 binary64 VE", proc.stdout)
+        self.assertIn("1478 exact-integer proofs", proc.stdout)
+        self.assertIn("135 binary64 VE", proc.stdout)
         self.assertIn("6 rounded empty-residual", proc.stdout)
 
 
