@@ -23,6 +23,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <queue>
 #include <sstream>
@@ -56,6 +57,34 @@ static inline i128 div_floor_i128(i128 a, i128 b) {
 static inline i128 div_ceil_i128(i128 a, i128 b) {
     if (a >= 0) return (a + b - 1) / b;
     return -((-a) / b);
+}
+
+// Shewchuk adaptive exact floating-point summation (error-free TwoSum expansion).
+// Returns true iff every input is finite and the exact mathematical sum of `terms` is 0.
+static bool exact_double_sum_is_zero(const vector<double>& terms) {
+    vector<double> expn;
+    expn.reserve(terms.size());
+    for (double b : terms) {
+        if (!isfinite(b)) return false;
+        if (b == 0.0) continue;
+        double q = b;
+        size_t out = 0;
+        for (size_t i = 0; i < expn.size(); ++i) {
+            double a = expn[i];
+            double s = q + a;
+            if (!isfinite(s)) return false;
+            double bv = s - q;
+            double av = s - bv;
+            double br = a - bv;
+            double ar = q - av;
+            double err = ar + br;
+            if (err != 0.0) expn[out++] = err;
+            q = s;
+        }
+        expn.resize(out);
+        if (q != 0.0) expn.push_back(q);
+    }
+    return expn.empty();
 }
 
 struct U128Hash {
@@ -1501,23 +1530,43 @@ int main() {
         vector<tuple<int, int, double>> edges_d;
         vector<vector<int>> adj(n);
         if (is_exact_int) {
-            edges_i.reserve(m);
+            map<pair<int, int>, i128> merged_i;
             for (int k = 0; k < m; ++k) {
                 int u, v; i64 w;
                 cin >> u >> v >> w;
-                if (w == 0 || u == v) continue;
+                if (u < 0 || u >= n || v < 0 || v >= n || w == 0) continue;
+                if (u == v) {
+                    lin_i[u] += w;
+                    continue;
+                }
                 if (u > v) swap(u, v);
-                edges_i.emplace_back(u, v, w);
+                merged_i[{u, v}] += w;
+            }
+            edges_i.reserve(merged_i.size());
+            for (const auto& [uv, w128] : merged_i) {
+                if (w128 == 0) continue;
+                int u = uv.first, v = uv.second;
+                edges_i.emplace_back(u, v, (i64)w128);
                 adj[u].push_back(v);
                 adj[v].push_back(u);
             }
         } else {
-            edges_d.reserve(m);
+            map<pair<int, int>, double> merged_d;
             for (int k = 0; k < m; ++k) {
                 int u, v; double w;
                 cin >> u >> v >> w;
-                if (w == 0.0 || u == v) continue;
+                if (u < 0 || u >= n || v < 0 || v >= n || w == 0.0) continue;
+                if (u == v) {
+                    lin_d[u] += w;
+                    continue;
+                }
                 if (u > v) swap(u, v);
+                merged_d[{u, v}] += w;
+            }
+            edges_d.reserve(merged_d.size());
+            for (const auto& [uv, w] : merged_d) {
+                if (w == 0.0) continue;
+                int u = uv.first, v = uv.second;
                 edges_d.emplace_back(u, v, w);
                 adj[u].push_back(v);
                 adj[v].push_back(u);
@@ -1578,13 +1627,31 @@ int main() {
                     }
                     for (int u : cv) if (h[u] != 0) { zf = false; break; }
                 } else {
-                    unordered_map<int, double> h;
-                    h.reserve(nc * 2);
-                    for (int u : cv) h[u] = 2.0 * lin_d[u];
-                    for (const auto& [u, v, w] : edges_d) {
-                        if (h.count(u)) { h[u] += w; h[v] += w; }
+                    unordered_map<int, vector<double>> h_terms;
+                    h_terms.reserve(nc * 2);
+                    for (int u : cv) {
+                        double two_l = 2.0 * lin_d[u];
+                        if (!isfinite(two_l) || (lin_d[u] != 0.0 && two_l * 0.5 != lin_d[u])) {
+                            zf = false;
+                            break;
+                        }
+                        h_terms[u].push_back(two_l);
                     }
-                    for (int u : cv) if (fabs(h[u]) > 1e-12) { zf = false; break; }
+                    if (zf) {
+                        for (const auto& [u, v, w] : edges_d) {
+                            auto it_u = h_terms.find(u);
+                            if (it_u != h_terms.end()) {
+                                it_u->second.push_back(w);
+                                h_terms[v].push_back(w);
+                            }
+                        }
+                        for (int u : cv) {
+                            if (!exact_double_sum_is_zero(h_terms[u])) {
+                                zf = false;
+                                break;
+                            }
+                        }
+                    }
                 }
                 if (zf) {
                     hub_fixed_v[v_star] = 1;

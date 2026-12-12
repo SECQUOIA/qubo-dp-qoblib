@@ -8,13 +8,13 @@
 //   4. Reconstructs full binary witness x* in {0,1}^n and verifies eval_raw_qs(x*) == DP_opt identically!
 #include <algorithm>
 #include <array>
-#include <cassert>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <queue>
@@ -28,6 +28,80 @@ using i64 = int64_t;
 using i128 = __int128_t;
 
 static constexpr i64 INF64 = (1LL << 60);
+
+static bool parse_exact_i64(const std::string& tok, i64& out) {
+    if (tok.empty()) return false;
+    size_t idx = 0;
+    bool neg = false;
+    if (tok[idx] == '+' || tok[idx] == '-') {
+        neg = (tok[idx] == '-');
+        ++idx;
+    }
+    if (idx >= tok.size()) return false;
+    std::string digits;
+    int frac_digits = 0;
+    bool seen_dot = false;
+    bool seen_digit = false;
+    while (idx < tok.size() && tok[idx] != 'e' && tok[idx] != 'E') {
+        char c = tok[idx++];
+        if (c >= '0' && c <= '9') {
+            seen_digit = true;
+            if (!digits.empty() || c != '0') digits.push_back(c);
+            if (seen_dot) ++frac_digits;
+        } else if (c == '.' && !seen_dot) {
+            seen_dot = true;
+        } else {
+            return false;
+        }
+    }
+    if (!seen_digit) return false;
+    long long exp10 = 0;
+    if (idx < tok.size()) {
+        ++idx; // skip 'e'/'E'
+        bool exp_neg = false;
+        if (idx < tok.size() && (tok[idx] == '+' || tok[idx] == '-')) {
+            exp_neg = (tok[idx] == '-');
+            ++idx;
+        }
+        if (idx >= tok.size()) return false;
+        long long e = 0;
+        while (idx < tok.size()) {
+            char c = tok[idx++];
+            if (c < '0' || c > '9') return false;
+            if (e < 1000000) e = e * 10 + (c - '0');
+        }
+        exp10 = exp_neg ? -e : e;
+    }
+    if (digits.empty()) {
+        out = 0;
+        return true;
+    }
+    // Strip trailing zeros from digits and adjust exponent
+    while (!digits.empty() && digits.back() == '0') {
+        digits.pop_back();
+        ++exp10;
+    }
+    long long net_exp = exp10 - frac_digits;
+    if (net_exp < 0) return false; // non-integer value!
+    if ((long long)digits.size() + net_exp > 19) return false; // exceeds int64 range
+    i128 val = 0;
+    for (char c : digits) val = val * 10 + (c - '0');
+    for (long long k = 0; k < net_exp; ++k) val *= 10;
+    if (neg) val = -val;
+    if (val < (i128)std::numeric_limits<i64>::min() || val > (i128)std::numeric_limits<i64>::max()) {
+        return false;
+    }
+    out = (i64)val;
+    return true;
+}
+
+#define REQUIRE_CHECK(cond, msg, code)                                         \
+    do {                                                                       \
+        if (!(cond)) {                                                         \
+            std::cerr << "CHECK FAILED (" #cond "): " << (msg) << "\n";        \
+            return (code);                                                     \
+        }                                                                      \
+    } while (0)
 
 struct RawQS {
     int n = 0;
@@ -48,24 +122,39 @@ bool load_qs(const std::string& path, RawQS& R) {
             auto pos = line.find("ObjectiveOffset");
             if (pos != std::string::npos) {
                 std::istringstream iss(line.substr(pos + 15));
-                long double dv = 0;
-                if (iss >> dv) R.offset = (i64)llround(dv);
+                std::string tok;
+                if (iss >> tok) {
+                    i64 off_v = 0;
+                    if (!parse_exact_i64(tok, off_v)) {
+                        std::cerr << "Non-integer or invalid ObjectiveOffset: " << tok << "\n";
+                        return false;
+                    }
+                    R.offset = off_v;
+                }
             }
             continue;
         }
         std::istringstream iss(line);
         if (!got_hdr) {
             int m = 0;
-            iss >> R.n >> m;
+            if (!(iss >> R.n >> m) || R.n < 0 || m < 0) return false;
             R.lin.assign(R.n, 0);
             R.quad.assign(R.n, {});
             got_hdr = true;
         } else {
             int i, j;
-            long double dv;
-            if (!(iss >> i >> j >> dv)) continue;
-            i64 v = (i64)llround(dv);
+            std::string vtok;
+            if (!(iss >> i >> j >> vtok)) continue;
+            i64 v = 0;
+            if (!parse_exact_i64(vtok, v)) {
+                std::cerr << "Non-integer or invalid coefficient: " << vtok << "\n";
+                return false;
+            }
             --i; --j;
+            if (i < 0 || i >= R.n || j < 0 || j >= R.n) {
+                std::cerr << "Out-of-range variable index in .qs: " << (i + 1) << ", " << (j + 1) << "\n";
+                return false;
+            }
             if (v == 0) continue;
             if (i == j) R.lin[i] += v;
             else { R.quad[i][j] += 2 * v; R.quad[j][i] += 2 * v; }
@@ -182,6 +271,10 @@ int main(int argc, char** argv) {
     }
     std::sort(blocks.begin(), blocks.end(), [](auto& a, auto& b) { return a[0] < b[0]; });
     int T = (int)blocks.size();
+    if (T == 0) {
+        std::cerr << "Empty QUBO: no period blocks (T == 0)\n";
+        return 3;
+    }
     for (auto& blk : blocks) {
         if ((int)blk.size() != 71) {
             std::cerr << "Unsupported block size " << blk.size() << " (expected 71 for a010_b004)\n";
@@ -249,11 +342,11 @@ int main(int argc, char** argv) {
     for (int t = 0; t < T; ++t) {
         const auto& blk = blocks[t];
         for (int k = 64; k < 71; ++k) {
-            assert(nonpen_lin[blk[k]] == 0);
-            assert(nonpen_quad[blk[k]].empty());
+            REQUIRE_CHECK(nonpen_lin[blk[k]] == 0, "c3 slack has nonzero non-penalty linear term", 3);
+            REQUIRE_CHECK(nonpen_quad[blk[k]].empty(), "c3 slack has nonzero non-penalty quadratic term", 3);
         }
         for (int k = 60; k < 64; ++k) {
-            assert(nonpen_quad[blk[k]].empty());
+            REQUIRE_CHECK(nonpen_quad[blk[k]].empty(), "c2 cash slack has nonzero non-penalty quadratic term", 3);
         }
         // Verify exact twin symmetry in F_nonpen!
         for (int g = 0; g < G; ++g) {
@@ -261,17 +354,18 @@ int main(int argc, char** argv) {
             int u0 = blk[6 * a + par];
             int u1 = blk[6 * a + 2 + par];
             int u2 = blk[6 * a + 4 + par];
-            assert(nonpen_lin[u0] == nonpen_lin[u1] && nonpen_lin[u0] == nonpen_lin[u2]);
+            REQUIRE_CHECK(nonpen_lin[u0] == nonpen_lin[u1] && nonpen_lin[u0] == nonpen_lin[u2],
+                          "twin linear symmetry violation", 3);
             i64 qself = nonpen_quad[u0].count(u1) ? nonpen_quad[u0][u1] : 0;
             i64 q02 = nonpen_quad[u0].count(u2) ? nonpen_quad[u0][u2] : 0;
             i64 q12 = nonpen_quad[u1].count(u2) ? nonpen_quad[u1][u2] : 0;
-            assert(qself == q02 && qself == q12);
+            REQUIRE_CHECK(qself == q02 && qself == q12, "twin self-coupling symmetry violation", 3);
             for (int w : blk) {
                 if (w == u0 || w == u1 || w == u2) continue;
                 i64 qw0 = nonpen_quad[u0].count(w) ? nonpen_quad[u0][w] : 0;
                 i64 qw1 = nonpen_quad[u1].count(w) ? nonpen_quad[u1][w] : 0;
                 i64 qw2 = nonpen_quad[u2].count(w) ? nonpen_quad[u2][w] : 0;
-                assert(qw0 == qw1 && qw0 == qw2);
+                REQUIRE_CHECK(qw0 == qw1 && qw0 == qw2, "twin cross-group symmetry violation", 3);
             }
         }
     }
@@ -282,7 +376,7 @@ int main(int argc, char** argv) {
         for (int s = 0; s < 71; ++s) { blk_of[blocks[t][s]] = t; slot_of[blocks[t][s]] = s; }
     }
     // cross_q[t][g] = q_{u, v} <= 0 between twin group g at block t and block t+1
-    std::vector<std::array<i64, G>> cross_q(T - 1);
+    std::vector<std::array<i64, G>> cross_q(T > 0 ? T - 1 : 0);
     for (int t = 0; t < T - 1; ++t) cross_q[t].fill(0);
     for (int i = 0; i < n; ++i) {
         for (auto& [j, q] : nonpen_quad[i]) {
@@ -290,14 +384,14 @@ int main(int argc, char** argv) {
             if (blk_of[i] != blk_of[j]) {
                 int t1 = std::min(blk_of[i], blk_of[j]);
                 int t2 = std::max(blk_of[i], blk_of[j]);
-                assert(t2 == t1 + 1);
-                assert(slot_of[i] == slot_of[j] && slot_of[i] < 60);
-                assert(q <= 0);
+                REQUIRE_CHECK(t2 == t1 + 1, "non-adjacent cross-period edge", 3);
+                REQUIRE_CHECK(slot_of[i] == slot_of[j] && slot_of[i] < 60, "mismatched or slack cross-period edge", 3);
+                REQUIRE_CHECK(q <= 0, "positive cross-period edge violates L1 transform", 3);
                 int s = slot_of[i];
                 int a = s / 6, par = s % 2;
                 int g = 2 * a + par;
                 if (cross_q[t1][g] == 0) cross_q[t1][g] = q;
-                else assert(cross_q[t1][g] == q);
+                else REQUIRE_CHECK(cross_q[t1][g] == q, "non-uniform twin cross-period weight", 3);
             }
         }
     }
@@ -309,9 +403,9 @@ int main(int argc, char** argv) {
                 int u = blocks[t][6 * a + 2 * m + par];
                 int v = blocks[t + 1][6 * a + 2 * m + par];
                 i64 q = nonpen_quad[u].count(v) ? nonpen_quad[u][v] : 0;
-                assert(q == cross_q[t][g]);
+                REQUIRE_CHECK(q == cross_q[t][g], "missing or mismatched twin copy cross-period edge", 3);
             }
-            assert(cross_q[t][g] % 2 == 0); // so w = -cross_q / 2 is exact integer!
+            REQUIRE_CHECK(cross_q[t][g] % 2 == 0, "odd cross-period weight", 3);
         }
     }
 
@@ -377,7 +471,7 @@ int main(int argc, char** argv) {
                 }
             }
             int y_val = C_CASH - net_pos;
-            assert(y_val >= 0 && y_val <= 15);
+            REQUIRE_CHECK(y_val >= 0 && y_val <= 15, "cash slack out of 4-bit range", 3);
             i64 cost = 0;
             for (int b = 0; b < 4; ++b) if ((y_val >> b) & 1) cost += t_ylin[t][b];
             for (int p = 0; p < na; ++p) {
@@ -399,18 +493,6 @@ int main(int argc, char** argv) {
     std::vector<int> cur_src(S);
 
     for (int t = 0; t < T - 1; ++t) {
-        std::vector<i64> h = dp;
-        std::iota(cur_src.begin(), cur_src.end(), 0);
-        // Pass 1: decreasing k_c for c = 0..G-1
-        for (int c = 0; c < G; ++c) {
-            i64 w = -cross_q[t][c] / 2;
-            if (w == 0) continue; // decoupled period (e.g. t = 8 -> 9 has cross_q == 0!)
-            for (auto& [u, v] : SS.dec_edges[c]) {
-                i64 cand = h[u] + w;
-                if (cand < h[v]) { h[v] = cand; cur_src[v] = cur_src[u]; }
-            }
-        }
-        // Special check: if ALL cross_q[t][c] == 0 (completely decoupled period!), min over all states!
         bool all_zero = true;
         for (int c = 0; c < G; ++c) if (cross_q[t][c] != 0) { all_zero = false; break; }
         if (all_zero) {
@@ -420,20 +502,29 @@ int main(int argc, char** argv) {
                 dp[id] = best_v + node_cost[t + 1][id];
                 parent[t + 1][id] = best_prev;
             }
-        } else {
-            // Pass 2: increasing k_c for c = 0..G-1
-            for (int c = 0; c < G; ++c) {
-                i64 w = -cross_q[t][c] / 2;
-                if (w == 0) continue;
-                for (auto& [u, v] : SS.inc_edges[c]) {
-                    i64 cand = h[u] + w;
-                    if (cand < h[v]) { h[v] = cand; cur_src[v] = cur_src[u]; }
-                }
+            continue;
+        }
+        std::vector<i64> h = dp;
+        std::iota(cur_src.begin(), cur_src.end(), 0);
+        // Pass 1: decreasing k_c for c = 0..G-1 (including w == 0 for free coordinate transitions!)
+        for (int c = 0; c < G; ++c) {
+            i64 w = -cross_q[t][c] / 2;
+            for (auto& [u, v] : SS.dec_edges[c]) {
+                i64 cand = h[u] + w;
+                if (cand < h[v]) { h[v] = cand; cur_src[v] = cur_src[u]; }
             }
-            for (int id = 0; id < S; ++id) {
-                dp[id] = h[id] + node_cost[t + 1][id];
-                parent[t + 1][id] = cur_src[id];
+        }
+        // Pass 2: increasing k_c for c = 0..G-1 (including w == 0 for free coordinate transitions!)
+        for (int c = 0; c < G; ++c) {
+            i64 w = -cross_q[t][c] / 2;
+            for (auto& [u, v] : SS.inc_edges[c]) {
+                i64 cand = h[u] + w;
+                if (cand < h[v]) { h[v] = cand; cur_src[v] = cur_src[u]; }
             }
+        }
+        for (int id = 0; id < S; ++id) {
+            dp[id] = h[id] + node_cost[t + 1][id];
+            parent[t + 1][id] = cur_src[id];
         }
     }
 
@@ -466,7 +557,7 @@ int main(int argc, char** argv) {
 
     // 7. INDEPENDENT EXACT RAW-QUBO EVALUATION CHECK!
     i128 raw_eval = eval_raw_qs(R, x_star);
-    assert(raw_eval == dp_opt);
+    REQUIRE_CHECK(raw_eval == dp_opt, "reconstructed witness objective does not match DP optimum", 6);
 
     if (argc >= 3) {
         std::ofstream out(argv[2]);
@@ -474,16 +565,138 @@ int main(int argc, char** argv) {
         for (int i = 0; i < n; ++i) {
             out << "x#" << (i + 1) << "  " << x_star[i] << "\n";
         }
+        out.flush();
+        if (!out) { std::cerr << "Failed writing witness output " << argv[2] << "\n"; return 4; }
     }
 
     // 8. CHECK GLOBAL INFEASIBILITY-EXCLUSION CERTIFICATE!
-    //    Any point violating c2 or c3 in any period has objective >= trivial_nonpen_lb + P7!
-    //    Wait: even tighter! Notice F_nonpen = sum_t F_nonpen_t + F_cross.
-    //    If ANY period t violates c2 or c3, we pay >= P7 in period t while all OTHER periods s != t
-    //    are either feasible (paying >= min_feas_s) or also pay >= P7!
-    //    Let's check BOTH the global trivial certificate AND the tighter per-period certificate!
-    bool global_cert_trivial = (trivial_nonpen_lb + (i128)P7 > dp_opt);
-    // Tighter per-period check: for each period t, compute sum of ALL negative nonpen terms inside period t + adjacent cross terms!
+    //    Any point violating c2 or c3 in any period has objective >= F_nonpen_lb + P7.
+    //    First check the 1-line exact integer elementwise lower bound `trivial_nonpen_lb`.
+    //    If insufficient (e.g. large risk weight lambda where off-diagonal covariance entries are negative
+    //    but the 20x20 twin risk matrix M_t is nearly PSD), compute a certified spectral lower bound
+    //    via Jacobi + Cholesky-residual verification on M_t - mu*I = L*L^T + R:
+    //      lambda_min(M_t) >= mu - ||R||_F  (computed conservatively in long double).
+    auto certified_min_eig_20 = [](const std::array<std::array<long double, G>, G>& M) -> long double {
+        // Compute approximate min eigenvalue via cyclic Jacobi on symmetric 20x20 matrix
+        std::array<std::array<long double, G>, G> A = M;
+        for (int sweep = 0; sweep < 50; ++sweep) {
+            long double off = 0.0L;
+            for (int p = 0; p < G; ++p)
+                for (int q = p + 1; q < G; ++q)
+                    off += A[p][q] * A[p][q];
+            if (off <= 1e-24L) break;
+            for (int p = 0; p < G; ++p) {
+                for (int q = p + 1; q < G; ++q) {
+                    long double apq = A[p][q];
+                    if (std::fabs(apq) <= 1e-18L) continue;
+                    long double tau = (A[q][q] - A[p][p]) / (2.0L * apq);
+                    long double t = (tau >= 0.0L)
+                        ? (1.0L / (tau + std::sqrt(1.0L + tau * tau)))
+                        : (-1.0L / (-tau + std::sqrt(1.0L + tau * tau)));
+                    long double c = 1.0L / std::sqrt(1.0L + t * t);
+                    long double s = t * c;
+                    long double app = A[p][p], aqq = A[q][q];
+                    A[p][p] = app - t * apq;
+                    A[q][q] = aqq + t * apq;
+                    A[p][q] = A[q][p] = 0.0L;
+                    for (int r = 0; r < G; ++r) {
+                        if (r == p || r == q) continue;
+                        long double arp = A[r][p], arq = A[r][q];
+                        A[r][p] = A[p][r] = c * arp - s * arq;
+                        A[r][q] = A[q][r] = s * arp + c * arq;
+                    }
+                }
+            }
+        }
+        long double approx_min = A[0][0];
+        for (int i = 1; i < G; ++i) approx_min = std::min(approx_min, A[i][i]);
+
+        // Rigorously certify lambda_min(M) >= mu - ||R||_F via Cholesky on B = M - mu*I
+        long double frob_M = 0.0L;
+        for (int i = 0; i < G; ++i)
+            for (int j = 0; j < G; ++j)
+                frob_M += M[i][j] * M[i][j];
+        frob_M = std::sqrt(frob_M);
+
+        // Fallback Gershgorin bound (always valid)
+        long double best_cert = 1e30L;
+        for (int i = 0; i < G; ++i) {
+            long double row_off = 0.0L;
+            for (int j = 0; j < G; ++j) if (j != i) row_off += std::fabs(M[i][j]);
+            best_cert = std::min(best_cert, M[i][i] - row_off);
+        }
+
+        long double delta = std::max(1.0L, 1e-6L * frob_M);
+        for (int attempt = 0; attempt < 6; ++attempt) {
+            long double mu = approx_min - delta;
+            std::array<std::array<long double, G>, G> L{};
+            bool ok = true;
+            for (int i = 0; i < G && ok; ++i) {
+                for (int j = 0; j <= i; ++j) {
+                    long double sum = (i == j) ? (M[i][i] - mu) : M[i][j];
+                    for (int k = 0; k < j; ++k) sum -= L[i][k] * L[j][k];
+                    if (i == j) {
+                        if (!(sum > 0.0L) || !std::isfinite(sum)) { ok = false; break; }
+                        L[i][i] = std::sqrt(sum);
+                    } else {
+                        L[i][j] = sum / L[j][j];
+                    }
+                }
+            }
+            if (ok) {
+                long double res_sq = 0.0L;
+                for (int i = 0; i < G; ++i) {
+                    for (int j = 0; j < G; ++j) {
+                        long double llt = 0.0L;
+                        int klim = std::min(i, j);
+                        for (int k = 0; k <= klim; ++k) llt += L[i][k] * L[j][k];
+                        long double target = (i == j) ? (M[i][i] - mu) : M[i][j];
+                        long double diff = target - llt;
+                        res_sq += diff * diff;
+                    }
+                }
+                long double res_frob = std::sqrt(res_sq);
+                // Factor 2.0 + 1e-9 safety margin for long-double rounding in residual check
+                long double cert = mu - 2.0L * res_frob - 1e-9L * (1.0L + frob_M);
+                if (std::isfinite(cert) && cert > best_cert) best_cert = cert;
+                break;
+            }
+            delta *= 4.0L;
+        }
+        return best_cert;
+    };
+
+    i128 spec_nonpen_lb = nonpen_offset;
+    for (int t = 0; t < T - 1; ++t) {
+        for (int g = 0; g < G; ++g) {
+            if (cross_q[t][g] < 0) spec_nonpen_lb += (i128)3 * cross_q[t][g];
+        }
+    }
+    long double spec_period_sum = 0.0L;
+    for (int t = 0; t < T; ++t) {
+        const auto& blk = blocks[t];
+        std::array<std::array<long double, G>, G> M{};
+        for (int g = 0; g < G; ++g) {
+            int a = g / 2, par = g % 2;
+            int u0 = blk[6 * a + par];
+            M[g][g] = (long double)t_qself[t][g];
+            long double lin_adj = (long double)nonpen_lin[u0] - 0.5L * (long double)t_qself[t][g];
+            if (lin_adj < 0.0L) spec_period_sum += 3.0L * lin_adj;
+            for (int h = g + 1; h < G; ++h) {
+                M[g][h] = M[h][g] = (long double)t_qgh[t][g][h];
+            }
+        }
+        for (int b = 0; b < 4; ++b) {
+            if (t_ylin[t][b] < 0) spec_period_sum += (long double)t_ylin[t][b];
+        }
+        long double lam_lb = certified_min_eig_20(M);
+        if (lam_lb < 0.0L) spec_period_sum += 90.0L * lam_lb; // 0.5 * sum_{g=0..19} k_g^2 <= 0.5 * 20 * 9 = 90
+    }
+    spec_nonpen_lb += (i128)std::floor(spec_period_sum) - (i128)T; // conservative integer floor margin
+
+    i128 best_nonpen_lb = std::max(trivial_nonpen_lb, spec_nonpen_lb);
+    bool global_cert_proved = (best_nonpen_lb + (i128)P7 > dp_opt);
+
     i128 worst_period_drop = 0;
     for (int t = 0; t < T; ++t) {
         const auto& blk = blocks[t];
@@ -494,34 +707,23 @@ int main(int argc, char** argv) {
             for (auto& [v, q] : nonpen_quad[u]) {
                 if (q < 0) {
                     if (blk_of[v] == t && v > u) min_nonpen_t += q;
-                    else if (blk_of[v] != t) min_nonpen_t += q; // charge full cross edge conservatively!
+                    else if (blk_of[v] != t) min_nonpen_t += q;
                 }
             }
         }
-        i64 min_feas_t = *std::min_element(node_cost[t].begin(), node_cost[t].end());
-        // Actually, for period t alone, the feasible minimum of F_t (without cross terms) is <= min_feas_t + max_cross_adj!
-        // More simply: any point violating k >= 1 periods gets penalty >= k * P7 while nonpen drops by at most k * max_t(min_feas_t_upper - min_nonpen_t)!
-        // Let's check exact sum of negative nonpen terms per period:
-        // Wait: even simpler! Every period t has feasible objective <= 0 (take x_t = 0, y_t = 10, s2_t = 4 -> cost <= 0!).
-        // Check what trivial_nonpen_lb actually is!
         if (min_nonpen_t < worst_period_drop) worst_period_drop = min_nonpen_t;
     }
-    // Check per-period: if for EVERY period t, min_nonpen_t + P7 > 0, wait: we compare against dp_opt_feasible!
-    // Even cleaner: decompose feasible DP lower bound per period:
-    //   Any x in {0,1}^n that is feasible on subset F of periods and infeasible on I = {0..T-1}\F (|I| >= 1):
-    //   If we compute exact period-wise feasible floor M_t = min_{s in S} node_cost[t][s] (including half-cross-edges, wait:
-    //   remember cross edges are negative, so dropping cross edges incident to infeasible periods can reduce them by at most sum |cross_q|):
-    //   Actually, check `global_cert_trivial` FIRST — if trivial_nonpen_lb + P7 > dp_opt, the proof is 1 line!!
+
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     std::cout << "n=" << n
               << " T=" << T
               << " S=" << S
               << " opt=" << (long long)dp_opt
               << " raw_chk=" << (raw_eval == dp_opt ? "EXACT" : "FAIL")
-              << " nonpen_lb=" << (long long)trivial_nonpen_lb
-              << " cert_global=" << (global_cert_trivial ? "PROVED" : "NEED_TIGHTER")
+              << " nonpen_lb=" << (long long)best_nonpen_lb
+              << " cert_global=" << (global_cert_proved ? "PROVED" : "NEED_TIGHTER")
               << " worst_blk_nonpen_lb=" << (long long)worst_period_drop
               << " ms=" << std::fixed << std::setprecision(2) << ms
               << "\n";
-    return 0;
+    return global_cert_proved ? 0 : 5;
 }

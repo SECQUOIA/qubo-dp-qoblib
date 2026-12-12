@@ -11,9 +11,9 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cassert>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -147,13 +147,21 @@ int fast_mis_heuristic(const Graph& G, std::vector<int>& best_sol, int restarts 
         }
         if (sz > best_sz) { best_sz = sz; best_sol = sol; }
     }
-    // Verify valid independent set
+    // Always-on verification of valid independent set (must not vanish under -DNDEBUG)
     int chk = 0;
     for (int i = 0; i < n; ++i) if (best_sol[i]) {
         chk++;
-        for (int j : G.adj[i]) assert(!best_sol[j]);
+        for (int j : G.adj[i]) {
+            if (best_sol[j]) {
+                std::cerr << "CHECK FAILED: heuristic witness contains adjacent vertices (" << i << ", " << j << ")\n";
+                std::exit(6);
+            }
+        }
     }
-    assert(chk == best_sz);
+    if (chk != best_sz) {
+        std::cerr << "CHECK FAILED: heuristic witness size mismatch (" << chk << " != " << best_sz << ")\n";
+        std::exit(6);
+    }
     return best_sz;
 }
 
@@ -318,15 +326,23 @@ int main(int argc, char** argv) {
         }
     }
     if (!aborted) best_ub_global = U_inc;
-    // Verify independent set witness on raw graph G!
+    // Always-on independent set witness verification on raw graph G!
     int check_sz = 0;
     for (int u = 0; u < n; ++u) {
         if (best_sol_bs.test(u)) {
             check_sz++;
-            for (int v : G.adj[u]) assert(!best_sol_bs.test(v));
+            for (int v : G.adj[u]) {
+                if (best_sol_bs.test(v)) {
+                    std::cerr << "CHECK FAILED: witness contains adjacent vertices (" << u << ", " << v << ")\n";
+                    return 6;
+                }
+            }
         }
     }
-    assert(check_sz == U_inc);
+    if (check_sz != U_inc) {
+        std::cerr << "CHECK FAILED: witness size mismatch (" << check_sz << " != " << U_inc << ")\n";
+        return 6;
+    }
     if (!sol_out_path.empty()) {
         std::ofstream out(sol_out_path);
         if (!out) { std::cerr << "Failed to open " << sol_out_path << "\n"; return 4; }
@@ -334,6 +350,8 @@ int main(int argc, char** argv) {
         for (int u = 0; u < n; ++u) {
             out << "x#" << (u + 1) << " " << (best_sol_bs.test(u) ? 1 : 0) << "\n";
         }
+        out.flush();
+        if (!out) { std::cerr << "Failed writing " << sol_out_path << "\n"; return 4; }
     }
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     std::cout << std::fixed << std::setprecision(2)

@@ -30,6 +30,37 @@ def is_opt(m):
 def is_strict_exact_opt(m):
     return is_opt(m) and bool(m.get("residual_exact", True)) and bool(m.get("exact_int", True))
 
+
+def check_record_cross_mode_consistency(r):
+    """Return (exact_mismatch_vals_or_None, non_exact_diff_tuple_or_None).
+
+    Always checks all-mode consistency when any non-exact mode is present,
+    even if two exact modes already agree.
+    """
+    exact_vals = {}
+    all_vals = {}
+    for mode in ("raw", "strong", "weak"):
+        m = r[mode]
+        if is_opt(m) and m["obj_verified"] is not None:
+            all_vals[mode] = m["obj_verified"]
+            if is_strict_exact_opt(m):
+                exact_vals[mode] = m["obj_verified"]
+
+    exact_mismatch = None
+    rounded_diff = None
+    if len(exact_vals) >= 2:
+        vs = list(exact_vals.values())
+        if max(vs) - min(vs) > 1e-6 * max(1.0, max(abs(x) for x in vs)):
+            exact_mismatch = exact_vals
+    if len(all_vals) >= 2 and len(exact_vals) < len(all_vals):
+        vs = list(all_vals.values())
+        if max(vs) - min(vs) > 1e-5 * max(1.0, max(abs(x) for x in vs)):
+            rounded_diff = (
+                all_vals,
+                {k: (r[k]["exact_int"], r[k]["residual_exact"]) for k in all_vals},
+            )
+    return exact_mismatch, rounded_diff
+
 def main():
     # Load census metadata (family names)
     fam_map = {}
@@ -112,28 +143,21 @@ def main():
         sense = r["sense"]
         si = sol_info[iid]
 
-        exact_vals = {}
-        all_vals = {}
         for mode in ("raw", "strong", "weak"):
             m = r[mode]
             if m["obj_verified"] is not None and m["verify_diff"] is not None:
                 tol = 1e-5 * max(1.0, abs(m["obj_verified"]))
                 if m["verify_diff"] > tol:
                     verify_failures.append((iid, col, fam, name, mode, m["obj_dp"], m["obj_verified"], m["verify_diff"], m["exact_int"], m["residual_exact"]))
-            if is_opt(m) and m["obj_verified"] is not None:
-                all_vals[mode] = m["obj_verified"]
-                if is_strict_exact_opt(m):
-                    exact_vals[mode] = m["obj_verified"]
 
-        # Exact cross-mode consistency
-        if len(exact_vals) >= 2:
-            vs = list(exact_vals.values())
-            if max(vs) - min(vs) > 1e-6 * max(1.0, max(abs(x) for x in vs)):
-                cross_mode_exact_mismatches.append((iid, col, fam, name, exact_vals))
-        elif len(all_vals) >= 2:
-            vs = list(all_vals.values())
-            if max(vs) - min(vs) > 1e-5 * max(1.0, max(abs(x) for x in vs)):
-                cross_mode_rounded_diffs.append((iid, col, fam, name, all_vals, {k: (r[k]["exact_int"], r[k]["residual_exact"]) for k in all_vals}))
+        # Cross-mode consistency: check exact modes and independently check all modes
+        # whenever a non-exact/rounded mode is also present.
+        exact_mismatch, rounded_diff = check_record_cross_mode_consistency(r)
+        if exact_mismatch is not None:
+            cross_mode_exact_mismatches.append((iid, col, fam, name, exact_mismatch))
+        if rounded_diff is not None:
+            all_vals, flags = rounded_diff
+            cross_mode_rounded_diffs.append((iid, col, fam, name, all_vals, flags))
 
         # Compare best proved optimum against QUBOLib stored proven_opt / best_val
         best_our = None

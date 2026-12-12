@@ -2,10 +2,10 @@
 // Produces 100% mathematically certified lower bounds on ANY QUBO using exact int128/int64 scaled arithmetic!
 // Every cost shift satisfies sum_k delta_k == 0 identically (zero floating-point rounding drift).
 #include <algorithm>
-#include <cassert>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -23,13 +23,99 @@ using i64 = int64_t;
 using i128 = __int128_t;
 
 // Exact integer scaling factor S for zero-sum cost shifting: S = 1024
-// Every coefficient is multiplied by S; lower bound is divided by S (taking floor or exact decimal).
+// Every coefficient is multiplied by S (and exact decimal scale dec_scale = 10^d if fractional).
 static constexpr i128 SCALE = 1024;
 static constexpr i128 INF128 = ((i128)1 << 115);
+static constexpr i128 MAX_SCALED_COEFF = ((i128)1 << 85);
+
+static inline i128 div_floor_i128(i128 a, i128 b) {
+    if (a >= 0) return a / b;
+    return -(((-a) + b - 1) / b);
+}
+
+static inline i128 div_ceil_i128(i128 a, i128 b) {
+    if (a >= 0) return (a + b - 1) / b;
+    return -((-a) / b);
+}
+
+struct ExactDecimal {
+    i128 mant = 0;     // exact signed integer mantissa
+    int frac_digits = 0; // value = mant / 10^frac_digits (frac_digits >= 0)
+};
+
+static bool parse_exact_decimal(const std::string& tok, ExactDecimal& out) {
+    if (tok.empty()) return false;
+    size_t idx = 0;
+    bool neg = false;
+    if (tok[idx] == '+' || tok[idx] == '-') {
+        neg = (tok[idx] == '-');
+        ++idx;
+    }
+    if (idx >= tok.size()) return false;
+    std::string digits;
+    int frac = 0;
+    bool seen_dot = false;
+    bool seen_digit = false;
+    while (idx < tok.size() && tok[idx] != 'e' && tok[idx] != 'E') {
+        char c = tok[idx++];
+        if (c >= '0' && c <= '9') {
+            seen_digit = true;
+            if (!digits.empty() || c != '0') digits.push_back(c);
+            if (seen_dot) ++frac;
+        } else if (c == '.' && !seen_dot) {
+            seen_dot = true;
+        } else {
+            return false;
+        }
+    }
+    if (!seen_digit) return false;
+    long long exp10 = 0;
+    if (idx < tok.size()) {
+        ++idx;
+        bool exp_neg = false;
+        if (idx < tok.size() && (tok[idx] == '+' || tok[idx] == '-')) {
+            exp_neg = (tok[idx] == '-');
+            ++idx;
+        }
+        if (idx >= tok.size()) return false;
+        long long e = 0;
+        while (idx < tok.size()) {
+            char c = tok[idx++];
+            if (c < '0' || c > '9') return false;
+            if (e < 1000000) e = e * 10 + (c - '0');
+        }
+        exp10 = exp_neg ? -e : e;
+    }
+    if (digits.empty()) {
+        out = {0, 0};
+        return true;
+    }
+    while (!digits.empty() && digits.back() == '0') {
+        digits.pop_back();
+        ++exp10;
+    }
+    long long net_exp = exp10 - frac;
+    if (net_exp >= 0) {
+        if ((long long)digits.size() + net_exp > 25) return false;
+        i128 val = 0;
+        for (char c : digits) val = val * 10 + (c - '0');
+        for (long long k = 0; k < net_exp; ++k) val *= 10;
+        out = {neg ? -val : val, 0};
+        return true;
+    } else {
+        long long fd = -net_exp;
+        if (fd > 12 || (long long)digits.size() > 25) return false;
+        i128 val = 0;
+        for (char c : digits) val = val * 10 + (c - '0');
+        out = {neg ? -val : val, (int)fd};
+        return true;
+    }
+}
 
 struct QUBO {
     int n = 0;
-    i128 offset = 0;
+    i128 dec_scale = 1; // exact common power of 10 (1 when all coefficients are exact integers)
+    i128 offset = 0;    // scaled by dec_scale
     std::vector<i128> lin;
     std::vector<std::map<int, i128>> quad;
 };
@@ -39,6 +125,10 @@ bool load_qs(const std::string& path, QUBO& Q) {
     if (!in) return false;
     std::string line;
     bool got_hdr = false;
+    ExactDecimal off_dec{0, 0};
+    struct RawEntry { int i, j; ExactDecimal val; };
+    std::vector<RawEntry> entries;
+    int max_frac = 0;
     while (std::getline(in, line)) {
         size_t p = line.find_first_not_of(" \t\r\n");
         if (p == std::string::npos) continue;
@@ -46,30 +136,73 @@ bool load_qs(const std::string& path, QUBO& Q) {
             auto pos = line.find("ObjectiveOffset");
             if (pos != std::string::npos) {
                 std::istringstream iss(line.substr(pos + 15));
-                long double dv = 0;
-                if (iss >> dv) Q.offset = (i128)llround(dv);
+                std::string tok;
+                if (iss >> tok) {
+                    if (!parse_exact_decimal(tok, off_dec)) {
+                        std::cerr << "ERROR: Invalid or out-of-range ObjectiveOffset: " << tok << "\n";
+                        return false;
+                    }
+                    max_frac = std::max(max_frac, off_dec.frac_digits);
+                }
             }
             continue;
         }
         std::istringstream iss(line);
         if (!got_hdr) {
             int m = 0;
-            iss >> Q.n >> m;
-            Q.lin.assign(Q.n, 0);
-            Q.quad.assign(Q.n, {});
+            if (!(iss >> Q.n >> m) || Q.n < 0 || m < 0) return false;
             got_hdr = true;
         } else {
             int i, j;
-            long double dv;
-            if (!(iss >> i >> j >> dv)) continue;
-            i128 v = (i128)llround(dv);
-            --i; --j;
-            if (v == 0) continue;
-            if (i == j) Q.lin[i] += v;
-            else {
-                Q.quad[i][j] += 2 * v;
-                Q.quad[j][i] += 2 * v;
+            std::string vtok;
+            if (!(iss >> i >> j >> vtok)) continue;
+            ExactDecimal dec;
+            if (!parse_exact_decimal(vtok, dec)) {
+                std::cerr << "ERROR: Invalid or out-of-range coefficient: " << vtok << "\n";
+                return false;
             }
+            --i; --j;
+            if (i < 0 || i >= Q.n || j < 0 || j >= Q.n) {
+                std::cerr << "ERROR: Out-of-range variable index: (" << (i + 1) << ", " << (j + 1) << ")\n";
+                return false;
+            }
+            if (dec.mant == 0) continue;
+            max_frac = std::max(max_frac, dec.frac_digits);
+            entries.push_back({i, j, dec});
+        }
+    }
+    if (!got_hdr) return false;
+
+    auto pow10_i128 = [](int e) -> i128 {
+        i128 r = 1;
+        for (int k = 0; k < e; ++k) r *= 10;
+        return r;
+    };
+    Q.dec_scale = pow10_i128(max_frac);
+    auto scale_dec = [&](const ExactDecimal& d, i128& out) -> bool {
+        i128 mult = pow10_i128(max_frac - d.frac_digits);
+        i128 a = (d.mant < 0) ? -d.mant : d.mant;
+        if (a > MAX_SCALED_COEFF / mult) return false;
+        out = d.mant * mult;
+        return true;
+    };
+
+    if (!scale_dec(off_dec, Q.offset)) {
+        std::cerr << "ERROR: Scaled ObjectiveOffset overflows exact i128 capacity\n";
+        return false;
+    }
+    Q.lin.assign(Q.n, 0);
+    Q.quad.assign(Q.n, {});
+    for (const auto& e : entries) {
+        i128 v = 0;
+        if (!scale_dec(e.val, v)) {
+            std::cerr << "ERROR: Scaled coefficient overflows exact i128 capacity\n";
+            return false;
+        }
+        if (e.i == e.j) Q.lin[e.i] += v;
+        else {
+            Q.quad[e.i][e.j] += 2 * v;
+            Q.quad[e.j][e.i] += 2 * v;
         }
     }
     for (int i = 0; i < Q.n; ++i) {
@@ -78,7 +211,7 @@ bool load_qs(const std::string& path, QUBO& Q) {
             else ++it;
         }
     }
-    return got_hdr;
+    return true;
 }
 
 struct Factor {
@@ -305,7 +438,10 @@ WMBResult run_wmb(const QUBO& Q, int W_max, int mm_mode /* 0=plain MBE, 1=unary 
                     for (i128& val : F0[k]) val += d0;
                     for (i128& val : F1[k]) val += d1;
                 }
-                assert(acc0 == 0 && acc1 == 0);
+                if (acc0 != 0 || acc1 != 0) {
+                    std::cerr << "CHECK FAILED: unary moment-matching shift not zero-sum\n";
+                    std::exit(6);
+                }
 
                 // 2. Pairwise moment matching on (v, u) for every neighbor u shared by >= 2 mini-buckets
                 if (mm_mode >= 2) {
@@ -351,7 +487,10 @@ WMBResult run_wmb(const QUBO& Q, int W_max, int mm_mode /* 0=plain MBE, 1=unary 
                                 else { F0[k][mask] += d00; F1[k][mask] += d10; }
                             }
                         }
-                        assert(c00 == 0 && c01 == 0 && c10 == 0 && c11 == 0);
+                        if (c00 != 0 || c01 != 0 || c10 != 0 || c11 != 0) {
+                            std::cerr << "CHECK FAILED: pairwise moment-matching shift not zero-sum\n";
+                            std::exit(6);
+                        }
                     }
                 }
             }
@@ -392,9 +531,21 @@ WMBResult run_wmb(const QUBO& Q, int W_max, int mm_mode /* 0=plain MBE, 1=unary 
     }
 
     res.lb_scaled = const_val;
-    res.lb_double = (double)const_val / (double)SCALE;
+    res.lb_double = (double)const_val / ((double)SCALE * (double)Q.dec_scale);
     res.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return res;
+}
+
+static std::string format_floor_4dp(i128 num, i128 den) {
+    i128 scaled = div_floor_i128(num * (i128)10000, den);
+    bool neg = (scaled < 0);
+    i128 mag = neg ? -scaled : scaled;
+    i128 whole = mag / 10000;
+    i128 frac = mag % 10000;
+    std::ostringstream oss;
+    if (neg) oss << '-';
+    oss << (long long)whole << '.' << std::setw(4) << std::setfill('0') << (long long)frac;
+    return oss.str();
 }
 
 int main(int argc, char** argv) {
@@ -410,24 +561,43 @@ int main(int argc, char** argv) {
     int W_max = std::stoi(argv[2]);
     int mm_mode = std::stoi(argv[3]);
     auto res = run_wmb(Q, W_max, mm_mode);
-    // Exact integer ceiling for integer QUBOs: ceil(lb_scaled / SCALE)
-    i128 ceil_int = (res.lb_scaled >= 0) ? ((res.lb_scaled + SCALE - 1) / SCALE) : (res.lb_scaled / SCALE);
-    // Wait: in C++, negative division truncates toward zero = ceil! Let's double check:
-    // if lb_scaled = -1025, -1025 / 1024 = -1, while true value is -1.000976 -> ceil is -1!
-    // if lb_scaled = -1024, -1024 / 1024 = -1 -> ceil is -1!
-    // if lb_scaled = +1025, (1025+1023)/1024 = 2 -> ceil is 2!
-    // Wait: verify lb_scaled <= ceil_int * SCALE ALWAYS!
-    assert(res.lb_scaled <= ceil_int * SCALE);
-    std::cout << std::fixed << std::setprecision(4)
-              << "n=" << Q.n
-              << " W=" << W_max
-              << " mm=" << mm_mode
-              << " lb=" << res.lb_double
-              << " lb_ceil_int=" << (long long)ceil_int
-              << " max_scope=" << res.max_scope
-              << " splits=" << res.n_splits
-              << " entries=" << res.total_entries
-              << " ms=" << res.ms
-              << "\n";
+    i128 denom = SCALE * Q.dec_scale;
+    std::string lb_str = format_floor_4dp(res.lb_scaled, denom);
+    if (Q.dec_scale == 1) {
+        // Exact integer ceiling is valid only when every QUBO coefficient and offset is an exact integer
+        i128 ceil_int = div_ceil_i128(res.lb_scaled, SCALE);
+        if (res.lb_scaled > ceil_int * SCALE) {
+            std::cerr << "CHECK FAILED: lb_ceil_int invariant violated\n";
+            return 6;
+        }
+        std::cout << std::fixed << std::setprecision(4)
+                  << "n=" << Q.n
+                  << " W=" << W_max
+                  << " mm=" << mm_mode
+                  << " lb=" << lb_str
+                  << " lb_ceil_int=" << (long long)ceil_int
+                  << " max_scope=" << res.max_scope
+                  << " splits=" << res.n_splits
+                  << " entries=" << res.total_entries
+                  << " ms=" << res.ms
+                  << "\n";
+    } else {
+        i128 floor_int = div_floor_i128(res.lb_scaled, denom);
+        if (floor_int * denom > res.lb_scaled) {
+            std::cerr << "CHECK FAILED: lb_floor_int invariant violated\n";
+            return 6;
+        }
+        std::cout << std::fixed << std::setprecision(4)
+                  << "n=" << Q.n
+                  << " W=" << W_max
+                  << " mm=" << mm_mode
+                  << " lb=" << lb_str
+                  << " lb_floor_int=" << (long long)floor_int
+                  << " max_scope=" << res.max_scope
+                  << " splits=" << res.n_splits
+                  << " entries=" << res.total_entries
+                  << " ms=" << res.ms
+                  << "\n";
+    }
     return 0;
 }

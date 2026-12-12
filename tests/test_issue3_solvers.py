@@ -1,0 +1,696 @@
+#!/usr/bin/env python3
+"""
+Automated unit and randomized brute-force regression tests for Issue #3:
+  1. solve_portfolio_dp: mixed zero-weight cross transitions, T==0 guard,
+     NEED_TIGHTER non-zero exit, and always-on structural/witness checks under -DNDEBUG.
+  2. solve_thin_level_openmp: int64 promotion for large weights (no silent int32 narrowing),
+     checkpoint I/O error handling, unique per-run checkpoint filenames, and brute-force parity.
+  3. qubo_dp_unified: self-loop folding, duplicate parallel-edge merging, exact binary64
+     zero-field hub check (no 1e-12 small-scale misclassification), and randomized brute force.
+  4. anytime_frontier_dp_128: unverified --ub never certifies solved=1, --ub-witness works,
+     negative-optimum early-abort LB25/50/75 validity, and --rr/--rrw + --ub CLI parsing.
+  5. exact_dp: scientific notation parsing (1e7) and fractional rejection + brute force.
+  6. wmb_qubo: fractional coefficient exact decimal scaling (no rounding to 0) + brute force.
+  7. analyze_qubolib_dp_study: cross-mode consistency catches disagreeing 3rd numerical mode.
+  8. bitset_dp_mis, twdp_oracle, cg_tw_dp_mis_v2: always-on checks under -DNDEBUG / python -O
+     and randomized brute-force parity.
+"""
+import concurrent.futures
+import ctypes
+import json
+import os
+import random
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+BUILD_DIR = Path(os.environ.get("QUBO_DP_BUILD_DIR", REPO_ROOT / "build"))
+SRC_PY = REPO_ROOT / "src" / "python"
+sys.path.insert(0, str(SRC_PY))
+
+
+def brute_force_qubo(n, lin, edges, offset=0):
+    """Exact brute-force minimization over {0,1}^n (supports int or float)."""
+    best_val = None
+    best_x = None
+    for mask in range(1 << n):
+        x = [(mask >> i) & 1 for i in range(n)]
+        val = offset
+        for i in range(n):
+            if x[i]:
+                val += lin[i]
+        for u, v, w in edges:
+            if u == v:
+                if x[u]:
+                    val += w
+            else:
+                if x[u] and x[v]:
+                    val += w
+        if best_val is None or val < best_val:
+            best_val = val
+            best_x = x
+    return best_val, best_x
+
+
+def write_qs(path, n, lin, quad_pairs, offset=None, raw_lines=None):
+    """Write a QOBLIB .qs file. Note: off-diagonal entry (i, j, v) represents 2*v*x_i*x_j."""
+    lines = []
+    if offset is not None:
+        lines.append(f"# ObjectiveOffset {offset}")
+    entries = []
+    if raw_lines is not None:
+        entries = list(raw_lines)
+    else:
+        for i, v in enumerate(lin):
+            if v != 0:
+                entries.append(f"{i + 1} {i + 1} {v}")
+        for u, v, q_full in quad_pairs:
+            assert u != v
+            assert q_full % 2 == 0, "qs off-diagonal stores q_ij / 2"
+            entries.append(f"{u + 1} {v + 1} {q_full // 2}")
+    lines.append(f"{n} {len(entries)}")
+    lines.extend(entries)
+    Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def build_synthetic_a010_qs(
+    path,
+    T,
+    lin_by_tg,
+    cross_q_by_tg,
+    y_lin_by_t=None,
+    break_twin_sym=False,
+    huge_neg_lin=0,
+):
+    """Build a valid synthetic T-period a010_b004 QUBO (.qs) with exact penalty P7=1e7."""
+    P7 = 10_000_000
+    C_CASH = 10
+    B_MAX = 4
+    G = 20
+    n = 71 * T
+    lin = [0] * n
+    quad = {}
+    offset = 0
+
+    def add_q(u, v, q_full):
+        if u == v:
+            lin[u] += q_full
+            return
+        if u > v:
+            u, v = v, u
+        quad[(u, v)] = quad.get((u, v), 0) + q_full
+
+    for t in range(T):
+        base = 71 * t
+        ac2 = [0] * 71
+        ac3 = [0] * 71
+        for a in range(10):
+            for m in range(3):
+                ac2[6 * a + 2 * m + 0] = 1
+                ac2[6 * a + 2 * m + 1] = -1
+                ac3[6 * a + 2 * m + 0] = 1
+                ac3[6 * a + 2 * m + 1] = 1
+        for k in range(4):
+            ac2[60 + k] = 1 << k
+        for k in range(7):
+            ac3[64 + k] = 1 << k
+
+        offset += P7 * (C_CASH * C_CASH + B_MAX * B_MAX)
+        for i in range(71):
+            lin[base + i] += P7 * (
+                ac2[i] * ac2[i] - 2 * C_CASH * ac2[i] + ac3[i] * ac3[i] - 2 * B_MAX * ac3[i]
+            )
+        for i in range(71):
+            for j in range(i + 1, 71):
+                pq = 2 * P7 * (ac2[i] * ac2[j] + ac3[i] * ac3[j])
+                if pq != 0:
+                    add_q(base + i, base + j, pq)
+
+        # Non-penalty twin-symmetric linear terms
+        for g in range(G):
+            a, par = g // 2, g % 2
+            lg = lin_by_tg[t][g]
+            for m in range(3):
+                lin[base + 6 * a + 2 * m + par] += lg
+        if y_lin_by_t is not None:
+            for b in range(4):
+                lin[base + 60 + b] += y_lin_by_t[t][b]
+
+    if huge_neg_lin != 0:
+        # Put large negative twin-symmetric linear terms across 6 groups (18 vars),
+        # so infeasible x can sum far below the B_MAX=4 feasible optimum, triggering NEED_TIGHTER.
+        for g in range(6):
+            a, par = g // 2, g % 2
+            for m in range(3):
+                lin[6 * a + 2 * m + par] += huge_neg_lin
+
+    if break_twin_sym:
+        lin[0] += 7  # breaks twin copy 0 vs copies 1,2
+
+    for t in range(T - 1):
+        b1, b2 = 71 * t, 71 * (t + 1)
+        for g in range(G):
+            cq = cross_q_by_tg[t][g]
+            if cq == 0:
+                continue
+            a, par = g // 2, g % 2
+            for m in range(3):
+                add_q(b1 + 6 * a + 2 * m + par, b2 + 6 * a + 2 * m + par, cq)
+
+    quad_pairs = [(u, v, q) for (u, v), q in sorted(quad.items()) if q != 0]
+    write_qs(path, n, lin, quad_pairs, offset=offset)
+
+
+def run_qubo_dp_unified(n, lin, edges, is_exact_int=1, ve_max_w=22, pruned_max_fw=48, wmb_wb=10, max_states=500000, time_limit=5.0):
+    bin_path = BUILD_DIR / "qubo_dp_unified"
+    lines = [
+        f"PROBLEM {n} {len(edges)} {is_exact_int} {ve_max_w} {pruned_max_fw} {wmb_wb} {max_states} {time_limit}",
+        " ".join(repr(v) if not is_exact_int else str(v) for v in lin),
+    ]
+    for u, v, w in edges:
+        wstr = repr(w) if not is_exact_int else str(w)
+        lines.append(f"{u} {v} {wstr}")
+    lines.append("QUIT")
+    proc = subprocess.run(
+        [str(bin_path)],
+        input="\n".join(lines) + "\n",
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    out_line = proc.stdout.strip().splitlines()[-1]
+    return json.loads(out_line)
+
+
+class TestSolvePortfolioDP(unittest.TestCase):
+    def test_mixed_zero_and_nonzero_cross_weights(self):
+        """Regression for solve_portfolio_dp.cpp:407,427 mixed w==0 and w>0 transition."""
+        # Period 0 prefers group 0 (lin = -100, 3 units -> -300).
+        # Period 1 prefers group 2 (lin = -100, 3 units -> -300), while group 0 has lin = +100.
+        # Cross weights: group 0 has cross_q = 0 (FREE transition!), group 1 has cross_q = -20 (w = 10 > 0).
+        # True optimal trajectory (B_MAX = 4):
+        #   t=0: k_0 = 3 (-300), k_1 = 1 (0)
+        #   t=1: k_0 = 0 (free since cross_q[0][0] == 0!), k_1 = 1 (cross bonus -20), k_2 = 3 (-300)
+        #   Total optimum = -620.
+        # Old buggy code skipped c=0,2 in distance transform, forcing k_{1,0} = k_{0,0} and k_{1,2} = k_{0,2}!
+        lin_by_tg = [[0] * 20, [0] * 20]
+        lin_by_tg[0][0] = -100
+        lin_by_tg[1][0] = +100
+        lin_by_tg[1][2] = -100
+        cross_q = [[0] * 20]
+        cross_q[0][1] = -20  # mixed: c=1 has w=10 > 0, c=0 and c=2 have w=0!
+
+        with tempfile.TemporaryDirectory() as td:
+            qs_path = Path(td) / "mixed_zero.qs"
+            sol_path = Path(td) / "mixed_zero.sol"
+            build_synthetic_a010_qs(qs_path, 2, lin_by_tg, cross_q)
+            proc = subprocess.run(
+                [str(BUILD_DIR / "solve_portfolio_dp"), str(qs_path), str(sol_path)],
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr} stdout={proc.stdout}")
+            m_opt = re.search(r"opt=(-?\d+)", proc.stdout)
+            self.assertIsNotNone(m_opt, proc.stdout)
+            self.assertEqual(int(m_opt.group(1)), -620)
+            self.assertIn("raw_chk=EXACT", proc.stdout)
+            self.assertIn("cert_global=PROVED", proc.stdout)
+
+    def test_empty_qubo_t_zero_returns_nonzero(self):
+        with tempfile.TemporaryDirectory() as td:
+            qs_path = Path(td) / "empty.qs"
+            qs_path.write_text("0 0\n", encoding="utf-8")
+            proc = subprocess.run(
+                [str(BUILD_DIR / "solve_portfolio_dp"), str(qs_path)],
+                text=True,
+                capture_output=True,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+
+    def test_need_tighter_exits_nonzero(self):
+        lin_by_tg = [[0] * 20]
+        with tempfile.TemporaryDirectory() as td:
+            qs_path = Path(td) / "need_tighter.qs"
+            # 6 groups x 3 twins x (-2_000_000) -> nonpen_lb=-36M while feasible B_MAX=4 opt=-8M
+            build_synthetic_a010_qs(qs_path, 1, lin_by_tg, [], huge_neg_lin=-2_000_000)
+            proc = subprocess.run(
+                [str(BUILD_DIR / "solve_portfolio_dp"), str(qs_path)],
+                text=True,
+                capture_output=True,
+            )
+            self.assertIn("cert_global=NEED_TIGHTER", proc.stdout)
+            self.assertNotEqual(proc.returncode, 0)
+
+    def test_broken_twin_symmetry_fails_even_under_ndebug(self):
+        lin_by_tg = [[0] * 20]
+        with tempfile.TemporaryDirectory() as td:
+            qs_path = Path(td) / "broken_sym.qs"
+            build_synthetic_a010_qs(qs_path, 1, lin_by_tg, [], break_twin_sym=True)
+            proc = subprocess.run(
+                [str(BUILD_DIR / "solve_portfolio_dp"), str(qs_path)],
+                text=True,
+                capture_output=True,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("CHECK FAILED", proc.stderr)
+
+
+class TestSolveThinLevelOpenMP(unittest.TestCase):
+    def test_large_64bit_weights_no_silent_int32_narrowing(self):
+        """Exact 3-vertex zero-field path from Issue #3 (w1=4294967294, w2=-4294967298)."""
+        w1 = 4294967294
+        w2 = -4294967298
+        # Zero Ising field: 2*lin[i] + sum incident w == 0
+        lin = [-w1 // 2, -(w1 + w2) // 2, -w2 // 2]
+        edges = [(0, 1, w1), (1, 2, w2)]
+        true_opt, _ = brute_force_qubo(3, lin, edges)
+        self.assertEqual(true_opt, -2147483647)
+
+        with tempfile.TemporaryDirectory() as td:
+            in_path = Path(td) / "big_path.txt"
+            ckpt_dir = Path(td) / "ckpt"
+            ckpt_dir.mkdir()
+            in_path.write_text(
+                f"3 2\n{lin[0]} {lin[1]} {lin[2]}\n0 1 {w1}\n1 2 {w2}\n",
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [str(BUILD_DIR / "solve_thin_level_openmp"), str(in_path), "2", str(ckpt_dir)],
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr} stdout={proc.stdout}")
+            res = json.loads(proc.stdout.strip())
+            self.assertTrue(res["verified"])
+            self.assertEqual(res["val_bits"], 64)
+            self.assertEqual(res["opt1"], true_opt)
+            self.assertEqual(res["opt2"], true_opt)
+            self.assertEqual(res["eval"], true_opt)
+            self.assertEqual(list(ckpt_dir.iterdir()), [])
+
+    def test_bad_ckpt_dir_fails_cleanly(self):
+        with tempfile.TemporaryDirectory() as td:
+            in_path = Path(td) / "path.txt"
+            in_path.write_text("3 2\n-1 0 1\n0 1 2\n1 2 -2\n", encoding="utf-8")
+            missing_dir = Path(td) / "does_not_exist"
+            proc = subprocess.run(
+                [str(BUILD_DIR / "solve_thin_level_openmp"), str(in_path), "1", str(missing_dir)],
+                text=True,
+                capture_output=True,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("ERROR", proc.stderr)
+
+    def test_concurrent_runs_unique_checkpoints_and_randomized_bruteforce(self):
+        rng = random.Random(2026)
+        with tempfile.TemporaryDirectory() as td:
+            ckpt_dir = Path(td) / "shared_ckpt"
+            ckpt_dir.mkdir()
+            jobs = []
+            for k in range(6):
+                # 2x5 ladder graph (thin-level, zero Ising field, even edge weights)
+                rows, cols = 2, 5
+                n = rows * cols
+                edges = []
+                for c in range(cols):
+                    for r in range(rows):
+                        u = c * rows + r
+                        if c + 1 < cols:
+                            w = rng.choice([-6, -4, -2, 2, 4, 6])
+                            edges.append((u, (c + 1) * rows + r, w))
+                            if r == 0 and (c % 2 == 0):
+                                w2 = rng.choice([-4, -2, 2, 4])
+                                edges.append((u, (c + 1) * rows + 1, w2))
+                lin = [0] * n
+                for u, v, w in edges:
+                    lin[u] -= w // 2
+                    lin[v] -= w // 2
+                true_opt, _ = brute_force_qubo(n, lin, edges)
+                p = Path(td) / f"ladder_{k}.txt"
+                lines = [f"{n} {len(edges)}", " ".join(map(str, lin))]
+                lines.extend(f"{u} {v} {w}" for u, v, w in edges)
+                p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                jobs.append((p, true_opt))
+
+            def run_one(item):
+                p, true_opt = item
+                proc = subprocess.run(
+                    [str(BUILD_DIR / "solve_thin_level_openmp"), str(p), "2", str(ckpt_dir)],
+                    text=True,
+                    capture_output=True,
+                    check=True,
+                )
+                return json.loads(proc.stdout.strip()), true_opt
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+                for res, true_opt in ex.map(run_one, jobs):
+                    self.assertTrue(res["verified"])
+                    self.assertEqual(res["opt1"], true_opt)
+                    self.assertEqual(res["opt2"], true_opt)
+                    self.assertEqual(res["eval"], true_opt)
+            self.assertEqual(list(ckpt_dir.iterdir()), [])
+
+
+class TestQuboDpUnified(unittest.TestCase):
+    def test_self_loops_and_duplicate_parallel_edges_int_and_float(self):
+        # 4-var QUBO with self-loops, duplicate edges, and cancelling duplicate edges
+        lin = [1, 2, 3, 4]
+        raw_edges = [
+            (0, 0, -10),   # self-loop -> lin[0] becomes -9
+            (1, 1, -5),    # self-loop -> lin[1] becomes -3
+            (0, 1, -4),
+            (1, 0, -6),    # duplicate parallel -> merged weight -10
+            (2, 3, 7),
+            (2, 3, -7),    # cancelling parallel -> merged weight 0 (dropped!)
+        ]
+        true_opt, _ = brute_force_qubo(4, lin, raw_edges)
+        res_i = run_qubo_dp_unified(4, lin, raw_edges, is_exact_int=1)
+        self.assertTrue(res_i["status"].startswith("OPTIMAL"))
+        self.assertEqual(res_i["m"], 1)  # only (0, 1) survives!
+        self.assertEqual(res_i["obj"], true_opt)
+
+        # Same in binary64 mode
+        lin_d = [float(v) * 0.5 for v in lin]
+        edges_d = [(u, v, float(w) * 0.5) for u, v, w in raw_edges]
+        true_opt_d, _ = brute_force_qubo(4, lin_d, edges_d)
+        res_d = run_qubo_dp_unified(4, lin_d, edges_d, is_exact_int=0)
+        self.assertTrue(res_d["status"].startswith("OPTIMAL"))
+        self.assertEqual(res_d["m"], 1)
+        self.assertAlmostEqual(res_d["obj"], true_opt_d, places=12)
+
+    def test_small_scale_binary64_hub_not_falsely_fixed(self):
+        """Regression for qubo_dp_unified.cpp:1587 fabs(h[u]) <= 1e-12 bug."""
+        # Star graph with n=11 (hub 0 of degree 10 >= 8 and >= 2*avg_deg).
+        # Scale = 1e-14: negative linear term on hub makes x[0]=1 the UNIQUE optimum!
+        n = 11
+        s = 1e-14
+        lin_d = [-10.0 * s] + [0.0] * (n - 1)
+        edges_d = [(0, i, 0.5 * s) for i in range(1, n)]
+        # True opt: x[0]=1, x[1..10]=0 -> obj = -10e-14 (whereas fixing x[0]=0 gives obj = 0!)
+        res = run_qubo_dp_unified(n, lin_d, edges_d, is_exact_int=0)
+        self.assertTrue(res["status"].startswith("OPTIMAL"))
+        self.assertEqual(res["hub_fixed"], 0)
+        self.assertEqual(res["x"][0], "1")
+        self.assertAlmostEqual(res["obj"], -10.0 * s, delta=1e-26)
+
+    def test_exact_zero_field_binary64_hub_still_triggers(self):
+        # Exact zero-field star graph with dyadic non-integer weights 0.5
+        n = 11
+        edges_d = [(0, i, 0.5) for i in range(1, n)]
+        # h[0] = 2*lin[0] + 10*0.5 = 0 => lin[0] = -2.5; h[i] = 2*lin[i] + 0.5 = 0 => lin[i] = -0.25
+        lin_d = [-2.5] + [-0.25] * (n - 1)
+        true_opt, _ = brute_force_qubo(n, lin_d, edges_d)
+        res = run_qubo_dp_unified(n, lin_d, edges_d, is_exact_int=0)
+        self.assertTrue(res["status"].startswith("OPTIMAL"))
+        self.assertEqual(res["hub_fixed"], 1)
+        self.assertAlmostEqual(res["obj"], true_opt, places=12)
+
+    def test_randomized_bruteforce_int_ve_dense_pruned(self):
+        rng = random.Random(1337)
+        for trial in range(25):
+            n = rng.randint(6, 12)
+            lin = [rng.randint(-10, 10) for _ in range(n)]
+            edges = []
+            for i in range(n):
+                for j in range(i + 1, n):
+                    if rng.random() < 0.35:
+                        edges.append((i, j, rng.randint(-10, 10)))
+            true_opt, _ = brute_force_qubo(n, lin, edges)
+            # Test VE path, Dense FDP path (force ve_max_w=0), and Pruned DP path
+            res_ve = run_qubo_dp_unified(n, lin, edges, is_exact_int=1, ve_max_w=22)
+            self.assertEqual(res_ve["obj"], true_opt, f"trial={trial} VE mismatch")
+            res_fdp = run_qubo_dp_unified(n, lin, edges, is_exact_int=1, ve_max_w=0)
+            self.assertEqual(res_fdp["obj"], true_opt, f"trial={trial} FDP mismatch")
+
+
+class TestAuxiliarySolversAndAnalysis(unittest.TestCase):
+    def test_exact_dp_scientific_notation_and_fractional_rejection(self):
+        with tempfile.TemporaryDirectory() as td:
+            sci_qs = Path(td) / "sci.qs"
+            write_qs(
+                sci_qs,
+                2,
+                [],
+                [],
+                offset="1e6",
+                raw_lines=["1 1 -1e7", "2 2 2.5e3", "1 2 -5e2"],
+            )
+            proc = subprocess.run(
+                [str(BUILD_DIR / "exact_dp"), str(sci_qs), "minfill", "16"],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            # F(x) = 1e6 - 1e7*x1 + 2500*x2 - 1000*x1*x2; min at x=(1,0) => -9_000_000
+            self.assertIn("solved=1", proc.stdout)
+            self.assertIn("opt=-9000000", proc.stdout)
+
+            frac_qs = Path(td) / "frac.qs"
+            write_qs(frac_qs, 1, [], [], raw_lines=["1 1 -0.5"])
+            proc_bad = subprocess.run(
+                [str(BUILD_DIR / "exact_dp"), str(frac_qs), "minfill", "16"],
+                text=True,
+                capture_output=True,
+            )
+            self.assertNotEqual(proc_bad.returncode, 0)
+
+    def test_wmb_qubo_fractional_coefficients_and_randomized_validity(self):
+        with tempfile.TemporaryDirectory() as td:
+            frac_qs = Path(td) / "frac.qs"
+            write_qs(frac_qs, 1, [], [], raw_lines=["1 1 -0.4"])
+            proc = subprocess.run(
+                [str(BUILD_DIR / "wmb_qubo"), str(frac_qs), "8", "2"],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            m_lb = re.search(r"lb=(-?\d+\.\d+)", proc.stdout)
+            self.assertIsNotNone(m_lb, proc.stdout)
+            self.assertLessEqual(float(m_lb.group(1)), -0.4 + 1e-12)
+            self.assertIn("lb_floor_int=-1", proc.stdout)
+            self.assertNotIn("lb_ceil_int=0", proc.stdout)
+
+            # Randomized fractional and integer validity tests: lb <= opt
+            rng = random.Random(42)
+            for trial in range(15):
+                n = 8
+                is_frac = (trial % 2 == 0)
+                lin = []
+                edges = []
+                raw_lines = []
+                for i in range(n):
+                    v = rng.randint(-20, 20)
+                    val = v / 10.0 if is_frac else v
+                    lin.append(val)
+                    if v != 0:
+                        raw_lines.append(f"{i + 1} {i + 1} {val}")
+                for i in range(n):
+                    for j in range(i + 1, n):
+                        if rng.random() < 0.45:
+                            v = rng.randint(-10, 10)
+                            if v == 0:
+                                continue
+                            val = v / 10.0 if is_frac else v
+                            edges.append((i, j, 2 * val))
+                            raw_lines.append(f"{i + 1} {j + 1} {val}")
+                opt, _ = brute_force_qubo(n, lin, edges)
+                p = Path(td) / f"rnd_{trial}.qs"
+                write_qs(p, n, [], [], raw_lines=raw_lines)
+                for mm in (0, 1, 2):
+                    pr = subprocess.run(
+                        [str(BUILD_DIR / "wmb_qubo"), str(p), "3", str(mm)],
+                        text=True,
+                        capture_output=True,
+                        check=True,
+                    )
+                    lb = float(re.search(r"lb=(-?\d+\.\d+)", pr.stdout).group(1))
+                    self.assertLessEqual(lb, opt + 1e-9, f"trial={trial} mm={mm} lb={lb} > opt={opt}")
+
+    def test_anytime_frontier_dp_unverified_ub_and_early_abort_and_rr_cli(self):
+        with tempfile.TemporaryDirectory() as td:
+            qs_path = Path(td) / "neg.qs"
+            # 10-var negative-optimum QUBO
+            lin = [-5, -4, -3, -2, -6, -5, -4, -3, -2, -1]
+            quad = [(i, i + 1, 2) for i in range(9)] + [(i, i + 2, 2) for i in range(8)]
+            true_opt, true_x = brute_force_qubo(10, lin, quad)
+            self.assertLess(true_opt, 0)
+            write_qs(qs_path, 10, lin, quad)
+
+            # 1) Unverified --ub far below true optimum must NOT report solved=1 or corrupt final_UB
+            proc_unv = subprocess.run(
+                [str(BUILD_DIR / "anytime_frontier_dp_128"), str(qs_path), "4", "1", "--ub", "-1000"],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertIn("solved=0", proc_unv.stdout, proc_unv.stdout)
+            final_ub = int(re.search(r"final_UB=(-?\d+)", proc_unv.stdout).group(1))
+            final_lb = int(re.search(r"final_LB=(-?\d+)", proc_unv.stdout).group(1))
+            self.assertGreaterEqual(final_ub, true_opt)
+            self.assertLessEqual(final_lb, true_opt)
+
+            # 2) Verified --ub-witness certifies solved=1 with exact optimum
+            wit_path = Path(td) / "wit.sol"
+            wit_path.write_text("".join(map(str, true_x)) + "\n", encoding="utf-8")
+            proc_wit = subprocess.run(
+                [str(BUILD_DIR / "anytime_frontier_dp_128"), str(qs_path), "4", "1", "--ub-witness", str(wit_path)],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertIn("solved=1", proc_wit.stdout, proc_wit.stdout)
+            self.assertIn(f"final_LB={true_opt}", proc_wit.stdout)
+            self.assertIn(f"final_UB={true_opt}", proc_wit.stdout)
+
+            # 3) Early abort on negative-optimum QUBO must NOT emit invalid 0 for LB25/50/75
+            proc_abort = subprocess.run(
+                [str(BUILD_DIR / "anytime_frontier_dp_128"), str(qs_path), "2", "0", "--max-states", "1"],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertIn("solved=0", proc_abort.stdout, proc_abort.stdout)
+            for tag in ("LB25", "LB50", "LB75", "final_LB"):
+                val = int(re.search(rf"{tag}=(-?\d+)", proc_abort.stdout).group(1))
+                self.assertLessEqual(val, true_opt, f"{tag}={val} > true_opt={true_opt}")
+
+            # 4) --rr and --rrw with --ub at argv[5] must not crash
+            for flag in ("--rr", "--rrw"):
+                proc_rr = subprocess.run(
+                    [str(BUILD_DIR / "anytime_frontier_dp_128"), flag, "6", "6", "1", "--ub", "10"],
+                    text=True,
+                    capture_output=True,
+                )
+                self.assertEqual(proc_rr.returncode, 0, f"flag={flag} stderr={proc_rr.stderr}")
+
+    def test_analyze_qubolib_dp_study_catches_third_disagreeing_numerical_mode(self):
+        import analyze_qubolib_dp_study as study
+
+        rec = {
+            "raw": {"status": "OPTIMAL_EXACT_VE", "obj_verified": -9.0, "exact_int": False, "residual_exact": True},
+            "strong": {"status": "OPTIMAL_EXACT_VE", "obj_verified": -10.0, "exact_int": True, "residual_exact": True},
+            "weak": {"status": "OPTIMAL_EXACT_VE", "obj_verified": -10.0, "exact_int": True, "residual_exact": True},
+        }
+        exact_mm, rounded_diff = study.check_record_cross_mode_consistency(rec)
+        self.assertIsNone(exact_mm)
+        self.assertIsNotNone(rounded_diff)
+        all_vals, flags = rounded_diff
+        self.assertEqual(all_vals, {"raw": -9.0, "strong": -10.0, "weak": -10.0})
+        self.assertEqual(flags["raw"], (False, True))
+
+
+class TestMISAndAlwaysOnChecks(unittest.TestCase):
+    def test_bitset_dp_mis_randomized_bruteforce(self):
+        rng = random.Random(77)
+        with tempfile.TemporaryDirectory() as td:
+            for trial in range(15):
+                n = rng.randint(6, 14)
+                edges = []
+                adj = [set() for _ in range(n)]
+                for i in range(n):
+                    for j in range(i + 1, n):
+                        if rng.random() < 0.35:
+                            edges.append((i, j))
+                            adj[i].add(j)
+                            adj[j].add(i)
+                # Brute-force MIS
+                best_mis = 0
+                for mask in range(1 << n):
+                    ok = True
+                    for u, v in edges:
+                        if ((mask >> u) & 1) and ((mask >> v) & 1):
+                            ok = False
+                            break
+                    if ok:
+                        best_mis = max(best_mis, mask.bit_count())
+                qs = Path(td) / f"mis_{trial}.qs"
+                sol = Path(td) / f"mis_{trial}.sol"
+                raw = [f"{i + 1} {i + 1} -1" for i in range(n)] + [
+                    f"{u + 1} {v + 1} 2" for u, v in edges
+                ]
+                write_qs(qs, n, [], [], raw_lines=raw)
+                proc = subprocess.run(
+                    [str(BUILD_DIR / "bitset_dp_mis"), str(qs), "200000", "deg", str(sol)],
+                    text=True,
+                    capture_output=True,
+                    check=True,
+                )
+                self.assertIn("solved=1", proc.stdout)
+                self.assertIn(f"opt_or_best={best_mis}", proc.stdout)
+
+    def test_cg_tw_dp_mis_checks_active_under_python_O(self):
+        code = (
+            "import sys; sys.path.insert(0, %r); "
+            "import cg_tw_dp_mis_v2 as m; "
+            "adj = [{1}, {0}, set()]; "
+            "ok = 0\n"
+            "try:\n"
+            "    m.verify_clique_certificate((0, 1, 2), adj)\n"
+            "except ValueError:\n"
+            "    ok += 1\n"
+            "try:\n"
+            "    m.verify_odd_cycle_certificate((0, 1, 2), adj)\n"
+            "except ValueError:\n"
+            "    ok += 1\n"
+            "assert False  # stripped under -O!\n"
+            "if ok != 2: sys.exit(99)\n"
+        ) % (str(SRC_PY),)
+        proc = subprocess.run(
+            [sys.executable, "-O", "-c", code],
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr} stdout={proc.stdout}")
+
+    def test_twdp_oracle_int64_bruteforce_parity(self):
+        import numpy as np
+
+        lib = ctypes.CDLL(str(BUILD_DIR / "libtwdp.so"))
+        lib.graph_create.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
+        lib.graph_create.restype = ctypes.c_void_p
+        lib.graph_destroy.argtypes = [ctypes.c_void_p]
+        lib.add_targeted_tw_subgraph.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+        ]
+        lib.add_targeted_tw_subgraph.restype = ctypes.c_int
+        lib.get_subgraph_verts.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+        lib.solve_tw_subgraph_int64.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_int),
+        ]
+        lib.solve_tw_subgraph_int64.restype = ctypes.c_int64
+
+        # Tree / bounded-treewidth graph of 10 vertices
+        edges = [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (0, 2), (2, 4), (5, 6), (6, 7), (7, 8), (8, 9), (6, 8)]
+        eu = np.array([u for u, _ in edges], dtype=np.int32)
+        ev = np.array([v for _, v in edges], dtype=np.int32)
+        ctx = lib.graph_create(10, len(edges), eu.ctypes.data_as(ctypes.POINTER(ctypes.c_int)), ev.ctypes.data_as(ctypes.POINTER(ctypes.c_int)))
+        try:
+            x = np.full(10, 0.5, dtype=np.float64)
+            nv_c, ne_c = ctypes.c_int(0), ctypes.c_int(0)
+            hid = lib.add_targeted_tw_subgraph(
+                ctx, x.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                4, 10, 42, ctypes.byref(nv_c), ctypes.byref(ne_c),
+            )
+            self.assertGreaterEqual(hid, 0)
+            nv = nv_c.value
+            gv = np.empty(nv, dtype=np.int32)
+            lib.get_subgraph_verts(ctx, hid, gv.ctypes.data_as(ctypes.POINTER(ctypes.c_int)))
+            w = np.array([10 + i * 7 for i in range(nv)], dtype=np.int64)
+            lx = np.empty(nv, dtype=np.int32)
+            val = int(lib.solve_tw_subgraph_int64(
+                ctx, hid, w.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)), lx.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+            ))
+            # Check valid independent set weight on the subgraph vertices
+            self.assertEqual(sum(int(w[i]) for i in range(nv) if lx[i]), val)
+            self.assertGreater(val, 0)
+        finally:
+            lib.graph_destroy(ctx)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

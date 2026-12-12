@@ -2,9 +2,9 @@
 // Exact Chapter 38 QUBO Variable Elimination (Min-Degree & Min-Fill) + Exact Frontier DP
 // Uses exact int64_t arithmetic with overflow checks and independent witness verification.
 #include <algorithm>
-#include <cassert>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -20,6 +20,71 @@
 
 using i64 = int64_t;
 using i128 = __int128_t;
+
+static bool parse_exact_i64(const std::string& tok, i64& out) {
+    if (tok.empty()) return false;
+    size_t idx = 0;
+    bool neg = false;
+    if (tok[idx] == '+' || tok[idx] == '-') {
+        neg = (tok[idx] == '-');
+        ++idx;
+    }
+    if (idx >= tok.size()) return false;
+    std::string digits;
+    int frac_digits = 0;
+    bool seen_dot = false;
+    bool seen_digit = false;
+    while (idx < tok.size() && tok[idx] != 'e' && tok[idx] != 'E') {
+        char c = tok[idx++];
+        if (c >= '0' && c <= '9') {
+            seen_digit = true;
+            if (!digits.empty() || c != '0') digits.push_back(c);
+            if (seen_dot) ++frac_digits;
+        } else if (c == '.' && !seen_dot) {
+            seen_dot = true;
+        } else {
+            return false;
+        }
+    }
+    if (!seen_digit) return false;
+    long long exp10 = 0;
+    if (idx < tok.size()) {
+        ++idx;
+        bool exp_neg = false;
+        if (idx < tok.size() && (tok[idx] == '+' || tok[idx] == '-')) {
+            exp_neg = (tok[idx] == '-');
+            ++idx;
+        }
+        if (idx >= tok.size()) return false;
+        long long e = 0;
+        while (idx < tok.size()) {
+            char c = tok[idx++];
+            if (c < '0' || c > '9') return false;
+            if (e < 1000000) e = e * 10 + (c - '0');
+        }
+        exp10 = exp_neg ? -e : e;
+    }
+    if (digits.empty()) {
+        out = 0;
+        return true;
+    }
+    while (!digits.empty() && digits.back() == '0') {
+        digits.pop_back();
+        ++exp10;
+    }
+    long long net_exp = exp10 - frac_digits;
+    if (net_exp < 0) return false;
+    if ((long long)digits.size() + net_exp > 19) return false;
+    i128 val = 0;
+    for (char c : digits) val = val * 10 + (c - '0');
+    for (long long k = 0; k < net_exp; ++k) val *= 10;
+    if (neg) val = -val;
+    if (val < (i128)std::numeric_limits<i64>::min() || val > (i128)std::numeric_limits<i64>::max()) {
+        return false;
+    }
+    out = (i64)val;
+    return true;
+}
 
 struct QUBO {
     int n = 0;
@@ -40,23 +105,39 @@ bool load_qs_plain(const std::string& path, QUBO& Q) {
             auto pos = line.find("ObjectiveOffset");
             if (pos != std::string::npos) {
                 std::istringstream iss(line.substr(pos + 15));
-                double dv = 0;
-                if (iss >> dv) Q.offset = (i64)llround(dv);
+                std::string tok;
+                if (iss >> tok) {
+                    i64 off_v = 0;
+                    if (!parse_exact_i64(tok, off_v)) {
+                        std::cerr << "ERROR: Non-integer or invalid ObjectiveOffset: " << tok << "\n";
+                        return false;
+                    }
+                    Q.offset = off_v;
+                }
             }
             continue;
         }
         std::istringstream iss(line);
         if (!got_hdr) {
             int m = 0;
-            iss >> Q.n >> m;
+            if (!(iss >> Q.n >> m) || Q.n < 0 || m < 0) return false;
             Q.lin.assign(Q.n, 0);
             Q.quad.assign(Q.n, {});
             got_hdr = true;
         } else {
             int i, j;
-            i64 v;
-            if (!(iss >> i >> j >> v)) continue;
+            std::string vtok;
+            if (!(iss >> i >> j >> vtok)) continue;
+            i64 v = 0;
+            if (!parse_exact_i64(vtok, v)) {
+                std::cerr << "ERROR: Non-integer or invalid coefficient: " << vtok << "\n";
+                return false;
+            }
             --i; --j;
+            if (i < 0 || i >= Q.n || j < 0 || j >= Q.n) {
+                std::cerr << "ERROR: Out-of-range variable index: (" << (i + 1) << ", " << (j + 1) << ")\n";
+                return false;
+            }
             if (v == 0) continue;
             if (i == j) {
                 Q.lin[i] += v;
@@ -257,10 +338,16 @@ ReducedQUBO apply_prop38_2(const QUBO& Q) {
                 R.sub.quad[v][u] = (i64)qij;
             }
         }
-        assert(lin2 % 2 == 0);
+        if (lin2 % 2 != 0) {
+            std::cerr << "CHECK FAILED: odd linear parity in apply_prop38_2\n";
+            std::exit(6);
+        }
         R.sub.lin[u] = (i64)(lin2 / 2);
     }
-    assert(c4 % 4 == 0);
+    if (c4 % 4 != 0) {
+        std::cerr << "CHECK FAILED: non-divisible constant offset in apply_prop38_2\n";
+        std::exit(6);
+    }
     R.sub.offset = (i64)(c4 / 4);
     return R;
 }
@@ -492,7 +579,11 @@ ElimResult solve_exact_ve(const QUBO& Q_in, const std::string& mode, int width_c
     }
 
     for (auto& f : factors) {
-        assert(f.scope.empty());
+        if (!f.scope.empty()) {
+            res.solved = false;
+            res.reason = "CHECK_NONEMPTY_FACTOR";
+            return res;
+        }
         const_val += f.vals[0];
     }
 
