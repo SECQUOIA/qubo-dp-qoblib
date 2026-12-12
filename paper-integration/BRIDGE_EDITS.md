@@ -30,7 +30,7 @@ External macros, packages, and labels expected from `manuscript.tex` (all alread
 ### `paper/abstract.tex` (append one sentence after the solver-deadline sentences)
 
 ```latex
-With a \DPTimeLimitSec{}~s dynamic programming solver on \DPNonPlantedTotal{} non-planted QUBOLib instances, preprocessing that also permits zero-margin reductions (\DPPrepBudgetSec{}~s soft preparation target) raises solved counts from \DPNonPlantedRawOpt{} to \DPNonPlantedWeakOpt{}, with \DPNonPlantedWeakLost{} losses.
+With a \DPTimeLimitSec{}~s dynamic programming solver on \DPNonPlantedTotal{} non-planted QUBOLib instances, preprocessing that also permits zero-margin reductions (\DPPrepBudgetSec{}~s soft preparation target) raises solver-reported optimal counts from \DPNonPlantedRawOpt{} to \DPNonPlantedWeakOpt{} (including exact-integer and binary64 variable-elimination statuses), with \DPNonPlantedWeakLost{} losses.
 ```
 
 ### `paper/manuscript.tex` (`\section{Introduction}\label{sec:intro}` and `\subsection{Contributions}`)
@@ -60,7 +60,7 @@ With a \DPTimeLimitSec{}~s dynamic programming solver on \DPNonPlantedTotal{} no
 Append two sentences to the end of the solver-pipeline paragraph (`"The benefit of preprocessing under a deadline depends on the whole solver pipeline..."`):
 
 ```latex
-Before dynamic programming, preprocessing expands the solvable set when reductions eliminate all variables or lower heuristic elimination width, while preparation overhead dominates on fast inputs and removing boundary vertices can disrupt thin-level orderings.
+Before dynamic programming, preprocessing expands the solvable set when reductions eliminate all variables or lower heuristic elimination width, while preparation overhead dominates on fast inputs and eliminating boundary vertices can introduce fill edges that disrupt thin-level orderings.
 Avoiding those losses on layered or near-cap graphs points to width-aware elimination and contraction rules, whereas certifying optimality on nonempty residuals requires exact reduction-chain replay.
 ```
 

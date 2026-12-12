@@ -130,7 +130,7 @@ Total combined forward-pass, reversed-pass, and traceback wall time across all 1
 ### 6.1 Experimental Protocol and Results (`launch_qubolib_dp_sweep.py`, `run_qubolib_dp_worker.jl`, `qubo_dp_unified.cpp`)
 
 We evaluate 3,975 frozen `QUBOLib.jl` v0.2.6 (`v0.2.4-data+8`) instances (all 29 `MINLPLib`, all 23 `QPLIB`, all 433 `QOBLIB`, 2,610 sparse or structured `MQLib`, and 880 `arXiv` XORSAT instances) across three modes: Raw, Strong, and Weak (`schedule_budgeted!` in `QUBOPreprocessing.jl` v0.2.0, 5.0 s soft preparation target, `integerize_scale=false`, exported via `materialize(ws; rounding=:nearest)`).
-Before component dispatch, the Julia wrapper selects one arithmetic mode for the entire model: scaled 64-bit integers when a multiplier $S \in \{1, 2, 4, 8, 10, 20, 10^2, 10^3, 10^4, 10^5, 10^6\}$ makes every exact rational coefficient integral ($Sc \in \mathbb{Z}$) with $|Sc| \le 10^{11}$, and IEEE 754 binary64 otherwise.
+Before component dispatch, the Julia wrapper selects one arithmetic mode for the entire model: it computes the exact least common multiple $S$ of the rational coefficient denominators and uses 64-bit scaled integers whenever $S \le 10^{11}$ and every scaled coefficient satisfies $|Sc| \le 10^{11}$ (in the archived sweep, every integer-mode DP run has $S = 1$), and IEEE 754 binary64 otherwise.
 Each raw or reduced residual enters the same 4-stage C++20 DP engine (`qubo_dp_unified`, 6.0 s internal wall-clock limit starting after input parsing):
 (1) exact zero-field hub gauge fixing ($|V_c| \ge 10$, exact zero Ising field verified across every vertex $i \in V_c$ as $2L_i + \sum_{j \ne i} \tilde{Q}_{ij} = 0$ via exact integer arithmetic or error-free compensated summation on binary64 inputs, and $d_{\max} \ge \max(8, 2\bar{d})$), followed by isolated-vertex fixing and component sorting;
 (2) width screening across thin-level, min-fill, reverse min-fill, and reverse Cuthill-McKee ($|V_c| \le 4{,}000$) orderings up to cohort max $n = 38{,}418$;
@@ -146,7 +146,7 @@ Consistency audits record `0` discrepancies above the applicable tolerances ($10
 
 ### 6.2 Thin-Level Guard and Zero-Field Hub Gauge Before Preprocessing (`test_thin_level_and_hub_guard.jl`)
 
-Diagnostic inspection of the 10 non-planted Raw-only losses in the 6-shard sweep showed that 7 of 10 occur on `QPLIB` `sporttournament26–38` thin-level graphs, where vanilla Weak eliminates degree-2 boundary vertices, raising graph degeneracy from 2 to 4 and doubling active frontier width while leaving min-fill width unchanged.
+Diagnostic inspection of the 10 non-planted Raw-only losses in the 6-shard sweep showed that 7 of 10 occur on `QPLIB` `sporttournament26–38` thin-level graphs, where vanilla Weak eliminates degree-2 boundary vertices, adding fill edges between their neighbors that raise graph degeneracy from 2 to 4 and double active frontier width while leaving min-fill width unchanged.
 We evaluate two constructive guards in single-process runs (5.0 s preparation target, 6.0 s DP cap) across all 23 `QPLIB` instances, all 29 `MINLPLib` instances, and the 3 remaining `MQLib` Raw-only losses (55 instances total, 0 verification errors).
 Under single-process execution without 6-shard contention, `QPLIB_3838` (`sporttournament40`, 4.90 s) also finishes within 6.0 s under Raw, raising Raw `QPLIB` closures from 9/23 to 10/23 and vanilla Weak losses from 7 to 8.
 In the table below, Mean $n_{\text{res}}$ is the arithmetic mean residual variable count entering DP:

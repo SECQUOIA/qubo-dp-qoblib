@@ -6,12 +6,13 @@ Variable fixing removes vertices and cannot raise treewidth, whereas elimination
 We evaluate these effects across \DPNonPlantedTotal{} non-planted QUBOLib instances and \DPPlantedTotal{} planted XORSAT controls (\Cref{tab:dp-collection}).
 Each instance runs without preprocessing (Raw) and after Strong or Weak budgeted preprocessing (\DPPrepBudgetSec{}~s soft preparation target), entering the same four-stage DP solver (\DPTimeLimitSec{}~s internal wall-clock limit).
 Here an instance counts as solved when preprocessing eliminates all variables or the DP solver returns an optimal status under these settings, including floating-point variable elimination and without a post-hoc elapsed-time filter.
-Because Strong and Weak receive the \DPPrepBudgetSec{}~s preparation allowance in addition to the \DPTimeLimitSec{}~s solver limit, this study tests a uniform solver budget rather than a single shared deadline.
+Because Strong and Weak receive the \DPPrepBudgetSec{}~s preparation allowance in addition to the \DPTimeLimitSec{}~s solver limit, this study tests a uniform solver budget and not a single shared deadline.
 \Cref{app:dp-synergy} details the cohort filter, solver stages, and supporting tables.
 
 \input{\DPTableDir/table_dp_collection.tex}
 
 On the \DPNonPlantedTotal{} non-planted instances, Weak preprocessing raises solved counts from \DPNonPlantedRawOpt{} under Raw to \DPNonPlantedWeakOpt{} (\Cref{tab:dp-collection}).
+On exact residuals with exact-integer arithmetic, solved counts rise from 751 under Raw to 947 under Weak, while binary64 variable-elimination statuses fall from 152 to 126 alongside 42 rounded empty-residual reductions, and only 3 of the \DPNonPlantedWeakGained{} Weak gains rely on binary64 variable elimination.
 Weak solves \DPNonPlantedWeakGained{} instances that Raw misses and loses \DPNonPlantedWeakLost{} that Raw solves.
 Strong solves \DPNonPlantedStrongOpt{} instances (\DPNonPlantedWeakNetOverStrong{} fewer than Weak), also with \DPNonPlantedStrongLost{} losses relative to Raw.
 Most of Weak's gains come from preprocessing alone: \DPNonPlantedWeakGainedZero{} of those gained instances reduce to zero variables, while \DPNonPlantedWeakGainedDP{} enter DP on a nonempty residual.
@@ -27,27 +28,27 @@ Among the four nested cumulative subsets in \Cref{tab:dp-speedup}, only the \DPM
 Preprocessing alone reduces \DPMutOneSecWeakZero{} of these \DPMutOneSecN{} instances to zero variables.
 
 Seven of the \DPNonPlantedWeakLost{} lost instances are \texttt{QPLIB} sports tournament models with thin-level interaction graphs (graphs that decompose into narrow layers bounded by degree-2 end vertices).
-Removing those degree-2 boundary vertices raises graph degeneracy from 2 to 4 and leaves minimum fill-in width unchanged, yet prevents the solver from detecting the thin-level ordering.
+Eliminating those degree-2 boundary vertices introduces fill edges between their neighbors, raising graph degeneracy from 2 to 4 and leaving minimum fill-in width unchanged, yet preventing the solver from detecting the thin-level ordering.
 On \texttt{QPLIB\_3506}, Weak removes 32 of 496 variables, keeps minimum fill-in width at 28, and widens the solver's active frontier from 17 to 35.
 The other three losses occur in \texttt{MQLib}.
 Two continuous-weight \texttt{ImageSegmentation} graphs rise in minimum fill-in width from 22 to 23 and 24, exceeding the configured variable-elimination width cap of \DPVEMaxWidth{}, and neither is eligible for frontier DP (which requires scaled-integer weights and also caps frontier width at \DPPrunedMaxFW{}, well below their Weak frontier widths of 2,965 and 550).
 The third, a 50-variable \texttt{OR-Library} model, hits the configured per-layer 500,000-state cap in pruned frontier DP even though its elimination width remains 23 and its frontier narrows from 34 to 31.
 
 To test targeted remedies, we evaluated two guards designed after inspecting these failures on \texttt{QPLIB}, \texttt{MINLPLib}, and the three \texttt{MQLib} losses under single-process execution (\Cref{tab:dp-guard-ablation}).
-First, detecting thin-level graphs in linear time and disabling elimination, pair-relation, star--triangle, and block reductions leaves all \DPGuardQPLIBThinTriggered{} detected \texttt{QPLIB} graphs unchanged.
+First, detecting thin-level graphs in linear time and disabling elimination, pair-relation, star--triangle, and block reductions leaves the variable and interaction counts unchanged on all \DPGuardQPLIBThinTriggered{} detected \texttt{QPLIB} graphs.
 This guard eliminates all \DPGuardQPLIBVanLost{} single-process \texttt{QPLIB} losses (one more than in \Cref{tab:dp-collection} because \texttt{QPLIB\_3838} finishes in 4.90~s under single-process Raw), raising Weak solves from \DPGuardQPLIBVanOpt{} to \DPGuardQPLIBThinOpt{} of 23.
 Second, breaking global spin-flip symmetry (\Cref{prop:gauge}) by fixing one zero-field hub vertex before preprocessing induces nonzero local Ising fields on its neighbors and solves two additional \texttt{MINLPLib} Chimera instances (\DPGuardMINLPVanOpt{} to \DPGuardMINLPHubThinOpt{} of 29, with the thin-level guard active).
 Neither guard triggers on the three \texttt{MQLib} losses, which remain unsolved under Weak.
 
 Every returned assignment is lifted to the original variables and evaluated in exact rational arithmetic on the stored native QUBO.
-Unlike the replay-certified proofs in \Cref{sec:census-refresh}, this study runs preprocessing without decimal-integerization scaling (\Cref{sec:verification}; converting spin models to binary64 boolean form before preprocessing) and exports residuals via nearest-value materialization (rounding only coefficients unrepresentable in binary64, occurring on nine retained witnesses) without independent reduction-chain replay.
+Unlike the replay-certified proofs in \Cref{sec:census-refresh}, this study runs preprocessing without exact integerization scaling (\texttt{integerize\_scale=false}; \Cref{sec:verification}), after lossless conversion of spin models to binary64 boolean form, and exports residuals via nearest-value materialization (rounding only coefficients unrepresentable in binary64, occurring on nine of the retained unflagged witnesses below) without independent reduction-chain replay.
 Optimality statuses on reduced models therefore trust both residual export and the DP solver.
 
-Across all modes, \DPSweepNoFlagTotal{} entries lacked a stored optimality flag in QUBOLib.
+Across all modes, \DPSweepNoFlagTotal{} solved entries lacked a stored optimality flag in QUBOLib.
 Excluding the \DPCensusOverlap{} entries already certified in \Cref{sec:census-refresh} (which include four planted controls) and the \DPPlantedOutsideCensus{} remaining planted XORSAT controls leaves \DPNewNonPlantedOutsideCensus{} additional non-planted entries (\DPNewOutsideRawRetained{} retained from Raw and \DPNewOutsideWeakRetained{} from Weak).
 These comprise \DPNewExactIntOutsideCensus{} exact scaled-integer statuses (340 integer-objective DP solves and one zero-variable Weak reduction) and \DPNewFloatOutsideCensus{} binary64 variable-elimination statuses (including \DPNewRoundedVEOutsideCensus{} rounded exports).
 In the \DPCensusOverlap{}-instance census overlap, all \DPOverlapExactIntMatch{} exact-residual integer-classified witnesses (148 DP solves and 113 empty-residual reductions) and all \DPOverlapRoundedEmptyMatch{} rounded empty-residual witnesses match the replay-certified rational optimum identically.
 Among the remaining \DPOverlapFloatVEComparable{} overlapping Raw binary64 variable-elimination witnesses, five match identically and \DPOverlapFloatVEDisagree{} return strictly suboptimal assignments (relative gaps of $5.6 \times 10^{-19}$ to $5.2 \times 10^{-16}$).
-We therefore treat binary64 variable-elimination statuses as numerical solutions without a certified error bound rather than exact optima.
+We therefore classify binary64 variable-elimination statuses as numerical solutions without a certified error bound, not exact optima.
 
 \FloatBarrier
