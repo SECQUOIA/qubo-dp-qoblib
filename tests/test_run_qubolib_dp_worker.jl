@@ -67,20 +67,44 @@ include(joinpath(@__DIR__, "..", "src", "julia", "run_qubolib_dp_worker.jl"))
         # x_orig = [1, 0] => acc = 5 - 3 = 2 => v_exact = 2 * 2 = 4
         prep_ok = (scale = 2.0, offset = 2.0, residual_exact = true, t_prep = 0.01)
         m_ok = build_empty_residual_record(native, prep_ok, [1, 0], true)
+        @test m_ok["status"] == "OPTIMAL_PREPROCESSED"
         @test m_ok["obj_dp"] == 4.0
         @test m_ok["obj_verified"] == 4.0
         @test m_ok["verify_diff"] == 0.0
         @test m_ok["verify_diff_exact"] == 0.0
         @test m_ok["exact_int"] == true
 
-        # Perturbed prep.offset = 2.5 => prep.scale * prep.offset = 5.0 != 4.0
+        # Perturbed prep.offset = 2.5 => prep.scale * prep.offset = 5.0 != 4.0 (rounded residual)
         prep_bad = (scale = 2.0, offset = 2.5, residual_exact = false, t_prep = 0.01)
         m_bad = build_empty_residual_record(native, prep_bad, [1, 0], false)
+        @test m_bad["status"] == "VERIFY_FAILED_PREPROCESSED"
         @test m_bad["obj_dp"] == 5.0
         @test m_bad["obj_verified"] == 4.0
         @test m_bad["verify_diff"] == 1.0
         @test m_bad["verify_diff_exact"] == 1.0
         @test m_bad["exact_int"] == false
+
+        # Perturbed prep.offset = 2.5 with residual_exact=true must ALSO fail verification (never OPTIMAL_PREPROCESSED!)
+        prep_bad_exact = (scale = 2.0, offset = 2.5, residual_exact = true, t_prep = 0.01)
+        m_bad_exact = build_empty_residual_record(native, prep_bad_exact, [1, 0], true)
+        @test m_bad_exact["status"] == "VERIFY_FAILED_PREPROCESSED"
+        @test m_bad_exact["verify_diff_exact"] == 1.0
+        @test m_bad_exact["exact_int"] == false
+
+        # Tiny sub-Float64-ULP exact mismatch (2^53 vs 2^53 + 1) when residual_exact=true must fail exact check!
+        native_big = (
+            n = 1,
+            L_exact = Exact[BigInt(2)^53 + 1],
+            Q_exact = Dict{Tuple{Int,Int}, Exact}(),
+            scale_exact = Exact(1),
+            offset_exact = Exact(0),
+            domain = :bool,
+        )
+        prep_ulp = (scale = 1.0, offset = Float64(BigInt(2)^53), residual_exact = true, t_prep = 0.01)
+        m_ulp = build_empty_residual_record(native_big, prep_ulp, [1], true)
+        @test m_ulp["status"] == "VERIFY_FAILED_PREPROCESSED"
+        @test m_ulp["verify_diff_exact"] == 1.0
+        @test m_ulp["exact_int"] == false
     end
 
     # Optional live check against local archive.h5 for real instance 8610 (g002552.txt)

@@ -125,6 +125,8 @@ bool load_qs(const std::string& path, QUBO& Q) {
     if (!in) return false;
     std::string line;
     bool got_hdr = false;
+    int declared_m = 0;
+    int parsed_entries = 0;
     ExactDecimal off_dec{0, 0};
     struct RawEntry { int i, j; ExactDecimal val; };
     std::vector<RawEntry> entries;
@@ -149,13 +151,17 @@ bool load_qs(const std::string& path, QUBO& Q) {
         }
         std::istringstream iss(line);
         if (!got_hdr) {
-            int m = 0;
-            if (!(iss >> Q.n >> m) || Q.n < 0 || m < 0) return false;
+            std::string extra;
+            if (!(iss >> Q.n >> declared_m) || (iss >> extra) || Q.n < 0 || declared_m < 0) return false;
             got_hdr = true;
         } else {
             int i, j;
-            std::string vtok;
-            if (!(iss >> i >> j >> vtok)) continue;
+            std::string vtok, extra;
+            if (!(iss >> i >> j >> vtok) || (iss >> extra)) {
+                std::cerr << "ERROR: Malformed .qs entry line: " << line << "\n";
+                return false;
+            }
+            ++parsed_entries;
             ExactDecimal dec;
             if (!parse_exact_decimal(vtok, dec)) {
                 std::cerr << "ERROR: Invalid or out-of-range coefficient: " << vtok << "\n";
@@ -172,6 +178,11 @@ bool load_qs(const std::string& path, QUBO& Q) {
         }
     }
     if (!got_hdr) return false;
+    if (parsed_entries != declared_m) {
+        std::cerr << "ERROR: .qs entry count mismatch: header declared " << declared_m
+                  << " entries but parsed " << parsed_entries << "\n";
+        return false;
+    }
 
     auto pow10_i128 = [](int e) -> i128 {
         i128 r = 1;
@@ -199,10 +210,22 @@ bool load_qs(const std::string& path, QUBO& Q) {
             std::cerr << "ERROR: Scaled coefficient overflows exact i128 capacity\n";
             return false;
         }
-        if (e.i == e.j) Q.lin[e.i] += v;
-        else {
-            Q.quad[e.i][e.j] += 2 * v;
-            Q.quad[e.j][e.i] += 2 * v;
+        if (e.i == e.j) {
+            i128 cur = Q.lin[e.i];
+            if ((v > 0 && cur > MAX_SCALED_COEFF - v) || (v < 0 && cur < -MAX_SCALED_COEFF - v)) {
+                std::cerr << "ERROR: Aggregated linear coefficient overflows exact i128 capacity\n";
+                return false;
+            }
+            Q.lin[e.i] = cur + v;
+        } else {
+            i128 qadd = 2 * v;
+            i128 cur = Q.quad[e.i][e.j];
+            if ((qadd > 0 && cur > MAX_SCALED_COEFF - qadd) || (qadd < 0 && cur < -MAX_SCALED_COEFF - qadd)) {
+                std::cerr << "ERROR: Aggregated quadratic coefficient overflows exact i128 capacity\n";
+                return false;
+            }
+            Q.quad[e.i][e.j] = cur + qadd;
+            Q.quad[e.j][e.i] = cur + qadd;
         }
     }
     for (int i = 0; i < Q.n; ++i) {
@@ -536,15 +559,49 @@ WMBResult run_wmb(const QUBO& Q, int W_max, int mm_mode /* 0=plain MBE, 1=unary 
     return res;
 }
 
+static std::string u128_to_string(__uint128_t v) {
+    if (v == 0) return "0";
+    std::string s;
+    while (v > 0) {
+        s.push_back(char('0' + (int)(v % 10)));
+        v /= 10;
+    }
+    std::reverse(s.begin(), s.end());
+    return s;
+}
+
+static std::string i128_to_string(i128 v) {
+    if (v < 0) {
+        __uint128_t mag = (__uint128_t)(-(v + 1)) + 1;
+        return "-" + u128_to_string(mag);
+    }
+    return u128_to_string((__uint128_t)v);
+}
+
 static std::string format_floor_4dp(i128 num, i128 den) {
-    i128 scaled = div_floor_i128(num * (i128)10000, den);
-    bool neg = (scaled < 0);
-    i128 mag = neg ? -scaled : scaled;
-    i128 whole = mag / 10000;
-    i128 frac = mag % 10000;
+    // Exact quotient/remainder long division: num / den = q + r / den with 0 <= r < den.
+    // Never multiplies full numerator by 10000 and never narrows to 64-bit integers.
+    i128 q = div_floor_i128(num, den);
+    __uint128_t r = (__uint128_t)(num - q * den);
+    __uint128_t uden = (__uint128_t)den;
+    int frac_digits = 0;
+    for (int k = 0; k < 4; ++k) {
+        __uint128_t r10 = r * 10;
+        int d = (int)(r10 / uden);
+        r = r10 % uden;
+        frac_digits = frac_digits * 10 + d;
+    }
     std::ostringstream oss;
-    if (neg) oss << '-';
-    oss << (long long)whole << '.' << std::setw(4) << std::setfill('0') << (long long)frac;
+    if (q >= 0) {
+        oss << i128_to_string(q) << '.' << std::setw(4) << std::setfill('0') << frac_digits;
+    } else if (frac_digits == 0) {
+        oss << i128_to_string(q) << ".0000";
+    } else {
+        // q <= -1 and 1 <= frac_digits <= 9999 => -(q + frac_digits/10000) = (-q - 1) + (10000 - frac_digits)/10000
+        __uint128_t abs_whole = (__uint128_t)(-(q + 1));
+        int abs_frac = 10000 - frac_digits;
+        oss << '-' << u128_to_string(abs_whole) << '.' << std::setw(4) << std::setfill('0') << abs_frac;
+    }
     return oss.str();
 }
 
@@ -575,7 +632,7 @@ int main(int argc, char** argv) {
                   << " W=" << W_max
                   << " mm=" << mm_mode
                   << " lb=" << lb_str
-                  << " lb_ceil_int=" << (long long)ceil_int
+                  << " lb_ceil_int=" << i128_to_string(ceil_int)
                   << " max_scope=" << res.max_scope
                   << " splits=" << res.n_splits
                   << " entries=" << res.total_entries
@@ -592,7 +649,7 @@ int main(int argc, char** argv) {
                   << " W=" << W_max
                   << " mm=" << mm_mode
                   << " lb=" << lb_str
-                  << " lb_floor_int=" << (long long)floor_int
+                  << " lb_floor_int=" << i128_to_string(floor_int)
                   << " max_scope=" << res.max_scope
                   << " splits=" << res.n_splits
                   << " entries=" << res.total_entries

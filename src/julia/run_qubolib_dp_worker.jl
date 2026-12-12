@@ -332,15 +332,22 @@ function build_empty_residual_record(native, prep, x_orig::Vector{Int}, save_wit
     obj_dp_exact = Exact(prep.scale) * Exact(prep.offset)
     obj_dp_f = Float64(prep.scale * prep.offset)
     v_diff_f = abs(Float64(v_exact) - obj_dp_f)
-    v_diff_exact = Float64(abs(v_exact - obj_dp_exact))
+    v_diff_exact_rat = abs(v_exact - obj_dp_exact)
+    v_diff_exact = Float64(v_diff_exact_rat)
+    verified_ok = if prep.residual_exact
+        v_exact == obj_dp_exact
+    else
+        v_diff_f <= 1e-5 * max(1.0, abs(Float64(v_exact)))
+    end
+    status_str = verified_ok ? "OPTIMAL_PREPROCESSED" : "VERIFY_FAILED_PREPROCESSED"
     mres = Dict{String, Any}(
-        "status" => "OPTIMAL_PREPROCESSED",
+        "status" => status_str,
         "n" => 0, "m" => 0, "n_comp" => 0, "n_iso" => 0, "max_comp_n" => 0,
         "dg" => 0, "md_w" => 0, "mf_w" => 0, "fw" => 0,
         "is_thin" => false, "zero_field" => true,
         "ve_comps" => 0, "pruned_comps" => 0, "bound_comps" => 0, "skip_comps" => 0,
         "peak_states" => 0, "dp_s" => 0.0, "wmb_s" => 0.0,
-        "exact_int" => prep.residual_exact,
+        "exact_int" => (verified_ok && prep.residual_exact),
         "approx_decimal_rounded" => false,
         "residual_exact" => prep.residual_exact,
         "prep_s" => prep.t_prep, "total_s" => prep.t_prep,
@@ -349,6 +356,7 @@ function build_empty_residual_record(native, prep, x_orig::Vector{Int}, save_wit
         "obj_verified_str" => string(v_exact),
         "verify_diff" => v_diff_f,
         "verify_diff_exact" => v_diff_exact,
+        "verify_diff_exact_str" => string(v_diff_exact_rat),
     )
     if save_witness
         mres["x_orig"] = join(x_orig)
@@ -450,77 +458,88 @@ function main()
             done_cnt = 0
             for inst_id in ids
                 inst_id in done_ids && continue
-                native = read_native_tuple(h5, inst_id)
-                braw = exact_bool_tuple(native)
-                n_cur = native.n
+                n_cur = 0
+                try
+                    native = read_native_tuple(h5, inst_id)
+                    braw = exact_bool_tuple(native)
+                    n_cur = native.n
 
-                rec = Dict{String, Any}(
-                    "instance_id" => inst_id,
-                    "n_orig" => native.n,
-                    "m_orig" => length(native.Q),
-                    "sense" => String(native.sense),
-                    "domain" => String(native.domain),
-                )
+                    rec = Dict{String, Any}(
+                        "instance_id" => inst_id,
+                        "n_orig" => native.n,
+                        "m_orig" => length(native.Q),
+                        "sense" => String(native.sense),
+                        "domain" => String(native.domain),
+                    )
 
-                # --- RAW ---
-                raw_dp = run_dp_call(
-                    proc, proc, braw.n, braw.L, braw.Q, braw.scale, braw.offset, braw.sense,
-                    ve_max_w, pruned_max_fw, wmb_wb, max_states, dp_time_limit_s;
-                    L_exact = braw.L_exact, Q_exact = braw.Q_exact,
-                )
-                raw_x = pop!(raw_dp, "x_res")
-                if raw_x !== nothing
-                    v_exact = eval_native_exact(native, raw_x)
-                    raw_dp["obj_verified"] = Float64(v_exact)
-                    raw_dp["obj_verified_str"] = string(v_exact)
-                    raw_dp["verify_diff"] = abs(Float64(v_exact) - Float64(raw_dp["obj_dp"]))
-                    if save_witness
-                        raw_dp["x_orig"] = join(raw_x)
-                    end
-                else
-                    raw_dp["obj_verified"] = nothing
-                    raw_dp["verify_diff"] = nothing
-                end
-                raw_dp["prep_s"] = 0.0
-                raw_dp["total_s"] = Float64(raw_dp["dp_s"])
-                raw_dp["residual_exact"] = true
-                rec["raw"] = raw_dp
-
-                # --- STRONG & WEAK ---
-                for mode in (:strong, :weak)
-                    mkey = String(mode)
-                    prep = run_preprocess_budgeted(braw, mode, prep_budget_s)
-                    if prep.n_res == 0
-                        x_orig = Int.(QUBOPreprocessing.reconstruct(prep.mat, Int[]).state)
-                        rec[mkey] = build_empty_residual_record(native, prep, x_orig, save_witness)
-                    else
-                        mdp = run_dp_call(
-                            proc, proc, prep.n_res, prep.L_res, prep.Q_res, prep.scale, prep.offset, braw.sense,
-                            ve_max_w, pruned_max_fw, wmb_wb, max_states, dp_time_limit_s
-                        )
-                        x_res = pop!(mdp, "x_res")
-                        if x_res !== nothing
-                            x_orig = Int.(QUBOPreprocessing.reconstruct(prep.mat, x_res).state)
-                            v_exact = eval_native_exact(native, x_orig)
-                            mdp["obj_verified"] = Float64(v_exact)
-                            mdp["obj_verified_str"] = string(v_exact)
-                            mdp["verify_diff"] = abs(Float64(v_exact) - Float64(mdp["obj_dp"]))
-                            if save_witness
-                                mdp["x_orig"] = join(x_orig)
-                            end
-                        else
-                            mdp["obj_verified"] = nothing
-                            mdp["verify_diff"] = nothing
+                    # --- RAW ---
+                    raw_dp = run_dp_call(
+                        proc, proc, braw.n, braw.L, braw.Q, braw.scale, braw.offset, braw.sense,
+                        ve_max_w, pruned_max_fw, wmb_wb, max_states, dp_time_limit_s;
+                        L_exact = braw.L_exact, Q_exact = braw.Q_exact,
+                    )
+                    raw_x = pop!(raw_dp, "x_res")
+                    if raw_x !== nothing
+                        v_exact = eval_native_exact(native, raw_x)
+                        raw_dp["obj_verified"] = Float64(v_exact)
+                        raw_dp["obj_verified_str"] = string(v_exact)
+                        raw_dp["verify_diff"] = abs(Float64(v_exact) - Float64(raw_dp["obj_dp"]))
+                        if save_witness
+                            raw_dp["x_orig"] = join(raw_x)
                         end
-                        mdp["prep_s"] = prep.t_prep
-                        mdp["total_s"] = prep.t_prep + Float64(mdp["dp_s"])
-                        mdp["residual_exact"] = prep.residual_exact
-                        rec[mkey] = mdp
+                    else
+                        raw_dp["obj_verified"] = nothing
+                        raw_dp["verify_diff"] = nothing
                     end
-                end
+                    raw_dp["prep_s"] = 0.0
+                    raw_dp["total_s"] = Float64(raw_dp["dp_s"])
+                    raw_dp["residual_exact"] = true
+                    rec["raw"] = raw_dp
 
-                println(out_io, JSON.json(rec))
-                flush(out_io)
+                    # --- STRONG & WEAK ---
+                    for mode in (:strong, :weak)
+                        mkey = String(mode)
+                        prep = run_preprocess_budgeted(braw, mode, prep_budget_s)
+                        if prep.n_res == 0
+                            x_orig = Int.(QUBOPreprocessing.reconstruct(prep.mat, Int[]).state)
+                            rec[mkey] = build_empty_residual_record(native, prep, x_orig, save_witness)
+                        else
+                            mdp = run_dp_call(
+                                proc, proc, prep.n_res, prep.L_res, prep.Q_res, prep.scale, prep.offset, braw.sense,
+                                ve_max_w, pruned_max_fw, wmb_wb, max_states, dp_time_limit_s
+                            )
+                            x_res = pop!(mdp, "x_res")
+                            if x_res !== nothing
+                                x_orig = Int.(QUBOPreprocessing.reconstruct(prep.mat, x_res).state)
+                                v_exact = eval_native_exact(native, x_orig)
+                                mdp["obj_verified"] = Float64(v_exact)
+                                mdp["obj_verified_str"] = string(v_exact)
+                                mdp["verify_diff"] = abs(Float64(v_exact) - Float64(mdp["obj_dp"]))
+                                if save_witness
+                                    mdp["x_orig"] = join(x_orig)
+                                end
+                            else
+                                mdp["obj_verified"] = nothing
+                                mdp["verify_diff"] = nothing
+                            end
+                            mdp["prep_s"] = prep.t_prep
+                            mdp["total_s"] = prep.t_prep + Float64(mdp["dp_s"])
+                            mdp["residual_exact"] = prep.residual_exact
+                            rec[mkey] = mdp
+                        end
+                    end
+
+                    println(out_io, JSON.json(rec))
+                    flush(out_io)
+                catch err
+                    err_rec = Dict{String, Any}(
+                        "instance_id" => inst_id,
+                        "status" => "ERROR_WORKER",
+                        "error" => sprint(showerror, err),
+                    )
+                    println(out_io, JSON.json(err_rec))
+                    flush(out_io)
+                end
                 done_cnt += 1
                 if n_cur >= 500 || (done_cnt % 15 == 0)
                     GC.gc(true)

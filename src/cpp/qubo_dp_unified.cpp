@@ -1516,57 +1516,184 @@ int main() {
         int n = 0, m = 0, is_exact_int = 1, ve_max_w = 22, pruned_max_fw = 48, wmb_wb = 10;
         uint64_t max_states = 1000000;
         double time_limit_s = 5.0;
-        cin >> n >> m >> is_exact_int >> ve_max_w >> pruned_max_fw >> wmb_wb >> max_states >> time_limit_s;
+        if (!(cin >> n >> m >> is_exact_int >> ve_max_w >> pruned_max_fw >> wmb_wb >> max_states >> time_limit_s) ||
+            n < 0 || m < 0) {
+            cerr << "ERROR: Malformed PROBLEM header\n";
+            return 1;
+        }
 
         vector<i64> lin_i(n, 0);
         vector<double> lin_d(n, 0.0);
+        vector<vector<double>> raw_lin_d;
+        vector<char> inexact_merge_v;
         if (is_exact_int) {
-            for (int i = 0; i < n; ++i) cin >> lin_i[i];
+            for (int i = 0; i < n; ++i) {
+                if (!(cin >> lin_i[i])) {
+                    cerr << "ERROR: Unexpected EOF reading linear term " << i << "\n";
+                    return 1;
+                }
+            }
         } else {
-            for (int i = 0; i < n; ++i) cin >> lin_d[i];
+            raw_lin_d.resize(n);
+            inexact_merge_v.assign(n, 0);
+            for (int i = 0; i < n; ++i) {
+                if (!(cin >> lin_d[i])) {
+                    cerr << "ERROR: Unexpected EOF reading linear term " << i << "\n";
+                    return 1;
+                }
+                if (lin_d[i] != 0.0) raw_lin_d[i].push_back(lin_d[i]);
+            }
         }
 
         vector<tuple<int, int, i64>> edges_i;
         vector<tuple<int, int, double>> edges_d;
+        vector<tuple<int, int, double>> raw_edges_d;
         vector<vector<int>> adj(n);
+        bool int_overflow = false;
         if (is_exact_int) {
+            vector<i128> lin128(n);
+            for (int i = 0; i < n; ++i) lin128[i] = lin_i[i];
             map<pair<int, int>, i128> merged_i;
             for (int k = 0; k < m; ++k) {
                 int u, v; i64 w;
-                cin >> u >> v >> w;
+                if (!(cin >> u >> v >> w)) {
+                    cerr << "ERROR: Unexpected EOF reading edge " << k << "\n";
+                    return 1;
+                }
                 if (u < 0 || u >= n || v < 0 || v >= n || w == 0) continue;
                 if (u == v) {
-                    lin_i[u] += w;
+                    lin128[u] += w;
                     continue;
                 }
                 if (u > v) swap(u, v);
                 merged_i[{u, v}] += w;
             }
+            constexpr i128 SAFE_LIM = (i128)INF64 / 4;
+            i128 total_abs = 0;
+            for (int i = 0; i < n; ++i) {
+                i128 a = (lin128[i] < 0) ? -lin128[i] : lin128[i];
+                if (a > SAFE_LIM) int_overflow = true;
+                total_abs += a;
+                lin_i[i] = (i64)lin128[i];
+            }
             edges_i.reserve(merged_i.size());
             for (const auto& [uv, w128] : merged_i) {
                 if (w128 == 0) continue;
+                i128 a = (w128 < 0) ? -w128 : w128;
+                if (a > SAFE_LIM) int_overflow = true;
+                total_abs += a;
                 int u = uv.first, v = uv.second;
                 edges_i.emplace_back(u, v, (i64)w128);
                 adj[u].push_back(v);
                 adj[v].push_back(u);
             }
+            if (total_abs >= (i128)INF64 / 2) int_overflow = true;
+            if (int_overflow) {
+                cout << "{\"status\":\"ERROR_OVERFLOW\",\"n\":" << n << ",\"m\":" << edges_i.size()
+                     << ",\"n_comp\":0,\"n_iso\":0,\"max_comp_n\":0,"
+                     << "\"dg\":0,\"md_w\":0,\"mf_w\":0,\"fw\":0,\"is_thin\":false,\"any_thin\":false,\"zero_field\":false,"
+                     << "\"hub_fixed\":0,\"ve_comps\":0,\"dense_comps\":0,\"pruned_comps\":0,\"bound_comps\":0,\"skip_comps\":0,"
+                     << "\"peak_states\":0,\"dp_s\":0.0,\"wmb_s\":0.0,\"exact_int\":true"
+                     << ",\"obj\":null,\"lb\":null,\"x\":null}\n" << flush;
+                continue;
+            }
         } else {
-            map<pair<int, int>, double> merged_d;
+            // Exact Shewchuk/Priest expansion summation for parallel edges and self-loops:
+            // recovers exact cancellation (e.g. 2^54 + (-1) + (-2^54) + (-2) == -3) before
+            // rounding to binary64, and reports `exact_double == false` whenever the exact real
+            // sum is not representable as a single binary64 double.
+            auto exact_expand_sum = [](const vector<double>& terms, bool& exact_double) -> double {
+                if (terms.empty()) { exact_double = true; return 0.0; }
+                if (terms.size() == 1) {
+                    exact_double = isfinite(terms[0]);
+                    return terms[0];
+                }
+                vector<double> e;
+                for (double x : terms) {
+                    if (!isfinite(x)) { exact_double = false; return x; }
+                    if (x == 0.0) continue;
+                    double q = x;
+                    vector<double> nxt;
+                    nxt.reserve(e.size() + 1);
+                    for (double h : e) {
+                        double s = q + h;
+                        double bv = s - q;
+                        double err = (q - (s - bv)) + (h - bv);
+                        if (err != 0.0) nxt.push_back(err);
+                        q = s;
+                    }
+                    if (q != 0.0) nxt.push_back(q);
+                    e.swap(nxt);
+                }
+                if (e.empty()) { exact_double = true; return 0.0; }
+                for (int pass = 0; pass < 2; ++pass) {
+                    vector<double> tmp;
+                    double q = e.back();
+                    for (int idx = (int)e.size() - 2; idx >= 0; --idx) {
+                        double h = e[idx];
+                        double s = q + h;
+                        double bv = s - q;
+                        double err = (q - (s - bv)) + (h - bv);
+                        if (err != 0.0) { tmp.push_back(q); q = err; }
+                        else { q = s; }
+                    }
+                    tmp.push_back(q);
+                    reverse(tmp.begin(), tmp.end());
+                    vector<double> tmp2;
+                    q = tmp[0];
+                    for (size_t idx = 1; idx < tmp.size(); ++idx) {
+                        double h = tmp[idx];
+                        double s = q + h;
+                        double bv = s - q;
+                        double err = (q - (s - bv)) + (h - bv);
+                        if (err != 0.0) tmp2.push_back(err);
+                        q = s;
+                    }
+                    if (q != 0.0) tmp2.push_back(q);
+                    e.swap(tmp2);
+                    if (e.empty()) { exact_double = true; return 0.0; }
+                }
+                double res = 0.0;
+                for (double h : e) res += h;
+                if (!isfinite(res)) { exact_double = false; return res; }
+                exact_double = (e.size() == 1 && e[0] == res);
+                return res;
+            };
+
+            map<pair<int, int>, vector<double>> merged_terms_d;
+            raw_edges_d.reserve(m);
             for (int k = 0; k < m; ++k) {
                 int u, v; double w;
-                cin >> u >> v >> w;
+                if (!(cin >> u >> v >> w)) {
+                    cerr << "ERROR: Unexpected EOF reading edge " << k << "\n";
+                    return 1;
+                }
                 if (u < 0 || u >= n || v < 0 || v >= n || w == 0.0) continue;
                 if (u == v) {
-                    lin_d[u] += w;
+                    raw_lin_d[u].push_back(w);
                     continue;
                 }
                 if (u > v) swap(u, v);
-                merged_d[{u, v}] += w;
+                raw_edges_d.emplace_back(u, v, w);
+                merged_terms_d[{u, v}].push_back(w);
             }
-            edges_d.reserve(merged_d.size());
-            for (const auto& [uv, w] : merged_d) {
-                if (w == 0.0) continue;
+            for (int i = 0; i < n; ++i) {
+                if (raw_lin_d[i].size() > 1) {
+                    bool ex = true;
+                    lin_d[i] = exact_expand_sum(raw_lin_d[i], ex);
+                    if (!ex) inexact_merge_v[i] = 1;
+                }
+            }
+            edges_d.reserve(merged_terms_d.size());
+            for (const auto& [uv, terms] : merged_terms_d) {
+                bool ex = true;
+                double w = exact_expand_sum(terms, ex);
                 int u = uv.first, v = uv.second;
+                if (!ex) {
+                    inexact_merge_v[u] = 1;
+                    inexact_merge_v[v] = 1;
+                }
+                if (w == 0.0) continue;
                 edges_d.emplace_back(u, v, w);
                 adj[u].push_back(v);
                 adj[v].push_back(u);
@@ -1630,15 +1757,23 @@ int main() {
                     unordered_map<int, vector<double>> h_terms;
                     h_terms.reserve(nc * 2);
                     for (int u : cv) {
-                        double two_l = 2.0 * lin_d[u];
-                        if (!isfinite(two_l) || (lin_d[u] != 0.0 && two_l * 0.5 != lin_d[u])) {
+                        if (inexact_merge_v[u]) {
                             zf = false;
                             break;
                         }
-                        h_terms[u].push_back(two_l);
+                        auto& vec = h_terms[u];
+                        for (double lv : raw_lin_d[u]) {
+                            double two_l = 2.0 * lv;
+                            if (!isfinite(two_l) || (lv != 0.0 && two_l * 0.5 != lv)) {
+                                zf = false;
+                                break;
+                            }
+                            vec.push_back(two_l);
+                        }
+                        if (!zf) break;
                     }
                     if (zf) {
-                        for (const auto& [u, v, w] : edges_d) {
+                        for (const auto& [u, v, w] : raw_edges_d) {
                             auto it_u = h_terms.find(u);
                             if (it_u != h_terms.end()) {
                                 it_u->second.push_back(w);

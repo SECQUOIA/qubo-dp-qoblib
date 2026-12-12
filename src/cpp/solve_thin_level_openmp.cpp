@@ -584,12 +584,14 @@ int main(int argc, char** argv) {
         cerr << "ERROR: Invalid header (n=" << n << ", m=" << m << ")\n";
         return 1;
     }
-    vector<i64> lin(n, 0);
+    vector<i128> lin128(n, 0);
     for (int i = 0; i < n; ++i) {
-        if (!(fin >> lin[i])) {
+        i64 lv = 0;
+        if (!(fin >> lv)) {
             cerr << "ERROR: Unexpected EOF reading linear term " << i << "\n";
             return 1;
         }
+        lin128[i] = lv;
     }
     map<pair<int, int>, i128> edge_map;
     for (int k = 0; k < m; ++k) {
@@ -604,20 +606,28 @@ int main(int argc, char** argv) {
         }
         if (w == 0) continue;
         if (u == v) {
-            lin[u] += w;
+            lin128[u] += w;
             continue;
         }
         if (u > v) swap(u, v);
         edge_map[{u, v}] += w;
     }
 
+    vector<i64> lin(n, 0);
     vector<tuple<int, int, i64>> edges;
     edges.reserve(edge_map.size());
     vector<vector<int>> adj(n);
     i128 K_spin = 0;
-    for (int i = 0; i < n; ++i) K_spin += (i128)2 * lin[i];
     vector<i128> h(n);
-    for (int i = 0; i < n; ++i) h[i] = (i128)2 * lin[i];
+    for (int i = 0; i < n; ++i) {
+        if (lin128[i] < (i128)numeric_limits<i64>::min() / 4 || lin128[i] > (i128)numeric_limits<i64>::max() / 4) {
+            cerr << "ERROR: Aggregated linear coefficient overflows safe int64 range\n";
+            return 2;
+        }
+        lin[i] = (i64)lin128[i];
+        K_spin += (i128)2 * lin128[i];
+        h[i] = (i128)2 * lin128[i];
+    }
     i128 sum_abs_w = 0;
     for (const auto& [uv, w128] : edge_map) {
         if (w128 == 0) continue;

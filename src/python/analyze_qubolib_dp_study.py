@@ -4,6 +4,7 @@ Complete verification & statistical analysis of the 3,975-instance QUBOLib + QOB
 Raw vs. Strong vs. Weak DP sweep + 11-instance OpenMP open-QPLIB exact proofs.
 """
 import csv
+from fractions import Fraction
 import glob
 import json
 import math
@@ -24,8 +25,48 @@ def sgm(vals, shift=0.01):
         return None
     return math.exp(sum(math.log(max(0.0, v) + shift) for v in vals) / len(vals)) - shift
 
+def _has_opt_status(m):
+    return str(m.get("status", "")).startswith("OPTIMAL")
+
+def _is_strict_exact_flags(m):
+    return _has_opt_status(m) and bool(m.get("residual_exact", True)) and bool(m.get("exact_int", True))
+
+def parse_exact_rational(val_str):
+    if val_str is None:
+        return None
+    s = str(val_str).strip()
+    if not s:
+        return None
+    if "//" in s:
+        num, den = s.split("//", 1)
+        return Fraction(int(num.strip()), int(den.strip()))
+    try:
+        return Fraction(s)
+    except (ValueError, ZeroDivisionError):
+        return None
+
+
+def is_mode_verify_failed(m):
+    if str(m.get("status", "")).startswith("VERIFY_FAILED"):
+        return True
+    v_exact_str = m.get("verify_diff_exact_str")
+    if v_exact_str is not None and _is_strict_exact_flags(m):
+        frac = parse_exact_rational(v_exact_str)
+        if frac is not None and frac != 0:
+            return True
+    v_exact = m.get("verify_diff_exact")
+    if v_exact is not None and _is_strict_exact_flags(m) and abs(float(v_exact)) > 0.0:
+        return True
+    if m.get("obj_verified") is not None and m.get("verify_diff") is not None:
+        tol = 1e-5 * max(1.0, abs(float(m["obj_verified"])))
+        if float(m["verify_diff"]) > tol:
+            return True
+    return False
+
+
 def is_opt(m):
-    return m["status"].startswith("OPTIMAL")
+    return _has_opt_status(m) and not is_mode_verify_failed(m)
+
 
 def is_strict_exact_opt(m):
     return is_opt(m) and bool(m.get("residual_exact", True)) and bool(m.get("exact_int", True))
@@ -34,10 +75,12 @@ def is_strict_exact_opt(m):
 def check_record_cross_mode_consistency(r):
     """Return (exact_mismatch_vals_or_None, non_exact_diff_tuple_or_None).
 
-    Always checks all-mode consistency when any non-exact mode is present,
-    even if two exact modes already agree.
+    Compares exact modes via exact Rational (Fraction) values when `obj_verified_str`
+    is present, and independently checks all-mode consistency when any non-exact mode
+    is present even if two exact modes agree.
     """
     exact_vals = {}
+    exact_fracs = {}
     all_vals = {}
     for mode in ("raw", "strong", "weak"):
         m = r[mode]
@@ -45,13 +88,20 @@ def check_record_cross_mode_consistency(r):
             all_vals[mode] = m["obj_verified"]
             if is_strict_exact_opt(m):
                 exact_vals[mode] = m["obj_verified"]
+                fr = parse_exact_rational(m.get("obj_verified_str"))
+                if fr is not None:
+                    exact_fracs[mode] = fr
 
     exact_mismatch = None
     rounded_diff = None
     if len(exact_vals) >= 2:
-        vs = list(exact_vals.values())
-        if max(vs) - min(vs) > 1e-6 * max(1.0, max(abs(x) for x in vs)):
-            exact_mismatch = exact_vals
+        if len(exact_fracs) == len(exact_vals):
+            if len(set(exact_fracs.values())) > 1:
+                exact_mismatch = {k: str(v) for k, v in exact_fracs.items()}
+        else:
+            vs = list(exact_vals.values())
+            if max(vs) - min(vs) > 1e-6 * max(1.0, max(abs(x) for x in vs)):
+                exact_mismatch = exact_vals
     if len(all_vals) >= 2 and len(exact_vals) < len(all_vals):
         vs = list(all_vals.values())
         if max(vs) - min(vs) > 1e-5 * max(1.0, max(abs(x) for x in vs)):
@@ -145,10 +195,8 @@ def main():
 
         for mode in ("raw", "strong", "weak"):
             m = r[mode]
-            if m["obj_verified"] is not None and m["verify_diff"] is not None:
-                tol = 1e-5 * max(1.0, abs(m["obj_verified"]))
-                if m["verify_diff"] > tol:
-                    verify_failures.append((iid, col, fam, name, mode, m["obj_dp"], m["obj_verified"], m["verify_diff"], m["exact_int"], m["residual_exact"]))
+            if is_mode_verify_failed(m):
+                verify_failures.append((iid, col, fam, name, mode, m.get("obj_dp"), m.get("obj_verified"), m.get("verify_diff"), m.get("exact_int"), m.get("residual_exact")))
 
         # Cross-mode consistency: check exact modes and independently check all modes
         # whenever a non-exact/rounded mode is also present.

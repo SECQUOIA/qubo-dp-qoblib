@@ -98,6 +98,8 @@ bool load_qs_plain(const std::string& path, QUBO& Q) {
     if (!in) return false;
     std::string line;
     bool got_hdr = false;
+    int declared_m = 0;
+    int parsed_entries = 0;
     while (std::getline(in, line)) {
         size_t p = line.find_first_not_of(" \t\r\n");
         if (p == std::string::npos) continue;
@@ -119,15 +121,19 @@ bool load_qs_plain(const std::string& path, QUBO& Q) {
         }
         std::istringstream iss(line);
         if (!got_hdr) {
-            int m = 0;
-            if (!(iss >> Q.n >> m) || Q.n < 0 || m < 0) return false;
+            std::string extra;
+            if (!(iss >> Q.n >> declared_m) || (iss >> extra) || Q.n < 0 || declared_m < 0) return false;
             Q.lin.assign(Q.n, 0);
             Q.quad.assign(Q.n, {});
             got_hdr = true;
         } else {
             int i, j;
-            std::string vtok;
-            if (!(iss >> i >> j >> vtok)) continue;
+            std::string vtok, extra;
+            if (!(iss >> i >> j >> vtok) || (iss >> extra)) {
+                std::cerr << "ERROR: Malformed .qs entry line: " << line << "\n";
+                return false;
+            }
+            ++parsed_entries;
             i64 v = 0;
             if (!parse_exact_i64(vtok, v)) {
                 std::cerr << "ERROR: Non-integer or invalid coefficient: " << vtok << "\n";
@@ -140,22 +146,49 @@ bool load_qs_plain(const std::string& path, QUBO& Q) {
             }
             if (v == 0) continue;
             if (i == j) {
-                Q.lin[i] += v;
+                i128 sum = (i128)Q.lin[i] + (i128)v;
+                if (sum < (i128)std::numeric_limits<i64>::min() / 4 || sum > (i128)std::numeric_limits<i64>::max() / 4) {
+                    std::cerr << "ERROR: Aggregated linear coefficient overflows safe int64 range\n";
+                    return false;
+                }
+                Q.lin[i] = (i64)sum;
             } else {
                 // .qs stores upper triangle of symmetric matrix Q -> term is 2 * Q_ij * x_i * x_j
-                Q.quad[i][j] += 2 * v;
-                Q.quad[j][i] += 2 * v;
+                i128 qadd = (i128)2 * (i128)v;
+                i128 sum = (i128)Q.quad[i][j] + qadd;
+                if (sum < (i128)std::numeric_limits<i64>::min() / 4 || sum > (i128)std::numeric_limits<i64>::max() / 4) {
+                    std::cerr << "ERROR: Aggregated quadratic coefficient overflows safe int64 range\n";
+                    return false;
+                }
+                Q.quad[i][j] = (i64)sum;
+                Q.quad[j][i] = (i64)sum;
             }
         }
     }
-    // Remove exact zero edges
+    if (!got_hdr) return false;
+    if (parsed_entries != declared_m) {
+        std::cerr << "ERROR: .qs entry count mismatch: header declared " << declared_m
+                  << " entries but parsed " << parsed_entries << "\n";
+        return false;
+    }
+    // Verify safe cumulative arithmetic bound before entering i64 DP
+    i128 abs_sum = (Q.offset < 0) ? -(i128)Q.offset : (i128)Q.offset;
     for (int i = 0; i < Q.n; ++i) {
+        abs_sum += (Q.lin[i] < 0) ? -(i128)Q.lin[i] : (i128)Q.lin[i];
         for (auto it = Q.quad[i].begin(); it != Q.quad[i].end(); ) {
-            if (it->second == 0) it = Q.quad[i].erase(it);
-            else ++it;
+            if (it->second == 0) {
+                it = Q.quad[i].erase(it);
+            } else {
+                if (it->first > i) abs_sum += (it->second < 0) ? -(i128)it->second : (i128)it->second;
+                ++it;
+            }
         }
     }
-    return got_hdr;
+    if (abs_sum > ((i128)1 << 61)) {
+        std::cerr << "ERROR: Cumulative QUBO coefficient magnitude exceeds safe int64 DP bound\n";
+        return false;
+    }
+    return true;
 }
 
 i64 eval_qubo(const QUBO& Q, const std::vector<int>& x) {

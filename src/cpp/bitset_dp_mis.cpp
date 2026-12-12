@@ -61,22 +61,26 @@ bool load_mis_qs(const std::string& path, Graph& G) {
     if (!in) return false;
     std::string line;
     bool got_hdr = false;
+    int declared_m = 0;
+    int parsed_entries = 0;
     std::set<std::pair<int, int>> eset;
     while (std::getline(in, line)) {
         size_t p = line.find_first_not_of(" \t\r\n");
         if (p == std::string::npos || line[p] == '#') continue;
         std::istringstream iss(line);
         if (!got_hdr) {
-            int m = 0;
-            iss >> G.n >> m;
-            if (G.n > 256) return false;
+            std::string extra;
+            if (!(iss >> G.n >> declared_m) || (iss >> extra) || G.n < 0 || G.n > 256 || declared_m < 0) return false;
             G.adj.assign(G.n, {});
             G.adj_bs.assign(G.n, Bitset256{});
             got_hdr = true;
         } else {
             int i, j; long double v;
-            if (!(iss >> i >> j >> v)) continue;
+            std::string extra;
+            if (!(iss >> i >> j >> v) || (iss >> extra)) return false;
+            ++parsed_entries;
             --i; --j;
+            if (i < 0 || i >= G.n || j < 0 || j >= G.n) return false;
             if (i != j && v > 0) {
                 int u = std::min(i, j), w = std::max(i, j);
                 if (eset.insert({u, w}).second) {
@@ -86,7 +90,8 @@ bool load_mis_qs(const std::string& path, Graph& G) {
             }
         }
     }
-    return got_hdr;
+    if (!got_hdr || parsed_entries != declared_m) return false;
+    return true;
 }
 
 // Fast multi-start randomized greedy + 1-2 swap local search for tight MIS incumbent

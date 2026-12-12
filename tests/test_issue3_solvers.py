@@ -85,6 +85,8 @@ def build_synthetic_a010_qs(
     y_lin_by_t=None,
     break_twin_sym=False,
     huge_neg_lin=0,
+    risk_matrix_by_t=None,
+    raw_extra_entries=None,
 ):
     """Build a valid synthetic T-period a010_b004 QUBO (.qs) with exact penalty P7=1e7."""
     P7 = 10_000_000
@@ -139,6 +141,22 @@ def build_synthetic_a010_qs(
         if y_lin_by_t is not None:
             for b in range(4):
                 lin[base + 60 + b] += y_lin_by_t[t][b]
+        if risk_matrix_by_t is not None and risk_matrix_by_t[t] is not None:
+            M = risk_matrix_by_t[t]
+            for g in range(G):
+                ag, pg = g // 2, g % 2
+                # Within-group twin pairs: q_full = M[g][g] (must be even for .qs)
+                if M[g][g] != 0:
+                    for m1 in range(3):
+                        for m2 in range(m1 + 1, 3):
+                            add_q(base + 6 * ag + 2 * m1 + pg, base + 6 * ag + 2 * m2 + pg, M[g][g])
+                for h in range(g + 1, G):
+                    if M[g][h] == 0:
+                        continue
+                    ah, ph = h // 2, h % 2
+                    for m1 in range(3):
+                        for m2 in range(3):
+                            add_q(base + 6 * ag + 2 * m1 + pg, base + 6 * ah + 2 * m2 + ph, M[g][h])
 
     if huge_neg_lin != 0:
         # Put large negative twin-symmetric linear terms across 6 groups (18 vars),
@@ -161,8 +179,19 @@ def build_synthetic_a010_qs(
             for m in range(3):
                 add_q(b1 + 6 * a + 2 * m + par, b2 + 6 * a + 2 * m + par, cq)
 
-    quad_pairs = [(u, v, q) for (u, v), q in sorted(quad.items()) if q != 0]
-    write_qs(path, n, lin, quad_pairs, offset=offset)
+    if raw_extra_entries:
+        entries = []
+        for i, v in enumerate(lin):
+            if v != 0:
+                entries.append(f"{i + 1} {i + 1} {v}")
+        for (u, v), q in sorted(quad.items()):
+            if q != 0:
+                entries.append(f"{u + 1} {v + 1} {q // 2}")
+        entries.extend(raw_extra_entries)
+        write_qs(path, n, [], [], offset=offset, raw_lines=entries)
+    else:
+        quad_pairs = [(u, v, q) for (u, v), q in sorted(quad.items()) if q != 0]
+        write_qs(path, n, lin, quad_pairs, offset=offset)
 
 
 def run_qubo_dp_unified(n, lin, edges, is_exact_int=1, ve_max_w=22, pruned_max_fw=48, wmb_wb=10, max_states=500000, time_limit=5.0):
@@ -257,6 +286,66 @@ class TestSolvePortfolioDP(unittest.TestCase):
             )
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("CHECK FAILED", proc.stderr)
+
+    def test_spectral_exact_cash_accumulation_no_false_proved(self):
+        """Regression for Round-1 B1: huge cash linear terms must accumulate in exact i128."""
+        lin_by_tg = [[0] * 20]
+        # Feasible optimum uses cash=10 (bits 1 and 3: y1 + y3 = -10000001 - 4611686018427387904).
+        # An infeasible point with cash=15 (all 4 cash bits=1, penalty +1e7) beats it by 1!
+        # Must NOT emit PROVED even on platforms where long double is binary64.
+        y_lin = [[-10_000_001, -10_000_001, -10_000_201, -4_611_686_018_427_387_904]]
+        with tempfile.TemporaryDirectory() as td:
+            qs_path = Path(td) / "cash_b1.qs"
+            build_synthetic_a010_qs(qs_path, 1, lin_by_tg, [], y_lin_by_t=y_lin)
+            proc = subprocess.run(
+                [str(BUILD_DIR / "solve_portfolio_dp"), str(qs_path)],
+                text=True,
+                capture_output=True,
+            )
+            self.assertIn("cert_global=NEED_TIGHTER", proc.stdout, proc.stdout)
+            self.assertNotEqual(proc.returncode, 0)
+
+    def test_spectral_psd_matrix_certifies_global_optimality(self):
+        """Positive test for exact i128 Cholesky+Gershgorin certification when trivial LB fails."""
+        # Rank-1 PSD matrix M = 2 * v * v^T with alternating signs (+1000, -1000, ...):
+        # All off-diagonal negative entries total -1000000 * 9 * 100 = -900_000_000 << -P7 (-1e7),
+        # so trivial elementwise lower bound fails, whereas exact i128 spectral certification proves M >= 0!
+        G = 20
+        v = [1000 if (g % 2 == 0) else -1000 for g in range(G)]
+        M = [[2 * v[i] * v[j] for j in range(G)] for i in range(G)]
+        # Make linear terms equal to qself/2 = 1_000_000 so twice_lin_adj == 0 -> spectral LB == 0!
+        lin_by_tg = [[M[g][g] // 2 for g in range(G)]]
+        with tempfile.TemporaryDirectory() as td:
+            qs_path = Path(td) / "psd_spec.qs"
+            build_synthetic_a010_qs(qs_path, 1, lin_by_tg, [], risk_matrix_by_t=[M])
+            proc = subprocess.run(
+                [str(BUILD_DIR / "solve_portfolio_dp"), str(qs_path)],
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr} stdout={proc.stdout}")
+            self.assertIn("raw_chk=EXACT", proc.stdout)
+            self.assertIn("cert_global=PROVED", proc.stdout)
+
+    def test_int64_aggregation_overflow_rejected(self):
+        """Regression for Round-1 B3: huge twin-pair coefficients overflowing i64 must be rejected."""
+        lin_by_tg = [[0] * 20]
+        # Add 9 opposite-sign twin-pair entries of INT64_MAX between group 0 and group 1
+        raw_extra = []
+        for m1 in range(3):
+            for m2 in range(3):
+                u = 1 + 2 * m1
+                v = 1 + 2 * m2 + 1
+                raw_extra.append(f"{min(u, v)} {max(u, v)} 9223372036854775807")
+        with tempfile.TemporaryDirectory() as td:
+            qs_path = Path(td) / "overflow_b3.qs"
+            build_synthetic_a010_qs(qs_path, 1, lin_by_tg, [], raw_extra_entries=raw_extra)
+            proc = subprocess.run(
+                [str(BUILD_DIR / "solve_portfolio_dp"), str(qs_path)],
+                text=True,
+                capture_output=True,
+            )
+            self.assertNotEqual(proc.returncode, 0)
 
 
 class TestSolveThinLevelOpenMP(unittest.TestCase):
@@ -409,22 +498,74 @@ class TestQuboDpUnified(unittest.TestCase):
         self.assertEqual(res["hub_fixed"], 1)
         self.assertAlmostEqual(res["obj"], true_opt, places=12)
 
+    def test_binary64_parallel_cancellation_star_not_falsely_fixed(self):
+        """Regression for Round-1 B2: parallel-edge rounding loss must not trigger false hub fixing."""
+        # 10-vertex star: lin = [9, 1, ..., 1], 8 spokes weight -2, 9th spoke has 4 parallel entries
+        # summing exactly to -3 (ordinary binary64 sequential merge loses -1 and gives -2 -> false h==0!).
+        n = 10
+        lin_d = [9.0] + [1.0] * 9
+        edges_d = [(0, i, -2.0) for i in range(1, 9)] + [
+            (0, 9, 18014398509481984.0),
+            (0, 9, -1.0),
+            (0, 9, -18014398509481984.0),
+            (0, 9, -2.0),
+        ]
+        res = run_qubo_dp_unified(n, lin_d, edges_d, is_exact_int=0)
+        self.assertTrue(res["status"].startswith("OPTIMAL"))
+        self.assertEqual(res["hub_fixed"], 0)
+        # All-ones x achieves 9 + 9*1 + 8*(-2) + (-3) = -1 (or -0 if x=0).
+        self.assertLessEqual(res["obj"], -0.5)
+
+    def test_int64_parallel_edge_overflow_emits_error(self):
+        """Regression for Round-1 B3: two parallel edges of 5e18 must emit ERROR_OVERFLOW."""
+        res = run_qubo_dp_unified(
+            2,
+            [0, 0],
+            [(0, 1, 5_000_000_000_000_000_000), (0, 1, 5_000_000_000_000_000_000)],
+            is_exact_int=1,
+        )
+        self.assertEqual(res["status"], "ERROR_OVERFLOW")
+
     def test_randomized_bruteforce_int_ve_dense_pruned(self):
         rng = random.Random(1337)
+        saw_ve = False
+        saw_dense = False
         for trial in range(25):
             n = rng.randint(6, 12)
             lin = [rng.randint(-10, 10) for _ in range(n)]
             edges = []
             for i in range(n):
+                if rng.random() < 0.25:
+                    edges.append((i, i, rng.randint(-5, 5)))
                 for j in range(i + 1, n):
                     if rng.random() < 0.35:
                         edges.append((i, j, rng.randint(-10, 10)))
+                        if rng.random() < 0.2:
+                            edges.append((j, i, rng.randint(-5, 5)))
             true_opt, _ = brute_force_qubo(n, lin, edges)
-            # Test VE path, Dense FDP path (force ve_max_w=0), and Pruned DP path
             res_ve = run_qubo_dp_unified(n, lin, edges, is_exact_int=1, ve_max_w=22)
             self.assertEqual(res_ve["obj"], true_opt, f"trial={trial} VE mismatch")
+            if res_ve["ve_comps"] > 0:
+                saw_ve = True
             res_fdp = run_qubo_dp_unified(n, lin, edges, is_exact_int=1, ve_max_w=0)
             self.assertEqual(res_fdp["obj"], true_opt, f"trial={trial} FDP mismatch")
+            if res_fdp["dense_comps"] > 0:
+                saw_dense = True
+        self.assertTrue(saw_ve, "VE backend was never exercised")
+        self.assertTrue(saw_dense, "Dense FDP backend was never exercised")
+
+        # Deterministic Stage 4 pruned-DP fixture: K_24 has best_fw = 23 > dense cutoff 21.
+        # Half vars have lin=-200, half lin=+200, all clique edges +1:
+        # flipping any lin=-200 var costs >= 200 - 23 > 0; flipping any lin=+200 var costs >= 200.
+        # Unique exact optimum: x[0..11]=1, x[12..23]=0 => 12*(-200) + C(12,2)*1 = -2334.
+        n_k = 24
+        lin_k = [-200] * 12 + [200] * 12
+        edges_k = [(i, j, 1) for i in range(n_k) for j in range(i + 1, n_k)]
+        res_pruned = run_qubo_dp_unified(n_k, lin_k, edges_k, is_exact_int=1, ve_max_w=0, pruned_max_fw=48, wmb_wb=4)
+        self.assertEqual(res_pruned["status"], "OPTIMAL_PRUNED_DP")
+        self.assertEqual(res_pruned["pruned_comps"], 1)
+        self.assertEqual(res_pruned["obj"], -2334)
+        self.assertEqual(res_pruned["x"], "1" * 12 + "0" * 12)
 
 
 class TestAuxiliarySolversAndAnalysis(unittest.TestCase):
@@ -458,6 +599,35 @@ class TestAuxiliarySolversAndAnalysis(unittest.TestCase):
             )
             self.assertNotEqual(proc_bad.returncode, 0)
 
+            # Round-1 B3: 1 2 5e18 overflows 2 * v in i64 and must be rejected cleanly
+            ov_qs = Path(td) / "ov.qs"
+            write_qs(ov_qs, 2, [], [], raw_lines=["1 2 5e18"])
+            proc_ov = subprocess.run(
+                [str(BUILD_DIR / "exact_dp"), str(ov_qs), "minfill", "16"],
+                text=True,
+                capture_output=True,
+            )
+            self.assertNotEqual(proc_ov.returncode, 0)
+
+            # Round-1 N2: malformed record ("1 1") and entry-count mismatch must be rejected
+            bad_rec_qs = Path(td) / "bad_rec.qs"
+            bad_rec_qs.write_text("2 1\n1 1\n", encoding="utf-8")
+            proc_mal = subprocess.run(
+                [str(BUILD_DIR / "exact_dp"), str(bad_rec_qs), "minfill", "16"],
+                text=True,
+                capture_output=True,
+            )
+            self.assertNotEqual(proc_mal.returncode, 0)
+
+            trunc_qs = Path(td) / "trunc.qs"
+            trunc_qs.write_text("2 2\n1 1 -3\n", encoding="utf-8")
+            proc_tr = subprocess.run(
+                [str(BUILD_DIR / "exact_dp"), str(trunc_qs), "minfill", "16"],
+                text=True,
+                capture_output=True,
+            )
+            self.assertNotEqual(proc_tr.returncode, 0)
+
     def test_wmb_qubo_fractional_coefficients_and_randomized_validity(self):
         with tempfile.TemporaryDirectory() as td:
             frac_qs = Path(td) / "frac.qs"
@@ -473,6 +643,40 @@ class TestAuxiliarySolversAndAnalysis(unittest.TestCase):
             self.assertLessEqual(float(m_lb.group(1)), -0.4 + 1e-12)
             self.assertIn("lb_floor_int=-1", proc.stdout)
             self.assertNotIn("lb_ceil_int=0", proc.stdout)
+
+            # Round-1 B4: huge i128 lower bounds (> INT64_MAX) must not narrow/wrap via long long
+            huge_qs = Path(td) / "huge_wmb.qs"
+            write_qs(huge_qs, 1, [], [], raw_lines=["1 1 -18446744073709551616.1"])
+            proc_huge = subprocess.run(
+                [str(BUILD_DIR / "wmb_qubo"), str(huge_qs), "3", "2"],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertIn("lb=-18446744073709551616.1000", proc_huge.stdout)
+            self.assertIn("lb_floor_int=-18446744073709551617", proc_huge.stdout)
+
+            # Round-1 B4: -5e18 exact formatting without num*10000 overflow
+            big_qs = Path(td) / "big_wmb.qs"
+            write_qs(big_qs, 1, [], [], raw_lines=["1 1 -5e18"])
+            proc_big = subprocess.run(
+                [str(BUILD_DIR / "wmb_qubo"), str(big_qs), "3", "2"],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertIn("lb=-5000000000000000000.0000", proc_big.stdout)
+            self.assertIn("lb_ceil_int=-5000000000000000000", proc_big.stdout)
+
+            # Round-1 N2: malformed .qs record rejected
+            bad_wmb = Path(td) / "bad_wmb.qs"
+            bad_wmb.write_text("1 1\n1 1\n", encoding="utf-8")
+            proc_bad_wmb = subprocess.run(
+                [str(BUILD_DIR / "wmb_qubo"), str(bad_wmb), "3", "2"],
+                text=True,
+                capture_output=True,
+            )
+            self.assertNotEqual(proc_bad_wmb.returncode, 0)
 
             # Randomized fractional and integer validity tests: lb <= opt
             rng = random.Random(42)
@@ -567,6 +771,53 @@ class TestAuxiliarySolversAndAnalysis(unittest.TestCase):
                 )
                 self.assertEqual(proc_rr.returncode, 0, f"flag={flag} stderr={proc_rr.stderr}")
 
+            # 5) Round-1 B5: relaxed WMB lower bound below INT64_MIN must stay valid in exact i128
+            near_min_qs = Path(td) / "near_min.qs"
+            near_min_qs.write_text(
+                "# ObjectiveOffset -9223372036854775803\n"
+                "3 6\n1 1 -4\n2 2 -4\n3 3 -4\n1 2 2\n1 3 2\n2 3 2\n",
+                encoding="utf-8",
+            )
+            proc_nm = subprocess.run(
+                [str(BUILD_DIR / "anytime_frontier_dp_128"), str(near_min_qs), "1", "0", "--max-states", "1"],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            true_nm_opt = -9223372036854775807
+            for tag in ("LB25", "LB50", "LB75", "final_LB"):
+                val = int(re.search(rf"{tag}=(-?\d+)", proc_nm.stdout).group(1))
+                self.assertLessEqual(val, true_nm_opt, f"{tag}={val} > {true_nm_opt}")
+            self.assertIn(f"final_UB={true_nm_opt}", proc_nm.stdout)
+
+            # 6) Round-1 B5: --ub INT64_MIN must not trigger signed overflow UB
+            proc_imin = subprocess.run(
+                [str(BUILD_DIR / "anytime_frontier_dp_128"), str(qs_path), "4", "1", "--ub", "-9223372036854775808"],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertIn("solved=0", proc_imin.stdout)
+
+            # 7) Round-1 B3 & N2: 5e18 overflow and malformed record must be rejected
+            ov_qs = Path(td) / "ov_any.qs"
+            write_qs(ov_qs, 2, [], [], raw_lines=["1 2 5e18"])
+            proc_ov = subprocess.run(
+                [str(BUILD_DIR / "anytime_frontier_dp_128"), str(ov_qs), "2", "1"],
+                text=True,
+                capture_output=True,
+            )
+            self.assertNotEqual(proc_ov.returncode, 0)
+
+            mal_qs = Path(td) / "mal_any.qs"
+            mal_qs.write_text("2 1\n1 1\n", encoding="utf-8")
+            proc_mal = subprocess.run(
+                [str(BUILD_DIR / "anytime_frontier_dp_128"), str(mal_qs), "2", "1"],
+                text=True,
+                capture_output=True,
+            )
+            self.assertNotEqual(proc_mal.returncode, 0)
+
     def test_analyze_qubolib_dp_study_catches_third_disagreeing_numerical_mode(self):
         import analyze_qubolib_dp_study as study
 
@@ -581,6 +832,62 @@ class TestAuxiliarySolversAndAnalysis(unittest.TestCase):
         all_vals, flags = rounded_diff
         self.assertEqual(all_vals, {"raw": -9.0, "strong": -10.0, "weak": -10.0})
         self.assertEqual(flags["raw"], (False, True))
+
+        # Round-1 B6: VERIFY_FAILED_PREPROCESSED is rejected as verify failure and never counted as optimal
+        m_fail = {
+            "status": "VERIFY_FAILED_PREPROCESSED",
+            "obj_verified": 4.0,
+            "verify_diff": 1.0,
+            "verify_diff_exact": 1.0,
+            "exact_int": False,
+            "residual_exact": True,
+        }
+        self.assertTrue(study.is_mode_verify_failed(m_fail))
+        self.assertFalse(study.is_opt(m_fail))
+        # Legacy record with OPTIMAL_PREPROCESSED but nonzero verify_diff_exact must also fail is_opt()
+        m_legacy_bad = {
+            "status": "OPTIMAL_PREPROCESSED",
+            "obj_verified": 4.0,
+            "verify_diff": 0.0,
+            "verify_diff_exact": 1.0,
+            "exact_int": True,
+            "residual_exact": True,
+        }
+        self.assertTrue(study.is_mode_verify_failed(m_legacy_bad))
+        self.assertFalse(study.is_opt(m_legacy_bad))
+
+        # Round-1 B6: distinct exact rationals rounding to the same Float64 (2^53 vs 2^53+1) trigger exact mismatch
+        big_a = str(1 << 53)
+        big_b = str((1 << 53) + 1)
+        rec_ulp = {
+            "raw": {
+                "status": "OPTIMAL_EXACT_VE",
+                "obj_verified": float(1 << 53),
+                "obj_verified_str": big_a,
+                "verify_diff": 0.0,
+                "verify_diff_exact": 0.0,
+                "exact_int": True,
+                "residual_exact": True,
+            },
+            "strong": {
+                "status": "OPTIMAL_PREPROCESSED",
+                "obj_verified": float(1 << 53),
+                "obj_verified_str": big_b,
+                "verify_diff": 0.0,
+                "verify_diff_exact": 0.0,
+                "exact_int": True,
+                "residual_exact": True,
+            },
+            "weak": {
+                "status": "SKIPPED_WIDTH",
+                "obj_verified": None,
+                "verify_diff": None,
+                "exact_int": True,
+                "residual_exact": True,
+            },
+        }
+        exact_mm_ulp, _ = study.check_record_cross_mode_consistency(rec_ulp)
+        self.assertIsNotNone(exact_mm_ulp)
 
 
 class TestMISAndAlwaysOnChecks(unittest.TestCase):
@@ -685,8 +992,30 @@ class TestMISAndAlwaysOnChecks(unittest.TestCase):
             val = int(lib.solve_tw_subgraph_int64(
                 ctx, hid, w.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)), lx.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
             ))
-            # Check valid independent set weight on the subgraph vertices
+            # Check valid independent set on the induced subgraph AND genuine brute-force MWIS parity
+            edge_set = {(min(u, v), max(u, v)) for u, v in edges}
+            sub_edges = []
+            for a in range(nv):
+                for b in range(a + 1, nv):
+                    u_g, v_g = int(gv[a]), int(gv[b])
+                    if (min(u_g, v_g), max(u_g, v_g)) in edge_set:
+                        sub_edges.append((a, b))
+            for a, b in sub_edges:
+                self.assertFalse(bool(lx[a]) and bool(lx[b]), "Oracle witness violates independence")
             self.assertEqual(sum(int(w[i]) for i in range(nv) if lx[i]), val)
+
+            bf_best = 0
+            for mask in range(1 << nv):
+                indep = True
+                for a, b in sub_edges:
+                    if ((mask >> a) & 1) and ((mask >> b) & 1):
+                        indep = False
+                        break
+                if indep:
+                    wt = sum(int(w[i]) for i in range(nv) if (mask >> i) & 1)
+                    if wt > bf_best:
+                        bf_best = wt
+            self.assertEqual(val, bf_best, f"twdp_oracle {val} != brute-force MWIS {bf_best}")
             self.assertGreater(val, 0)
         finally:
             lib.graph_destroy(ctx)
