@@ -364,7 +364,9 @@ class TestIssue5ProvenanceResumeMISAndPatch(unittest.TestCase):
         self.assertTrue(auto_metrics_path.is_file())
 
         with open(coh_path, newline="", encoding="utf-8") as f:
-            coh_ids = [int(r["instance_id"]) for r in csv.DictReader(f, delimiter="\t")]
+            coh_rows = list(csv.DictReader(f, delimiter="\t"))
+        coh_ids = [int(r["instance_id"]) for r in coh_rows]
+        col_of = {int(r["instance_id"]): r["collection"] for r in coh_rows}
         self.assertEqual(len(coh_ids), 3975)
 
         auto_recs, auto_errs = study.ingest_sweep_records(study.load_raw_sweep_records(str(auto_gz)))
@@ -373,14 +375,19 @@ class TestIssue5ProvenanceResumeMISAndPatch(unittest.TestCase):
 
         # Verify zero SKIPPED_WIDTH / BOUND_ONLY exits and uniform 1024 MiB derived budgets
         auto_status_counts = {m: collections.Counter() for m in ("raw", "strong", "weak")}
+        auto_np_status_counts = {m: collections.Counter() for m in ("raw", "strong", "weak")}
         wide_key_runs = {m: 0 for m in ("raw", "strong", "weak")}
         wide_key_opt = {m: 0 for m in ("raw", "strong", "weak")}
         disk_ckpt_runs = {m: 0 for m in ("raw", "strong", "weak")}
         disk_ckpt_opt = {m: 0 for m in ("raw", "strong", "weak")}
+        inram_dense_opt = {m: 0 for m in ("raw", "strong", "weak")}
         for iid, rec in auto_recs.items():
+            is_np = not col_of[iid].startswith("arXiv")
             for mode in ("raw", "strong", "weak"):
                 md = rec[mode]
                 auto_status_counts[mode][md["status"]] += 1
+                if is_np:
+                    auto_np_status_counts[mode][md["status"]] += 1
                 self.assertNotIn(md["status"], ("SKIPPED_WIDTH", "BOUND_ONLY"), f"id={iid} {mode}")
                 if md["status"] != "OPTIMAL_PREPROCESSED":
                     self.assertEqual(md["mem_limit_mib"], 1024.0)
@@ -396,13 +403,22 @@ class TestIssue5ProvenanceResumeMISAndPatch(unittest.TestCase):
                     disk_ckpt_runs[mode] += 1
                     if study.is_opt(md):
                         disk_ckpt_opt[mode] += 1
+                if md["status"] == "OPTIMAL_DENSE_FDP" and not md.get("used_disk_ckpt"):
+                    inram_dense_opt[mode] += 1
 
         # Verify cross-sweep exact-integer AND continuous-weight parity across all mode pairs
         base_recs = study.load_sweep_records(str(base_gz))
+        base_status_counts = {m: collections.Counter() for m in ("raw", "strong", "weak")}
+        base_np_status_counts = {m: collections.Counter() for m in ("raw", "strong", "weak")}
         exact_pairs = non_exact_pairs = 0
+        max_non_exact_rel = 0.0
         for iid in coh_ids:
+            is_np = not col_of[iid].startswith("arXiv")
             for mb in ("raw", "strong", "weak"):
                 bm = base_recs[iid][mb]
+                base_status_counts[mb][bm["status"]] += 1
+                if is_np:
+                    base_np_status_counts[mb][bm["status"]] += 1
                 if not study.is_opt(bm):
                     continue
                 for ma in ("raw", "strong", "weak"):
@@ -420,8 +436,10 @@ class TestIssue5ProvenanceResumeMISAndPatch(unittest.TestCase):
                         non_exact_pairs += 1
                         vb, va = float(bm["obj_verified"]), float(am["obj_verified"])
                         rel = abs(vb - va) / max(1.0, abs(vb), abs(va))
+                        max_non_exact_rel = max(max_non_exact_rel, rel)
                         self.assertLessEqual(rel, 1e-5, f"Cross-sweep continuous diff {rel} on id={iid} {mb} vs {ma}")
 
+        base_summary = json.loads((REPO_ROOT / "results" / "qubolib_dp_study_summary.json").read_text(encoding="utf-8"))
         summary = json.loads(auto_sum_path.read_text(encoding="utf-8"))
         self.assertEqual(summary["total_loaded"], 3975)
         self.assertEqual(summary["missing"], 0)
@@ -439,29 +457,78 @@ class TestIssue5ProvenanceResumeMISAndPatch(unittest.TestCase):
         self.assertEqual(summary["all_bucket"]["wk_opt"], 2016)
         self.assertEqual(summary["all_bucket"]["new_cat_proofs_any"], 1635)
 
-        # Verify frozen Section 6.3 metrics JSON matches recomputed archive telemetry
+        # Verify ALL frozen Section 6.3 metrics JSON blocks against recomputed archive telemetry
         metrics = json.loads(auto_metrics_path.read_text(encoding="utf-8"))
         self.assertEqual(metrics["protocol"]["mem_limit_mib"], 1024)
         self.assertEqual(metrics["protocol"]["num_shards"], 6)
         self.assertEqual(metrics["protocol"]["derived_limits"]["derived_max_states"], 5368709)
+        self.assertEqual(metrics["status_histograms"]["fixed_all"], {m: dict(sorted(base_status_counts[m].items())) for m in ("raw", "strong", "weak")})
         self.assertEqual(metrics["status_histograms"]["auto_all"], {m: dict(sorted(auto_status_counts[m].items())) for m in ("raw", "strong", "weak")})
-        self.assertEqual(metrics["status_histograms"]["totals_11925_runs"]["fixed_skipped_width"], 5749)
-        self.assertEqual(metrics["status_histograms"]["totals_11925_runs"]["fixed_bound_only"], 457)
-        self.assertEqual(metrics["status_histograms"]["totals_11925_runs"]["auto_time_limit"], 2868)
-        self.assertEqual(metrics["status_histograms"]["totals_11925_runs"]["auto_mem_limit"], 3251)
+        self.assertEqual(metrics["status_histograms"]["fixed_non_planted"], {m: dict(sorted(base_np_status_counts[m].items())) for m in ("raw", "strong", "weak")})
+        self.assertEqual(metrics["status_histograms"]["auto_non_planted"], {m: dict(sorted(auto_np_status_counts[m].items())) for m in ("raw", "strong", "weak")})
+        self.assertEqual(metrics["status_histograms"]["totals_11925_runs"], {
+            "fixed_skipped_width": sum(base_status_counts[m]["SKIPPED_WIDTH"] for m in ("raw", "strong", "weak")),
+            "fixed_bound_only": sum(base_status_counts[m]["BOUND_ONLY"] for m in ("raw", "strong", "weak")),
+            "auto_skipped_width": sum(auto_status_counts[m]["SKIPPED_WIDTH"] for m in ("raw", "strong", "weak")),
+            "auto_bound_only": sum(auto_status_counts[m]["BOUND_ONLY"] for m in ("raw", "strong", "weak")),
+            "auto_time_limit": sum(auto_status_counts[m]["TIME_LIMIT"] for m in ("raw", "strong", "weak")),
+            "auto_mem_limit": sum(auto_status_counts[m]["MEM_LIMIT"] for m in ("raw", "strong", "weak")),
+        })
         self.assertEqual(metrics["engine_features"]["wide_key_runs"], wide_key_runs)
         self.assertEqual(metrics["engine_features"]["wide_key_optimal"], wide_key_opt)
         self.assertEqual(metrics["engine_features"]["disk_ckpt_runs"], disk_ckpt_runs)
         self.assertEqual(metrics["engine_features"]["disk_ckpt_optimal"], disk_ckpt_opt)
+        self.assertEqual(metrics["engine_features"]["in_ram_dense_fdp_optimal"], inram_dense_opt)
+        for m in ("raw", "strong", "weak"):
+            gained = [i for i in coh_ids if study.is_opt(auto_recs[i][m]) and not study.is_opt(base_recs[i][m])]
+            lost = [i for i in coh_ids if not study.is_opt(auto_recs[i][m]) and study.is_opt(base_recs[i][m])]
+            g_np = [i for i in gained if not col_of[i].startswith("arXiv")]
+            l_np = [i for i in lost if not col_of[i].startswith("arXiv")]
+            self.assertEqual(metrics["mode_transitions_vs_fixed"][m], {
+                "gained_all": len(gained),
+                "lost_all": len(lost),
+                "net_all": len(gained) - len(lost),
+                "gained_non_planted": len(g_np),
+                "lost_non_planted": len(l_np),
+                "net_non_planted": len(g_np) - len(l_np),
+                "empty_residual_solve_gained": sum(auto_recs[i][m]["status"] == "OPTIMAL_PREPROCESSED" for i in gained),
+                "empty_residual_solve_lost": sum(base_recs[i][m]["status"] == "OPTIMAL_PREPROCESSED" for i in lost),
+                "solved_dp_to_empty_residual": sum(
+                    base_recs[i][m]["status"] != "OPTIMAL_PREPROCESSED" and study.is_opt(base_recs[i][m]) and auto_recs[i][m]["status"] == "OPTIMAL_PREPROCESSED"
+                    for i in coh_ids
+                ),
+                "solved_empty_residual_to_dp": sum(
+                    base_recs[i][m]["status"] == "OPTIMAL_PREPROCESSED" and auto_recs[i][m]["status"] != "OPTIMAL_PREPROCESSED" and study.is_opt(auto_recs[i][m])
+                    for i in coh_ids
+                ),
+            })
         self.assertEqual(metrics["cross_sweep_parity_all_mode_pairs"]["exact_overlap_pairs"], exact_pairs)
         self.assertEqual(metrics["cross_sweep_parity_all_mode_pairs"]["non_exact_overlap_pairs"], non_exact_pairs)
         self.assertEqual(metrics["cross_sweep_parity_all_mode_pairs"]["exact_mismatches"], 0)
         self.assertEqual(metrics["cross_sweep_parity_all_mode_pairs"]["non_exact_diffs_gt_1e5"], 0)
+        self.assertAlmostEqual(metrics["cross_sweep_parity_all_mode_pairs"]["max_non_exact_rel_diff"], max_non_exact_rel, places=18)
         tiers = metrics["unflagged_certification_tiers_canonical"]
+        self.assertEqual(tiers["sweep_total"], 1635)
         self.assertEqual(tiers["exact_integer_proof_sweep"], 1490)
+        self.assertEqual(tiers["exact_integer_proof_non_planted"], 610)
+        self.assertEqual(tiers["exact_integer_proof_planted"], 880)
+        self.assertEqual(tiers["exact_integer_proof_with_openmp_qplib"], 1496)
+        self.assertEqual(tiers["binary64_ve_exact_residual"], 131)
+        self.assertEqual(tiers["binary64_ve_rounded_residual"], 8)
         self.assertEqual(tiers["binary64_ve_total"], 139)
         self.assertEqual(tiers["rounded_empty_residual"], 6)
+        self.assertEqual(tiers["exact_integer_proof_non_planted"] + tiers["exact_integer_proof_planted"], tiers["exact_integer_proof_sweep"])
+        self.assertEqual(tiers["binary64_ve_exact_residual"] + tiers["binary64_ve_rounded_residual"], tiers["binary64_ve_total"])
         self.assertEqual(tiers["exact_integer_proof_sweep"] + tiers["binary64_ve_total"] + tiers["rounded_empty_residual"], 1635)
+
+        imp_b = {row[0] for row in base_summary["audit"]["strict_improvements"]}
+        imp_a = {row[0] for row in summary["audit"]["strict_improvements"]}
+        si_blk = metrics["strict_improvements_vs_fixed"]
+        self.assertEqual(si_blk["fixed_sweep"], len(imp_b))
+        self.assertEqual(si_blk["auto_sweep"], len(imp_a))
+        self.assertEqual(si_blk["added_count"], len(imp_a - imp_b))
+        self.assertEqual(si_blk["lost_count"], len(imp_b - imp_a))
+        self.assertEqual([r["instance_id"] for r in si_blk["added_instances"]], sorted(imp_a - imp_b))
 
         gen_path = REPO_ROOT / "paper-integration" / "generate_dp_synergy_latex.py"
         spec = importlib.util.spec_from_file_location("gen_dp_synergy_latex_ab", str(gen_path))
@@ -566,6 +633,21 @@ class TestIssue5ProvenanceResumeMISAndPatch(unittest.TestCase):
             )
             with self.assertRaisesRegex(RuntimeError, r"\(num_shards: prior=6 vs current=12\)"):
                 launcher.validate_or_write_resume_config(run_dir, cfg4, has_prior_records=True, force_resume=False)
+
+            # Verify CLI subprocess rejects --num-shards 0 and invalid --mem-limit-mib before creating run_dir
+            cli_dir = Path(td) / "cli_reject"
+            for bad_args in (["--num-shards", "0"], ["--mem-limit-mib", "-1"], ["--mem-limit-mib", "nan"]):
+                proc = subprocess.run(
+                    [
+                        sys.executable, "-O", str(SRC_PY / "launch_qubolib_dp_sweep.py"),
+                        "--h5-path", str(h5_p), "--dp-bin", str(bin_p), "--worker-jl", str(jl_p),
+                        "--run-dir", str(cli_dir), *bad_args,
+                    ],
+                    text=True, capture_output=True, check=False,
+                )
+                self.assertNotEqual(proc.returncode, 0, f"Expected non-zero exit for {bad_args}")
+                self.assertIn("ValueError", proc.stderr)
+                self.assertFalse(cli_dir.exists(), f"CLI created run_dir on invalid args {bad_args}")
 
     def test_mis_dual_certificate_exact_replay_and_metadata_fix(self):
         import cg_tw_dp_mis_v2 as mis
