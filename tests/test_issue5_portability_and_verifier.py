@@ -348,6 +348,65 @@ class TestIssue5ProvenanceResumeMISAndPatch(unittest.TestCase):
                 seen.add(int(r["instance_id"]))
         self.assertEqual(seen, set(coh_ids))
 
+    def test_autobudget_companion_archive_and_summary_integrity(self):
+        import analyze_qubolib_dp_study as study
+
+        base_gz = REPO_ROOT / "results" / "qubolib_dp_sweep_raw.jsonl.gz"
+        auto_gz = REPO_ROOT / "results" / "qubolib_dp_sweep_autobudget_raw.jsonl.gz"
+        auto_sum_path = REPO_ROOT / "results" / "qubolib_dp_study_autobudget_summary.json"
+        coh_path = REPO_ROOT / "results" / "qubolib_dp_sweep_cohort_ids.tsv"
+
+        self.assertTrue(auto_gz.is_file())
+        self.assertTrue(auto_sum_path.is_file())
+
+        with open(coh_path, newline="", encoding="utf-8") as f:
+            coh_ids = [int(r["instance_id"]) for r in csv.DictReader(f, delimiter="\t")]
+        self.assertEqual(len(coh_ids), 3975)
+
+        auto_recs, auto_errs = study.ingest_sweep_records(study.load_raw_sweep_records(str(auto_gz)))
+        self.assertEqual(len(auto_errs), 0)
+        self.assertEqual(set(auto_recs.keys()), set(coh_ids))
+
+        # Verify zero SKIPPED_WIDTH / BOUND_ONLY exits and consistent 1024 MiB budget metadata
+        for iid, rec in auto_recs.items():
+            for mode in ("raw", "strong", "weak"):
+                md = rec[mode]
+                self.assertNotIn(md["status"], ("SKIPPED_WIDTH", "BOUND_ONLY"), f"id={iid} {mode}")
+                if md["status"] != "OPTIMAL_PREPROCESSED":
+                    self.assertEqual(md["mem_limit_mib"], 1024.0)
+                    self.assertEqual(md["derived_ve_max_w"], 25)
+                    self.assertEqual(md["derived_dense_max_eff_w"], 25)
+                    self.assertEqual(md["derived_wmb_wb"], 10)
+
+        # Verify cross-sweep exact-integer consistency against the Section 6.1 baseline archive
+        base_recs = study.load_sweep_records(str(base_gz))
+        for iid in coh_ids:
+            for mode in ("raw", "strong", "weak"):
+                bm = base_recs[iid][mode]
+                am = auto_recs[iid][mode]
+                if study.is_strict_exact_opt(bm) and study.is_strict_exact_opt(am):
+                    fb = study.parse_exact_rational(bm.get("obj_verified_str"))
+                    fa = study.parse_exact_rational(am.get("obj_verified_str"))
+                    if fb is not None and fa is not None:
+                        self.assertEqual(fb, fa, f"Cross-sweep exact mismatch on id={iid} {mode}")
+
+        summary = json.loads(auto_sum_path.read_text(encoding="utf-8"))
+        self.assertEqual(summary["total_loaded"], 3975)
+        self.assertEqual(summary["missing"], 0)
+        self.assertEqual(summary["audit"]["worker_errors"], 0)
+        self.assertEqual(summary["audit"]["verify_failures"], 0)
+        self.assertEqual(summary["audit"]["cross_mode_exact_mismatches"], 0)
+        self.assertEqual(summary["audit"]["qubolib_opt_conflicts"], 0)
+        self.assertEqual(len(summary["audit"]["strict_improvements"]), 221)
+        self.assertEqual(summary["non_arxiv_bucket"]["raw_opt"], 930)
+        self.assertEqual(summary["non_arxiv_bucket"]["str_opt"], 1100)
+        self.assertEqual(summary["non_arxiv_bucket"]["wk_opt"], 1136)
+        self.assertEqual(summary["non_arxiv_bucket"]["raw_only_vs_wk"], 7)
+        self.assertEqual(summary["all_bucket"]["raw_opt"], 1810)
+        self.assertEqual(summary["all_bucket"]["str_opt"], 1980)
+        self.assertEqual(summary["all_bucket"]["wk_opt"], 2016)
+        self.assertEqual(summary["all_bucket"]["new_cat_proofs_any"], 1635)
+
     def test_launcher_resume_config_mismatch_rejected_unless_forced(self):
         import launch_qubolib_dp_sweep as launcher
 
@@ -388,6 +447,27 @@ class TestIssue5ProvenanceResumeMISAndPatch(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "dp_bin_sha256"):
                 launcher.validate_or_write_resume_config(run_dir, cfg2, has_prior_records=True, force_resume=False)
             launcher.validate_or_write_resume_config(run_dir, cfg2, has_prior_records=True, force_resume=True)
+
+            # Changed mem_limit_mib or num_shards must also be rejected unless forced
+            cfg3 = launcher.build_run_config(
+                dp_bin=str(bin_p), worker_jl=str(jl_p),
+                prep_budget="5.0", ve_max_w="0", pruned_max_fw="0",
+                wmb_wb="0", max_states="0", dp_tl="6.0", save_witness="1",
+                h5_path=str(h5_p), mem_limit_mib="1024", num_shards=6,
+            )
+            self.assertEqual(cfg3["mem_limit_mib"], "1024")
+            self.assertEqual(cfg3["num_shards"], 6)
+            with self.assertRaisesRegex(RuntimeError, "mem_limit_mib"):
+                launcher.validate_or_write_resume_config(run_dir, cfg3, has_prior_records=True, force_resume=False)
+            launcher.validate_or_write_resume_config(run_dir, cfg3, has_prior_records=True, force_resume=True)
+            cfg4 = launcher.build_run_config(
+                dp_bin=str(bin_p), worker_jl=str(jl_p),
+                prep_budget="5.0", ve_max_w="0", pruned_max_fw="0",
+                wmb_wb="0", max_states="0", dp_tl="6.0", save_witness="1",
+                h5_path=str(h5_p), mem_limit_mib="1024", num_shards=12,
+            )
+            with self.assertRaisesRegex(RuntimeError, "num_shards"):
+                launcher.validate_or_write_resume_config(run_dir, cfg4, has_prior_records=True, force_resume=False)
 
     def test_mis_dual_certificate_exact_replay_and_metadata_fix(self):
         import cg_tw_dp_mis_v2 as mis

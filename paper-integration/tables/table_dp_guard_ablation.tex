@@ -14,7 +14,7 @@ Restricting detected thin-level graphs to variable fixing eliminates all \DPGuar
 ``Gained'' and ``Lost'' compare each configuration against single-process Raw in the same collection.
 ``Triggered'' counts how many instances activate the thin-level guard (``Thin'') or zero-field hub fixing before preprocessing (``Hub'').
 Entries marked ``---'' do not apply (baseline self-comparisons or disabled guards).
-In single-process execution, \texttt{QPLIB\_3838} finishes in 4.90~s under Raw, giving \DPGuardQPLIBRawOpt{}/23 Raw solves and \DPGuardQPLIBVanLost{} Weak losses instead of 9/23 and 7 in \Cref{tab:dp-collection}.
+In single-process execution, \texttt{QPLIB\_3838} finishes in 4.90~s under Raw, giving \DPGuardQPLIBRawOpt{}/23 Raw solves and \DPGuardQPLIBVanLost{} Weak losses, compared with 9/23 and 7 in \Cref{tab:dp-collection}.
 Both guards were designed after inspecting these failures and evaluated on the same collections.
 On the three \texttt{MQLib} losses from \Cref{tab:dp-collection}, neither guard triggers and all three Weak configurations solve 0/3 (versus 3/3 under Raw).
 }

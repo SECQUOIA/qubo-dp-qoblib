@@ -240,7 +240,7 @@ def main():
         h5_path=args.h5_path,
         project_toml=str(Path(args.julia_project) / "Project.toml") if args.julia_project else None,
         mem_limit_mib=args.mem_limit_mib or None,
-        num_shards=args.num_shards if args.mem_limit_mib else None,
+        num_shards=args.num_shards,
     )
     validate_or_write_resume_config(
         run_dir,
@@ -329,6 +329,8 @@ def main():
     env["QUBO_DP_WORKERS"] = str(args.num_shards)
     if args.mem_limit_mib:
         env["QUBO_DP_MEM_LIMIT_MIB"] = str(args.mem_limit_mib)
+    else:
+        env.pop("QUBO_DP_MEM_LIMIT_MIB", None)
 
     t0 = time.time()
     for s in range(args.num_shards):
