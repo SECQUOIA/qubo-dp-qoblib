@@ -52,8 +52,10 @@ def build_run_config(
     max_states: str,
     dp_tl: str,
     save_witness: str,
+    h5_path: str | None = None,
+    project_toml: str | None = None,
 ) -> dict:
-    return {
+    cfg = {
         "dp_bin_sha256": sha256_file(dp_bin),
         "worker_jl_sha256": sha256_file(worker_jl),
         "prep_budget": str(prep_budget),
@@ -64,6 +66,15 @@ def build_run_config(
         "dp_tl": str(dp_tl),
         "save_witness": str(save_witness),
     }
+    if h5_path:
+        h5_resolved = str(Path(h5_path).resolve())
+        cfg["h5_path"] = h5_resolved
+        if os.path.isfile(h5_resolved):
+            cfg["h5_size_bytes"] = os.path.getsize(h5_resolved)
+    proj_file = Path(project_toml) if project_toml else (REPO_ROOT / "Project.toml")
+    if proj_file.is_file():
+        cfg["project_toml_sha256"] = sha256_file(proj_file)
+    return cfg
 
 
 def validate_or_write_resume_config(
@@ -99,10 +110,13 @@ def validate_or_write_resume_config(
 
 
 def mem_avail_gib() -> float:
-    with open("/proc/meminfo", encoding="utf-8") as f:
-        for line in f:
-            if line.startswith("MemAvailable:"):
-                return int(line.split()[1]) / (1024.0 * 1024.0)
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) / (1024.0 * 1024.0)
+    except OSError:
+        return 100.0
     return 100.0
 
 
@@ -216,6 +230,8 @@ def main():
         max_states=args.max_states,
         dp_tl=args.dp_tl,
         save_witness=args.save_witness,
+        h5_path=args.h5_path,
+        project_toml=str(Path(args.julia_project) / "Project.toml") if args.julia_project else None,
     )
     validate_or_write_resume_config(
         run_dir,

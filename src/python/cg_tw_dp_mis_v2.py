@@ -93,8 +93,215 @@ def verify_odd_cycle_certificate(vs, adj):
             raise ValueError(f"Missing odd-cycle edge ({vs[k]}, {vs[(k + 1) % len(vs)]})")
 
 
+def _min_fill_order(cm: int, c_adj: list[int]) -> tuple[list[int], int]:
+    """Compute a greedy min-fill elimination ordering and its induced elimination width."""
+    fill_adj = list(c_adj)
+    alive = (1 << cm) - 1
+    order: list[int] = []
+    max_width = 0
+    for _ in range(cm):
+        best_v = -1
+        best_key = (1 << 30, 1 << 30, 1 << 30)
+        rem = alive
+        while rem:
+            lsb = rem & -rem
+            v = lsb.bit_length() - 1
+            rem ^= lsb
+            nb = fill_adj[v] & alive
+            deg = nb.bit_count()
+            # Count missing edges among neighbors of v
+            fill = 0
+            t = nb
+            while t:
+                u_lsb = t & -t
+                u = u_lsb.bit_length() - 1
+                t ^= u_lsb
+                fill += (t & ~fill_adj[u]).bit_count()
+            key = (fill, deg, v)
+            if key < best_key:
+                best_key = key
+                best_v = v
+                if fill == 0 and deg <= 1:
+                    break
+        order.append(best_v)
+        nb = fill_adj[best_v] & alive
+        deg = nb.bit_count()
+        if deg > max_width:
+            max_width = deg
+        alive ^= 1 << best_v
+        # Clique-fill remaining neighbors of best_v
+        t = nb
+        while t:
+            u_lsb = t & -t
+            u = u_lsb.bit_length() - 1
+            t ^= u_lsb
+            fill_adj[u] |= nb ^ u_lsb
+    return order, max_width
+
+
+def _exact_mwis_ve_component(cm: int, cw: list[int], c_adj: list[int], order: list[int]) -> int:
+    """Exact arbitrary-precision Python-int variable elimination for MWIS along `order`."""
+    remaining_mask = (1 << cm) - 1
+    # Active factor tables: list of (scope_tuple, dense_values_list)
+    tables: list[tuple[tuple[int, ...], list[int]]] = []
+    total_opt = 0
+
+    for v in order:
+        remaining_mask ^= 1 << v
+        v_tables: list[tuple[tuple[int, ...], list[int]]] = []
+        keep_tables: list[tuple[tuple[int, ...], list[int]]] = []
+        u_set: set[int] = set()
+        for scope, vals in tables:
+            if v in scope:
+                v_tables.append((scope, vals))
+                for u in scope:
+                    if u != v:
+                        u_set.add(u)
+            else:
+                keep_tables.append((scope, vals))
+
+        # Include all remaining original neighbors of v
+        orig_rem_nb = c_adj[v] & remaining_mask
+        t = orig_rem_nb
+        while t:
+            lsb = t & -t
+            u_set.add(lsb.bit_length() - 1)
+            t ^= lsb
+
+        u_scope = tuple(sorted(u_set))
+        k = len(u_scope)
+        wv = cw[v]
+
+        if k == 0:
+            val0 = 0
+            val1 = wv
+            for scope, vals in v_tables:
+                # Only v is in scope -> len(scope) == 1
+                val0 += vals[0]
+                val1 += vals[1]
+            total_opt += val1 if val1 > val0 else val0
+            tables = keep_tables
+            continue
+
+        n_states = 1 << k
+        # Mask of bits in u_scope that are original neighbors of v (forbid x_v = 1 when any is 1)
+        orig_nb_mask = 0
+        for bit_pos, u in enumerate(u_scope):
+            if (orig_rem_nb >> u) & 1:
+                orig_nb_mask |= 1 << bit_pos
+
+        if not v_tables:
+            new_vals = [wv if (mask & orig_nb_mask) == 0 else 0 for mask in range(n_states)]
+            keep_tables.append((u_scope, new_vals))
+            tables = keep_tables
+            continue
+
+        # Accumulate sum of v_tables for x_v = 0 and x_v = 1 via O(2^k) bit-doubling index projection
+        acc0 = [0] * n_states
+        acc1 = [wv] * n_states
+        for scope, vals in v_tables:
+            pos_in_scope = {u: idx for idx, u in enumerate(scope)}
+            v_bit = 1 << pos_in_scope[v]
+            idx_map = [0]
+            for u in u_scope:
+                p = pos_in_scope.get(u)
+                bv = (1 << p) if p is not None else 0
+                idx_map.extend([x | bv for x in idx_map])
+            for mask in range(n_states):
+                base_idx = idx_map[mask]
+                acc0[mask] += vals[base_idx]
+                acc1[mask] += vals[base_idx | v_bit]
+
+        new_vals = [
+            (acc1[m] if acc1[m] > acc0[m] else acc0[m]) if (m & orig_nb_mask) == 0 else acc0[m]
+            for m in range(n_states)
+        ]
+        keep_tables.append((u_scope, new_vals))
+        tables = keep_tables
+
+    return total_opt
+
+
+def _exact_mwis_bnb_component(cm: int, cw: list[int], c_adj: list[int]) -> int:
+    """Fallback exact MWIS solver with dynamic component splitting and upper-bound pruning."""
+    memo: dict[int, int] = {}
+
+    def solve_sub(avail: int) -> int:
+        if avail == 0:
+            return 0
+        cached = memo.get(avail)
+        if cached is not None:
+            return cached
+
+        # Peel isolated (degree-0) vertices immediately
+        base_w = 0
+        cur = avail
+        t = cur
+        while t:
+            lsb = t & -t
+            u = lsb.bit_length() - 1
+            t ^= lsb
+            if (c_adj[u] & cur) == 0:
+                base_w += cw[u]
+                cur ^= lsb
+        if cur == 0:
+            memo[avail] = base_w
+            return base_w
+
+        # Split dynamically into connected components
+        comp_masks: list[int] = []
+        unseen = cur
+        while unseen:
+            seed = unseen & -unseen
+            comp = seed
+            frontier = seed
+            unseen ^= seed
+            while frontier:
+                lsb = frontier & -frontier
+                u = lsb.bit_length() - 1
+                frontier ^= lsb
+                nbrs = c_adj[u] & unseen
+                if nbrs:
+                    comp |= nbrs
+                    frontier |= nbrs
+                    unseen ^= nbrs
+            comp_masks.append(comp)
+
+        if len(comp_masks) > 1:
+            ans = base_w + sum(solve_sub(cmask) for cmask in comp_masks)
+            memo[avail] = ans
+            return ans
+
+        # Single connected component: branch on highest-degree vertex (tie-break by weight)
+        best_u = -1
+        best_key = (-1, -1)
+        t = cur
+        while t:
+            lsb = t & -t
+            u = lsb.bit_length() - 1
+            t ^= lsb
+            key = ((c_adj[u] & cur).bit_count(), cw[u])
+            if key > best_key:
+                best_key = key
+                best_u = u
+        u_bit = 1 << best_u
+        rest = cur ^ u_bit
+        v1 = cw[best_u] + solve_sub(rest & ~c_adj[best_u])
+        v2 = solve_sub(rest)
+        ans = base_w + (v1 if v1 >= v2 else v2)
+        memo[avail] = ans
+        return ans
+
+    return solve_sub((1 << cm) - 1)
+
+
 def exact_mwis_branch_and_bound(sub_verts: list[int], adj: list[set[int]], weights: list[int]) -> int:
-    """Exact integer MWIS evaluator on an induced subgraph (for independent replay verification)."""
+    """Exact arbitrary-precision Python-int MWIS evaluator on an induced subgraph.
+
+    Uses exact min-fill variable elimination whenever a component's elimination width is <= 14
+    (covering all bounded-treewidth W_tw in {8, 10} subgraphs up to nv <= 90 in milliseconds),
+    falling back to dynamic-component branch-and-bound for higher-width subgraphs.
+    """
     k = len(sub_verts)
     if k == 0:
         return 0
@@ -103,7 +310,6 @@ def exact_mwis_branch_and_bound(sub_verts: list[int], adj: list[set[int]], weigh
     keep = [i for i in range(k) if weights[i] > 0]
     if not keep:
         return 0
-    # Order by decreasing degree / weight for fast pruning
     keep_idx = {old: new for new, old in enumerate(keep)}
     m = len(keep)
     w_loc = [int(weights[old]) for old in keep]
@@ -135,9 +341,10 @@ def exact_mwis_branch_and_bound(sub_verts: list[int], adj: list[set[int]], weigh
                 visited |= lsb
                 stack.append(nxt)
                 nbrs ^= lsb
-        # Order component vertices by decreasing weight
-        comp.sort(key=lambda u: (-w_loc[u], -adj_mask[u].bit_count()))
         cm = len(comp)
+        if cm == 1:
+            best_total += w_loc[comp[0]]
+            continue
         cw = [w_loc[u] for u in comp]
         c_pos = {u: idx for idx, u in enumerate(comp)}
         c_adj = [0] * cm
@@ -152,30 +359,11 @@ def exact_mwis_branch_and_bound(sub_verts: list[int], adj: list[set[int]], weigh
                 nbrs ^= lsb
             c_adj[idx] = am
 
-        best_c = [0]
-        memo: dict[int, int] = {}
-
-        def solve_mask(avail: int) -> int:
-            if avail == 0:
-                return 0
-            cached = memo.get(avail)
-            if cached is not None:
-                return cached
-            lsb = avail & -avail
-            v = lsb.bit_length() - 1
-            rest = avail ^ lsb
-            # Branch 1: include v (eliminating neighbors)
-            v1 = cw[v] + solve_mask(rest & ~c_adj[v])
-            # Branch 2: exclude v (only needed if v has at least one neighbor in rest)
-            if rest & c_adj[v]:
-                v2 = solve_mask(rest)
-                res = v1 if v1 >= v2 else v2
-            else:
-                res = v1
-            memo[avail] = res
-            return res
-
-        best_total += solve_mask((1 << cm) - 1)
+        order, ew = _min_fill_order(cm, c_adj)
+        if ew <= 14:
+            best_total += _exact_mwis_ve_component(cm, cw, c_adj, order)
+        else:
+            best_total += _exact_mwis_bnb_component(cm, cw, c_adj)
     return best_total
 
 
@@ -585,8 +773,8 @@ def solve_mis_master(
             "cert_int": int(cert_int),
             "cert_frac": cert_frac,
         }
-        # Self-verify cliques, odd cycles, coverage, and arithmetic immediately (exact TW replay optional for speed)
-        verify_mis_dual_certificate(n, adj, certificate, verify_tw_exact=False)
+        # Independently replay the entire integer dual certificate (including exact integer VE on TW subgraphs)
+        verify_mis_dual_certificate(n, adj, certificate, verify_tw_exact=True)
     finally:
         lib.graph_destroy(ctx)
 

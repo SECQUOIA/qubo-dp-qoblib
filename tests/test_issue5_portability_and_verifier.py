@@ -27,16 +27,21 @@ class TestIssue5PortabilityAndHygiene(unittest.TestCase):
             REPO_ROOT / "src",
             REPO_ROOT / "Makefile",
             REPO_ROOT / "README.md",
+            REPO_ROOT / "REPORT.md",
             REPO_ROOT / "pyproject.toml",
             REPO_ROOT / "Project.toml",
             REPO_ROOT / "qoblib-submission",
+            REPO_ROOT / "paper-integration",
+            REPO_ROOT / "tests",
+            REPO_ROOT / "witnesses",
+            REPO_ROOT / "results",
         ]
-        forbidden = re.compile(r"/home/bernalde|d0e3815c")
+        forbidden = re.compile("/home/" + "bernalde|" + "d0e3815" + "c")
         hits = []
         for root in scan_roots:
             paths = [root] if root.is_file() else [p for p in root.rglob("*") if p.is_file()]
             for p in paths:
-                if p.suffix in {".gz", ".so", ".pyc"} or "__pycache__" in p.parts:
+                if p.suffix in {".gz", ".so", ".pyc", ".pdf", ".png"} or "__pycache__" in p.parts:
                     continue
                 txt = p.read_text(encoding="utf-8", errors="ignore")
                 for lineno, ln in enumerate(txt.splitlines(), start=1):
@@ -56,16 +61,26 @@ class TestIssue5PortabilityAndHygiene(unittest.TestCase):
             "certify_a050_8",
             "build_qoblib_witnesses",
         ]
+        extra_py_scripts = [
+            REPO_ROOT / "paper-integration" / "generate_dp_synergy_latex.py",
+            REPO_ROOT / "qoblib-submission" / "generate_qoblib_submission.py",
+        ]
         with tempfile.TemporaryDirectory() as td:
             env = {k: v for k, v in os.environ.items() if k not in ("QOBLIB_DIR", "TWDP_LIB", "QUBOLIB_H5_PATH")}
             env["TWDP_LIB"] = str(Path(td) / "nonexistent_libtwdp.so")
-            code = (
-                "import importlib, sys; "
-                f"sys.path.insert(0, {str(SRC_PY)!r}); "
-                f"mods = {modules!r}; "
-                "[importlib.import_module(m) for m in mods]; "
-                "print('IMPORT_OK', len(mods))"
-            )
+            code = "\n".join([
+                "import importlib, importlib.util, sys",
+                f"sys.path.insert(0, {str(SRC_PY)!r})",
+                f"mods = {modules!r}",
+                "for m in mods:",
+                "    importlib.import_module(m)",
+                f"extra = {[str(p) for p in extra_py_scripts]!r}",
+                "for i, p in enumerate(extra):",
+                "    spec = importlib.util.spec_from_file_location(f'_extra_{i}', p)",
+                "    mod = importlib.util.module_from_spec(spec)",
+                "    spec.loader.exec_module(mod)",
+                "print('IMPORT_OK', len(mods) + len(extra))",
+            ])
             proc = subprocess.run(
                 [sys.executable, "-O", "-c", code],
                 cwd=td,
@@ -74,9 +89,24 @@ class TestIssue5PortabilityAndHygiene(unittest.TestCase):
                 capture_output=True,
                 check=True,
             )
-            self.assertIn(f"IMPORT_OK {len(modules)}", proc.stdout)
+            self.assertIn(f"IMPORT_OK {len(modules) + len(extra_py_scripts)}", proc.stdout)
             # No files or directories should be created in cwd on import
             self.assertEqual(list(Path(td).iterdir()), [])
+
+        # Every Julia driver must guard top-level main() behind abspath(PROGRAM_FILE) == @__FILE__
+        jl_files = sorted((REPO_ROOT / "src" / "julia").glob("*.jl"))
+        self.assertGreaterEqual(len(jl_files), 3)
+        for jl_p in jl_files:
+            txt = jl_p.read_text(encoding="utf-8")
+            self.assertIn(
+                "abspath(PROGRAM_FILE) == @__FILE__",
+                txt,
+                f"{jl_p.relative_to(REPO_ROOT)} missing top-level PROGRAM_FILE guard",
+            )
+            self.assertIsNone(
+                re.search(r"^main\s*\(\)\s*$", txt, flags=re.MULTILINE),
+                f"{jl_p.relative_to(REPO_ROOT)} calls bare top-level main()",
+            )
 
     def test_dependency_manifests_parse_cleanly(self):
         py_cfg = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
@@ -84,10 +114,13 @@ class TestIssue5PortabilityAndHygiene(unittest.TestCase):
         for req in ("numpy", "scipy", "highspy"):
             self.assertTrue(any(d.startswith(req) for d in deps), f"Missing {req} in pyproject.toml")
         self.assertIn("h5", py_cfg["project"]["optional-dependencies"])
+        self.assertEqual(py_cfg.get("tool", {}).get("setuptools", {}).get("packages"), [])
 
         jl_cfg = tomllib.loads((REPO_ROOT / "Project.toml").read_text(encoding="utf-8"))
         for pkg in ("HDF5", "JSON", "Printf", "QUBOTools", "QUBOPreprocessing"):
             self.assertIn(pkg, jl_cfg["deps"], f"Missing {pkg} in Project.toml")
+        self.assertEqual(jl_cfg["compat"]["QUBOPreprocessing"], "0.2.0")
+        self.assertEqual(jl_cfg["compat"]["QUBOTools"], "0.16.4")
 
     def test_makefile_clean_preserves_custom_build_subdirs(self):
         makefile_txt = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
@@ -232,6 +265,59 @@ class TestIssue5WitnessLabelsAndVerifier(unittest.TestCase):
         # x=[1, 0] -> s=[+1, -1]; spin self-loop (1,1)=2 adds +2*s1^2=+2; 1 + 3*(+1) + 2 + (-4)*(+1)*(-1) = 10
         self.assertEqual(vw.eval_h5_native_exact(fake_h5_spin, 2, [1, 0]), Fraction(10))
 
+        # Unsupported domain and out-of-range HDF5 indices must raise ValueError
+        bad_dom = {
+            "instances/3/model/form": {
+                **fake_h5_bool["instances/1/model/form"],
+                "domain": FakeScalar(b"ising"),
+            }
+        }
+        with self.assertRaisesRegex(ValueError, "unsupported domain"):
+            vw.eval_h5_native_exact(bad_dom, 3, [1, 0])
+
+        bad_lin_idx = {
+            "instances/4/model/form": {
+                **fake_h5_bool["instances/1/model/form"],
+                "linear/i": FakeArr([0, 2]),
+            }
+        }
+        with self.assertRaisesRegex(ValueError, "out-of-range linear index"):
+            vw.eval_h5_native_exact(bad_lin_idx, 4, [1, 0])
+
+        bad_quad_idx = {
+            "instances/5/model/form": {
+                **fake_h5_bool["instances/1/model/form"],
+                "quadratic/j": FakeArr([1, 3]),
+            }
+        }
+        with self.assertRaisesRegex(ValueError, "out-of-range quadratic indices"):
+            vw.eval_h5_native_exact(bad_quad_idx, 5, [1, 0])
+
+        # Verify resolve_qs_path in both decimal <-> scientific directions, plus verify_qs_sol / verify_gph_sol
+        import lzma
+        with tempfile.TemporaryDirectory() as td:
+            sci_qs = Path(td) / "a010_t10_orig_b004_l1e-4.qs.xz"
+            with lzma.open(sci_qs, "wt", encoding="utf-8") as f:
+                f.write("# ObjectiveOffset 10\n2 3\n1 1 -3\n2 2 2\n1 2 -1\n")
+            dec_qs = Path(td) / "a010_t10_orig_b004_l0.0005.qs.xz"
+            with lzma.open(dec_qs, "wt", encoding="utf-8") as f:
+                f.write("# ObjectiveOffset 0\n2 1\n1 1 5\n")
+            self.assertEqual(vw.resolve_qs_path(td, "a010_t10_orig_b004_l0.0001.qs.xz"), str(sci_qs))
+            self.assertEqual(vw.resolve_qs_path(td, "a010_t10_orig_b004_l5e-4.qs.xz"), str(dec_qs))
+
+            sol_ok = Path(td) / "ok.sol"
+            sol_ok.write_text("x#1 1\nx#2 1\n", encoding="utf-8")
+            # 10 + (-3) + 2 + 2*(-1) = 7
+            self.assertEqual(vw.verify_qs_sol(str(sci_qs), str(sol_ok)), 7)
+
+            gph_p = Path(td) / "g.gph"
+            gph_p.write_text("p edge 2 1\ne 1 2\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "edge conflict"):
+                vw.verify_gph_sol(str(gph_p), str(sol_ok))
+            sol_mis = Path(td) / "mis.sol"
+            sol_mis.write_text("x#1 1\nx#2 0\n", encoding="utf-8")
+            self.assertEqual(vw.verify_gph_sol(str(gph_p), str(sol_mis)), 1)
+
         # CLI archive-integrity check under -O must print honest scope labels and NEVER claim "1619 new proofs verified"
         proc = subprocess.run(
             [sys.executable, "-O", str(SRC_PY / "verify_witnesses.py"), "--repo-root", str(REPO_ROOT)],
@@ -273,11 +359,16 @@ class TestIssue5ProvenanceResumeMISAndPatch(unittest.TestCase):
             run_dir = Path(td) / "run"
             run_dir.mkdir()
 
+            h5_p = Path(td) / "archive.h5"
+            h5_p.write_bytes(b"h5-v1")
             cfg1 = launcher.build_run_config(
                 dp_bin=str(bin_p), worker_jl=str(jl_p),
                 prep_budget="5.0", ve_max_w="22", pruned_max_fw="48",
                 wmb_wb="10", max_states="500000", dp_tl="6.0", save_witness="1",
+                h5_path=str(h5_p),
             )
+            self.assertIn("h5_size_bytes", cfg1)
+            self.assertIn("project_toml_sha256", cfg1)
             # Legacy prior records without config file must be refused unless forced
             with self.assertRaisesRegex(RuntimeError, "provenance metadata"):
                 launcher.validate_or_write_resume_config(run_dir, cfg1, has_prior_records=True, force_resume=False)
@@ -286,12 +377,13 @@ class TestIssue5ProvenanceResumeMISAndPatch(unittest.TestCase):
             launcher.validate_or_write_resume_config(run_dir, cfg1, has_prior_records=False)
             launcher.validate_or_write_resume_config(run_dir, cfg1, has_prior_records=True)
 
-            # Mutated binary or changed hyperparameter must fail unless forced
+            # Mutated binary or changed h5 archive size must fail unless forced
             bin_p.write_bytes(b"binary-v2")
             cfg2 = launcher.build_run_config(
                 dp_bin=str(bin_p), worker_jl=str(jl_p),
                 prep_budget="5.0", ve_max_w="22", pruned_max_fw="48",
                 wmb_wb="10", max_states="500000", dp_tl="6.0", save_witness="1",
+                h5_path=str(h5_p),
             )
             with self.assertRaisesRegex(RuntimeError, "dp_bin_sha256"):
                 launcher.validate_or_write_resume_config(run_dir, cfg2, has_prior_records=True, force_resume=False)
@@ -303,9 +395,11 @@ class TestIssue5ProvenanceResumeMISAndPatch(unittest.TestCase):
         mis_json = json.loads((REPO_ROOT / "results" / "mis_open11_certified_lp.json").read_text(encoding="utf-8"))
         self.assertNotIn("W<=12", mis_json["method"])
         self.assertIn("W in {8, 10}", mis_json["method"])
+        report_txt = (REPO_ROOT / "REPORT.md").read_text(encoding="utf-8")
+        self.assertNotIn(r"W \le 12", report_txt)
+        self.assertIn(r"W \in \{8, 10\}", report_txt)
 
         # Synthetic 5-cycle + isolated triangle (alpha = 2 + 1 = 3):
-        # 5-cycle {0,1,2,3,4} (odd cycle bound 2) + triangle {5,6,7} (TW subgraph exact MWIS = 100000)
         adj = [
             {1, 4}, {0, 2}, {1, 3}, {2, 4}, {3, 0},
             {6, 7}, {5, 7}, {5, 6},
@@ -322,6 +416,36 @@ class TestIssue5ProvenanceResumeMISAndPatch(unittest.TestCase):
             "cert_int": 3,
         }
         self.assertEqual(mis.verify_mis_dual_certificate(8, adj, cert, verify_tw_exact=True), 3)
+
+        # Adversarial 90-vertex path (nv=90, treewidth=1 <= W_tw=10) with high-weight non-adjacent vertices:
+        # exact VE must solve this in milliseconds without exponential 2^30 blowup.
+        n_path = 90
+        p_adj = [set() for _ in range(n_path)]
+        for i in range(n_path - 1):
+            p_adj[i].add(i + 1)
+            p_adj[i + 1].add(i)
+        p_weights = [1] * n_path
+        for k in range(30):
+            p_weights[3 * k + 1] = 100 - k
+        # Exact linear DP reference on the path
+        dp0, dp1 = 0, p_weights[0]
+        for i in range(1, n_path):
+            dp0, dp1 = max(dp0, dp1), dp0 + p_weights[i]
+        expected_path_mwis = max(dp0, dp1)
+        got_path_mwis = mis.exact_mwis_branch_and_bound(list(range(n_path)), p_adj, p_weights)
+        self.assertEqual(got_path_mwis, expected_path_mwis)
+
+        path_cert = {
+            "n": n_path,
+            "D": 1,
+            "cliques": [],
+            "odd_cycles": [],
+            "tw_subgraphs": [{"verts": list(range(n_path)), "mu": p_weights, "val_int": expected_path_mwis}],
+            "deficits": [0] * n_path,
+            "cert_num": expected_path_mwis,
+            "cert_int": expected_path_mwis,
+        }
+        self.assertEqual(mis.verify_mis_dual_certificate(n_path, p_adj, path_cert, verify_tw_exact=True), expected_path_mwis)
 
         # Under-claimed TW subgraph bound must be rejected
         bad_tw = json.loads(json.dumps(cert))
@@ -345,33 +469,109 @@ class TestIssue5ProvenanceResumeMISAndPatch(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Non-edge"):
             mis.verify_mis_dual_certificate(8, adj, bad_clq, verify_tw_exact=True)
 
-    def test_qoblib_manifest_summary_parity(self):
+        # Missing odd-cycle edge, negative multiplier, coverage deficit violation, and cert_num mismatch
+        bad_odd = json.loads(json.dumps(cert))
+        bad_odd["odd_cycles"][0]["verts"] = [0, 2, 1, 3, 4]
+        with self.assertRaisesRegex(ValueError, "Missing odd-cycle edge"):
+            mis.verify_mis_dual_certificate(8, adj, bad_odd, verify_tw_exact=True)
+
+        bad_neg = json.loads(json.dumps(cert))
+        bad_neg["odd_cycles"][0]["y"] = -1
+        with self.assertRaisesRegex(ValueError, "Negative"):
+            mis.verify_mis_dual_certificate(8, adj, bad_neg, verify_tw_exact=True)
+
+        bad_cov = json.loads(json.dumps(cert))
+        bad_cov["odd_cycles"][0]["y"] = D - 1
+        bad_cov["cert_num"] = 2 * (D - 1) + D
+        bad_cov["cert_int"] = bad_cov["cert_num"] // D
+        with self.assertRaisesRegex(ValueError, "Dual feasibility violated"):
+            mis.verify_mis_dual_certificate(8, adj, bad_cov, verify_tw_exact=True)
+
+        bad_num = json.loads(json.dumps(cert))
+        bad_num["cert_num"] += 1
+        with self.assertRaisesRegex(ValueError, "cert_num mismatch"):
+            mis.verify_mis_dual_certificate(8, adj, bad_num, verify_tw_exact=True)
+
+    def test_qoblib_baseline_loader_and_manifest_summary_parity(self):
         import build_qoblib_witnesses as bq
+        import sweep_a050_all48 as sw48
+
+        # Synthetic live QOBLIB fixture with po_-prefixed rows AND diverging live_status vs MIP_Schicker status
+        with tempfile.TemporaryDirectory() as td:
+            sol_readme = Path(td) / "06-portfolio" / "solutions" / "README.md"
+            sol_readme.parent.mkdir(parents=True)
+            sol_readme.write_text(
+                "| Instance | Best Known | Status | Source | Date |\n"
+                "| :------- | ---------: | :----- | :----- | :--- |\n"
+                "| po_a050_t10_orig_b020_l1e-6 | -499339 | best known | reference | - |\n"
+                "| a050_t10_orig_b020_l1e-5 | -478956 | best known | reference | - |\n"
+                "| a010_t10_orig_b004_l0 | -110541 | optimal | reference | - |\n",
+                encoding="utf-8",
+            )
+            sub_dir = Path(td) / "06-portfolio" / "submissions" / "20250819_MIP_Schicker" / "g1" / "r1"
+            sub_dir.mkdir(parents=True)
+            (sub_dir / "batch_summary.csv").write_text(
+                "Problem,Best Objective Value,Optimality Bound,Total Runtime,# Successful Runs\n"
+                "po_a050_t10_orig_b020_l1e-6,-499339,-499388.0,8.57,1\n"
+                "po_a050_t10_orig_b020_l1e-5,-478956,-486617.2,3600.0,0\n"
+                "po_a010_t10_orig_b004_l0,-110541,-110541.0,1.2,1\n",
+                encoding="utf-8",
+            )
+            bqp_loaded, gur_loaded = bq.load_qoblib_portfolio_baselines(td)
+            self.assertEqual(bqp_loaded["a050_t10_orig_b020_l1e-06"]["live_status"], "best known")
+            self.assertEqual(bqp_loaded["a050_t10_orig_b020_l1e-06"]["bqp_status"], "OPTIMAL")
+            self.assertEqual(bqp_loaded["a050_t10_orig_b020_l1e-05"]["bqp_status"], "TIME_LIMIT")
+            self.assertEqual(bqp_loaded["a010_t10_orig_b004_l0.0"]["live_status"], "optimal")
+            self.assertEqual(bqp_loaded["a010_t10_orig_b004_l0.0"]["bqp_status"], "OPTIMAL")
+            self.assertEqual(len(gur_loaded), 3)
+
+            sw_bqp, _, sw_gur = sw48.load_portfolio_baselines(td)
+            self.assertEqual(sw_bqp[(50, 10, "orig", 20, 1e-6)], (-499339, "OPTIMAL"))
+            self.assertEqual(sw_bqp[(50, 10, "orig", 20, 1e-5)], (-478956, "TIME_LIMIT"))
+            self.assertIn((50, 10, "orig", 20, 1e-6), sw_gur)
+            self.assertIn((50, 10, "orig", 20, 1e-5), sw_gur)
 
         manifest = json.loads((REPO_ROOT / "witnesses/qoblib/qoblib_witness_manifest.json").read_text(encoding="utf-8"))
-        # Build synthetic bqp map matching manifest statuses to verify summary key parity
+        # Construct bqp map with exact 22 proved instances marked "optimal" in live QOBLIB
         bqp = {}
+        opt_marked = 0
         for r in manifest["portfolio_a010"] + manifest["portfolio_a050"]:
-            bqp[r["instance"]] = {"live_status": "best known"}
+            if r["proved_optimal"] and opt_marked < manifest["summary"]["portfolio_live_solutions_optimal"]:
+                bqp[r["instance"]] = {"live_status": "optimal"}
+                opt_marked += 1
+            else:
+                bqp[r["instance"]] = {"live_status": "best known"}
         computed = bq.compute_manifest_summary(
             manifest["portfolio_a010"], manifest["portfolio_a050"], manifest["independentset_exact"], bqp
         )
-        self.assertEqual(set(computed.keys()), set(manifest["summary"].keys()))
-        for k in (
-            "portfolio_total",
-            "portfolio_a010_proved",
-            "portfolio_a050_proved",
-            "portfolio_total_newly_closed",
-            "independentset_exact_proved",
-            "portfolio_a010_infeas_margin_min",
-            "portfolio_a050_infeas_margin_min",
-        ):
-            self.assertEqual(computed[k], manifest["summary"][k], f"Summary mismatch on {k}")
+        self.assertEqual(len(computed), 14)
+        self.assertEqual(computed, manifest["summary"])
+
+    def test_latex_generator_recomputes_from_archived_jsonl_gz(self):
+        import importlib.util
+
+        gen_path = REPO_ROOT / "paper-integration" / "generate_dp_synergy_latex.py"
+        spec = importlib.util.spec_from_file_location("gen_dp_synergy_latex", str(gen_path))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        recomputed = mod.compute_metrics_from_sweep(
+            str(REPO_ROOT / "results" / "qubolib_dp_sweep_raw.jsonl.gz"),
+            str(REPO_ROOT / "results" / "qubolib_dp_sweep_cohort_ids.tsv"),
+        )
+        frozen = json.loads((REPO_ROOT / "results" / "dp_synergy_computed_metrics.json").read_text(encoding="utf-8"))
+        self.assertEqual(recomputed["source_sweep_n"], frozen["source_sweep_n"])
+        self.assertEqual(recomputed["na_reduced"], frozen["na_reduced"])
+        self.assertEqual(recomputed["hub_fixed_raw_total"], frozen["hub_fixed_raw_total"])
+        self.assertEqual(recomputed["wk_beats_str"], frozen["wk_beats_str"])
+        self.assertEqual(recomputed["strata"]["all"]["N"], frozen["strata"]["all"]["N"])
 
     def test_discopt_patch_hunks_and_fixes(self):
         patch_txt = (REPO_ROOT / "src/patches/discopt_boolean_levels_wmb_prune.patch").read_text(encoding="utf-8")
         self.assertIn("594f7935e85dcebd5b03cb6d29e9d524c7730833", patch_txt)
-        self.assertIn("pruned_memory = max_states * 64 + (1 << (w_b + 1)) * 16 + 2**26", patch_txt)
+        self.assertIn("w_b > 20 || max_states == 0", patch_txt)
+        self.assertIn("if lb0 > incumbent {", patch_txt)
+        self.assertIn("MAX_HISTORY_ENTRIES", patch_txt)
+        self.assertIn("pruned_memory = max_states * 64 + n * (1 << min(w_b, 20)) * 8 + 2**29 + 2**26", patch_txt)
         self.assertIn("math.nextafter(bnd_f, -math.inf)", patch_txt)
         self.assertIn("math.nextafter(bnd_f, math.inf)", patch_txt)
         self.assertIn("bound_valid=bound_is_valid", patch_txt)

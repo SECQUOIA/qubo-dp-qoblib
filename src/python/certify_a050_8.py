@@ -13,7 +13,7 @@ import sweep_a050_all48 as sw
 
 # Monkey-tighten mip_abs_gap in a clean wrapper that certifies LB > UB - 0.25 (at least 0.75-unit margin above UB - 1!)
 def certify_one(rel, qob_obj, gur_lb, tlim=120.0, qoblib_dir=None):
-    # Read source and modify solve_one logic with mip_abs_gap=0.20 and exact ceiling check at -0.25!
+    # Read source and modify solve_one logic with mip_abs_gap=0.15 and exact ceiling check at -0.25!
     import lzma
     from scipy.linalg import eigvalsh
     qoblib_root = qoblib_dir or sw.QOBLIB or os.environ.get("QOBLIB_DIR", "")

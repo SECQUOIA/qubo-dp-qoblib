@@ -290,7 +290,7 @@ def build_packages(
                 "verified_obj_str": chosen["obj_verified_str"],
                 "mode": chosen["mode"],
                 "status": chosen["status"],
-                "exact_int_cert": chosen["exact_int"],
+                "exact_int_cert": (cert_tier == "exact_integer_proof"),
                 "certification_tier": cert_tier,
             })
             imp_fam_counts[(col, fam)] += 1
@@ -316,9 +316,10 @@ def build_packages(
             col_counts[col] += 1
 
     proofs_gz = os.path.join(qubo_dir, "qubolib_1619_new_proofs.jsonl.gz")
-    with gzip.GzipFile(filename="", mode="wb", fileobj=open(proofs_gz, "wb"), compresslevel=9, mtime=0) as gz:
-        for rec in new_proofs:
-            gz.write((json.dumps(rec) + "\n").encode("utf-8"))
+    with open(proofs_gz, "wb") as raw_f:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_f, compresslevel=9, mtime=0) as gz:
+            for rec in new_proofs:
+                gz.write((json.dumps(rec) + "\n").encode("utf-8"))
 
     imp_csv = os.path.join(qubo_dir, "qubolib_219_incumbent_improvements.csv")
     with open(imp_csv, "w", newline="", encoding="utf-8") as f:

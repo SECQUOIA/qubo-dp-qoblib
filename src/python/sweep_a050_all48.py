@@ -39,6 +39,34 @@ def resolve_portfolio_qs_path(qoblib_root: str, rel: str) -> str:
 
 def load_portfolio_baselines(qoblib_root: str):
     """Load BKV/status from QOBLIB 06-portfolio/solutions/README.md (55384509a6) and 20250819_MIP_Schicker."""
+    gur = {}
+    gur_status = {}
+    for sub in ("20250819_MIP_Schicker", "20250819_Gurobi_Schicker"):
+        for c in sorted(glob.glob(os.path.join(qoblib_root, f"06-portfolio/submissions/{sub}/*/*/*_summary.csv"))):
+            with open(c, newline="", encoding="utf-8") as f:
+                for r in csv.DictReader(f):
+                    prob = r["Problem"].strip()
+                    if prob.startswith("po_"):
+                        prob = prob[3:]
+                    m_p = re.match(r"^a(\d+)_t(\d+)_(orig|s\d+)_b(\d+)_l(.+)$", prob)
+                    if not m_p:
+                        continue
+                    a_i, t_i, s_raw, b_i, l_raw = (
+                        int(m_p.group(1)),
+                        int(m_p.group(2)),
+                        m_p.group(3),
+                        int(m_p.group(4)),
+                        float(m_p.group(5)),
+                    )
+                    s_key = "orig" if s_raw == "orig" else f"{int(s_raw[1:])}.0"
+                    key = (a_i, t_i, s_key, b_i, l_raw)
+                    succ = int(float(r.get("# Successful Runs", 0) or 0))
+                    gur_status[key] = "OPTIMAL" if succ > 0 else "TIME_LIMIT"
+                    if a_i == 50:
+                        gur[key] = float(r["Optimality Bound"])
+        if gur or gur_status:
+            break
+
     bqp = {}
     uqo = {}
     live_readme = os.path.join(qoblib_root, "06-portfolio/solutions/README.md")
@@ -51,13 +79,14 @@ def load_portfolio_baselines(qoblib_root: str):
                 p = [x.strip() for x in line.strip().strip("|").split("|")]
                 if len(p) < 3:
                     continue
-                m = re.match(r"^a(\d+)_t(\d+)_(orig|s\d+)_b(\d+)_l(.+)$", p[0])
+                m = re.match(r"^(?:po_)?a(\d+)_t(\d+)_(orig|s\d+)_b(\d+)_l(.+)$", p[0])
                 if not m:
                     continue
                 a_i, t_i, s_raw, b_i, l_raw = int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4)), float(m.group(5))
                 s_key = "orig" if s_raw == "orig" else f"{int(s_raw[1:])}.0"
-                st = "OPTIMAL" if p[2].lower() == "optimal" else "BEST_KNOWN"
-                bqp[(a_i, t_i, s_key, b_i, l_raw)] = (int(round(float(p[1]))), st)
+                key = (a_i, t_i, s_key, b_i, l_raw)
+                st = gur_status.get(key, "OPTIMAL" if p[2].lower() == "optimal" else "TIME_LIMIT")
+                bqp[key] = (int(round(float(p[1]))), st)
     elif os.path.isfile(legacy_bqp):
         with open(legacy_bqp, encoding="utf-8") as f:
             for line in f:
@@ -76,20 +105,6 @@ def load_portfolio_baselines(qoblib_root: str):
                 if len(p) >= 6:
                     uqo[(int(p[0]), int(p[1]), p[2], int(p[3]), float(p[4]))] = int(p[5])
 
-    gur = {}
-    for sub in ("20250819_MIP_Schicker", "20250819_Gurobi_Schicker"):
-        for c in glob.glob(os.path.join(qoblib_root, f"06-portfolio/submissions/{sub}/*/*/*_summary.csv")):
-            with open(c, encoding="utf-8") as f:
-                r = next(csv.DictReader(f))
-            prob = r["Problem"].strip()
-            if prob.startswith("po_"):
-                prob = prob[3:]
-            if prob.startswith("a050_"):
-                ps = prob.split("_")
-                s = "orig" if ps[2] == "orig" else f"{int(ps[2][1:])}.0"
-                gur[(50, int(ps[1][1:]), s, int(ps[3][1:]), float(ps[4][1:]))] = float(r["Optimality Bound"])
-        if gur:
-            break
     return bqp, uqo, gur
 
 

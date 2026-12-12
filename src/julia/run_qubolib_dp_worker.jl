@@ -298,18 +298,18 @@ function warm_preprocessing()
     end
 end
 
-function main()
-    h5_path = ARGS[1]
-    dp_bin = ARGS[2]
-    ids_file = ARGS[3]
-    out_jsonl = ARGS[4]
-    prep_budget_s = parse(Float64, ARGS[5])
-    ve_max_w = parse(Int, ARGS[6])
-    pruned_max_fw = parse(Int, ARGS[7])
-    wmb_wb = parse(Int, ARGS[8])
-    max_states = parse(Int, ARGS[9])
-    dp_time_limit_s = parse(Float64, ARGS[10])
-    save_witness = length(ARGS) >= 11 && ARGS[11] == "1"
+function main(args::Vector{String} = ARGS)
+    h5_path = args[1]
+    dp_bin = args[2]
+    ids_file = args[3]
+    out_jsonl = args[4]
+    prep_budget_s = parse(Float64, args[5])
+    ve_max_w = parse(Int, args[6])
+    pruned_max_fw = parse(Int, args[7])
+    wmb_wb = parse(Int, args[8])
+    max_states = parse(Int, args[9])
+    dp_time_limit_s = parse(Float64, args[10])
+    save_witness = length(args) >= 11 && args[11] == "1"
 
     ids = Int[]
     open(ids_file, "r") do io
@@ -448,4 +448,6 @@ function main()
     close(proc)
 end
 
-main()
+if abspath(PROGRAM_FILE) == @__FILE__
+    main()
+end

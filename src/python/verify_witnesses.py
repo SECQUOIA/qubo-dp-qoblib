@@ -176,6 +176,8 @@ def eval_h5_native_exact(h5_file, instance_id: int, x_bits: list[int]) -> Fracti
         raise ValueError(f"HDF5 instance {instance_id}: witness length {len(x_bits)} != dimension {n}")
     raw_dom = fg["domain"][()]
     domain = raw_dom.decode("utf-8") if isinstance(raw_dom, (bytes, bytearray)) else str(raw_dom)
+    if domain not in ("bool", "spin"):
+        raise ValueError(f"HDF5 instance {instance_id}: unsupported domain {domain!r}")
     scale_raw = float(fg["scale"][()])
     offset_raw = float(fg["offset"][()])
     if not (math.isfinite(scale_raw) and math.isfinite(offset_raw)):
@@ -187,26 +189,45 @@ def eval_h5_native_exact(h5_file, instance_id: int, x_bits: list[int]) -> Fracti
 
     li = fg["linear/i"][:]
     lv = fg["linear/v"][:]
+    if len(li) != len(lv):
+        raise ValueError(f"HDF5 instance {instance_id}: linear/i length {len(li)} != linear/v length {len(lv)}")
     for idx_1, val in zip(li, lv):
-        zv = z[int(idx_1) - 1]
+        idx = int(idx_1) - 1
+        if not (0 <= idx < n):
+            raise ValueError(f"HDF5 instance {instance_id}: out-of-range linear index {int(idx_1)} (n={n})")
+        val_f = float(val)
+        if not math.isfinite(val_f):
+            raise ValueError(f"HDF5 instance {instance_id}: non-finite linear value at {int(idx_1)}")
+        zv = z[idx]
         if zv:
-            acc += Fraction(float(val)) * zv
+            acc += Fraction(val_f) * zv
 
     qi = fg["quadratic/i"][:]
     qj = fg["quadratic/j"][:]
     qv = fg["quadratic/v"][:]
+    if not (len(qi) == len(qj) == len(qv)):
+        raise ValueError(
+            f"HDF5 instance {instance_id}: quadratic array lengths mismatch ({len(qi)}, {len(qj)}, {len(qv)})"
+        )
     for u_1, v_1, val in zip(qi, qj, qv):
         u = int(u_1) - 1
         v = int(v_1) - 1
+        if not (0 <= u < n and 0 <= v < n):
+            raise ValueError(
+                f"HDF5 instance {instance_id}: out-of-range quadratic indices ({int(u_1)}, {int(v_1)}) (n={n})"
+            )
+        val_f = float(val)
+        if not math.isfinite(val_f):
+            raise ValueError(f"HDF5 instance {instance_id}: non-finite quadratic value at ({int(u_1)}, {int(v_1)})")
         if u == v:
             if domain == "spin":
-                acc += Fraction(float(val))
+                acc += Fraction(val_f)
             elif z[u]:
-                acc += Fraction(float(val))
+                acc += Fraction(val_f)
         else:
             prod = z[u] * z[v]
             if prod:
-                acc += Fraction(float(val)) * prod
+                acc += Fraction(val_f) * prod
 
     return scale * acc
 
@@ -215,7 +236,7 @@ def resolve_qs_path(qs_root: str, rel_qs: str) -> str:
     p = os.path.join(qs_root, rel_qs)
     if os.path.isfile(p):
         return p
-    # Live ZIB-AOPT/QOBLIB main (55384509a6) uses scientific lambda tokens
+    # Live ZIB-AOPT/QOBLIB main (55384509a6) uses scientific lambda tokens; support both directions.
     repl = [
         ("_l0.000001.qs.xz", "_l1e-6.qs.xz"),
         ("_l0.00001.qs.xz", "_l1e-5.qs.xz"),
@@ -228,6 +249,10 @@ def resolve_qs_path(qs_root: str, rel_qs: str) -> str:
     for a, b in repl:
         if rel_qs.endswith(a):
             p2 = os.path.join(qs_root, rel_qs[: -len(a)] + b)
+            if os.path.isfile(p2):
+                return p2
+        elif rel_qs.endswith(b):
+            p2 = os.path.join(qs_root, rel_qs[: -len(b)] + a)
             if os.path.isfile(p2):
                 return p2
     raise FileNotFoundError(f"Could not locate {rel_qs} under {qs_root}")
@@ -326,6 +351,7 @@ def verify_repository_witnesses(repo_root: str, *, qoblib_dir: str | None = None
             "rounded_empty_residual": 0,
         }
         seen_ids: set[int] = set()
+        records_by_id: dict[int, dict] = {}
         with gzip.open(os.path.join(wdir, "qubolib/qubolib_1619_new_proofs.jsonl.gz"), "rt", encoding="utf-8") as gz:
             for lineno, line in enumerate(gz, start=1):
                 r = json.loads(line)
@@ -338,35 +364,44 @@ def verify_repository_witnesses(repo_root: str, *, qoblib_dir: str | None = None
                 is_res_ex = bool(r.get("residual_exact"))
                 status = str(r.get("status", ""))
                 if is_ex and is_res_ex:
+                    derived_tier = "exact_integer_proof"
                     tier_counts["exact_integer_proof"] += 1
                 elif status == "OPTIMAL_PREPROCESSED" and not is_res_ex:
+                    derived_tier = "rounded_empty_residual"
                     tier_counts["rounded_empty_residual"] += 1
                 elif not is_res_ex:
+                    derived_tier = "binary64_ve_rounded_residual"
                     tier_counts["binary64_ve_rounded_residual"] += 1
                 else:
+                    derived_tier = "binary64_ve_solver_status"
                     tier_counts["binary64_ve_exact_residual"] += 1
+                if r.get("certification_tier") and r["certification_tier"] != derived_tier:
+                    raise ValueError(
+                        f"QUBOLib id={iid}: certification_tier={r['certification_tier']!r} != derived {derived_tier!r}"
+                    )
 
+                expected_fr = parse_exact_rational(r.get("obj_verified_str"))
+                if expected_fr is None:
+                    raise ValueError(
+                        f"QUBOLib id={iid} ({r.get('name')}): missing or malformed exact obj_verified_str={r.get('obj_verified_str')!r}"
+                    )
                 if h5_handle is not None:
                     v_exact = eval_h5_native_exact(h5_handle, iid, x_vec)
-                    expected_fr = parse_exact_rational(r.get("obj_verified_str"))
-                    if is_ex and is_res_ex and expected_fr is not None:
-                        if v_exact != expected_fr:
-                            raise ValueError(
-                                f"QUBOLib exact primal mismatch on id={iid} ({r.get('name')}): {v_exact} != {expected_fr}"
-                            )
-                    else:
-                        exp_f = float(r["obj_verified"])
-                        v_f = float(v_exact)
-                        tol = 1e-9 * max(1.0, abs(exp_f))
-                        if abs(v_f - exp_f) > tol:
-                            raise ValueError(
-                                f"QUBOLib primal mismatch on id={iid} ({r.get('name')}): {v_f} != {exp_f}"
-                            )
+                    if v_exact != expected_fr:
+                        raise ValueError(
+                            f"QUBOLib exact primal mismatch on id={iid} ({r.get('name')}): {v_exact} != {expected_fr}"
+                        )
+                records_by_id[iid] = {
+                    "obj_verified_str": str(r["obj_verified_str"]),
+                    "certification_tier": derived_tier,
+                    "exact_int_cert": (derived_tier == "exact_integer_proof"),
+                    "sense": str(r["sense"]),
+                }
                 cnt += 1
         if cnt != 1619:
             raise ValueError(f"Expected 1619 QUBOLib witness records, got {cnt}")
 
-        # 4. Audit qubolib_219_incumbent_improvements.csv schema and tier labels
+        # 4. Audit qubolib_219_incumbent_improvements.csv schema, row cross-checks, and summary totals
         imp_csv = os.path.join(wdir, "qubolib/qubolib_219_incumbent_improvements.csv")
         with open(imp_csv, newline="", encoding="utf-8") as f:
             rdr = csv.DictReader(f)
@@ -379,6 +414,72 @@ def verify_repository_witnesses(repo_root: str, *, qoblib_dir: str | None = None
             imp_rows = list(rdr)
         if len(imp_rows) != 219:
             raise ValueError(f"Expected 219 incumbent improvement rows, got {len(imp_rows)}")
+        seen_imp_ids: set[int] = set()
+        imp_exact_cnt = 0
+        for row_idx, row in enumerate(imp_rows, start=2):
+            iid = int(row["instance_id"])
+            if iid in seen_imp_ids:
+                raise ValueError(f"Duplicate instance_id {iid} in qubolib_219_incumbent_improvements.csv:{row_idx}")
+            seen_imp_ids.add(iid)
+            rec_ref = records_by_id.get(iid)
+            if rec_ref is None:
+                raise ValueError(f"Incumbent improvement id={iid} missing from qubolib_1619_new_proofs.jsonl.gz")
+            if row["verified_obj_str"] != rec_ref["obj_verified_str"]:
+                raise ValueError(
+                    f"CSV verified_obj_str mismatch on id={iid}: {row['verified_obj_str']!r} != {rec_ref['obj_verified_str']!r}"
+                )
+            if row["certification_tier"] != rec_ref["certification_tier"]:
+                raise ValueError(
+                    f"CSV certification_tier mismatch on id={iid}: {row['certification_tier']!r} != {rec_ref['certification_tier']!r}"
+                )
+            if row["exact_int_cert"] not in ("True", "False"):
+                raise ValueError(f"Invalid exact_int_cert={row['exact_int_cert']!r} on id={iid}")
+            row_is_exact = row["exact_int_cert"] == "True"
+            if row_is_exact != rec_ref["exact_int_cert"]:
+                raise ValueError(f"CSV exact_int_cert mismatch on id={iid}: {row_is_exact} != {rec_ref['exact_int_cert']}")
+            if row_is_exact:
+                imp_exact_cnt += 1
+            sense = row["sense"]
+            if sense != rec_ref["sense"]:
+                raise ValueError(f"CSV sense mismatch on id={iid}: {sense!r} != {rec_ref['sense']!r}")
+            prev_best = float(row["qubolib_prev_best"])
+            ver_obj = float(row["verified_obj"])
+            if sense == "min":
+                if not (ver_obj < prev_best - 1e-6):
+                    raise ValueError(f"CSV id={iid} (min) is not a strict improvement: {ver_obj} vs {prev_best}")
+            elif sense == "max":
+                if not (ver_obj > prev_best + 1e-6):
+                    raise ValueError(f"CSV id={iid} (max) is not a strict improvement: {ver_obj} vs {prev_best}")
+            else:
+                raise ValueError(f"CSV id={iid}: invalid sense {sense!r}")
+
+        summary_json = os.path.join(wdir, "qubolib/qubolib_witness_summary.json")
+        if os.path.isfile(summary_json):
+            with open(summary_json, encoding="utf-8") as f:
+                qsum = json.load(f)
+            expected_summary = {
+                "total_new_solver_optimal_statuses": cnt,
+                "exact_integer_proofs_total": tier_counts["exact_integer_proof"],
+                "binary64_ve_statuses_non_arxiv": (
+                    tier_counts["binary64_ve_exact_residual"] + tier_counts["binary64_ve_rounded_residual"]
+                ),
+                "binary64_ve_exact_residual_non_arxiv": tier_counts["binary64_ve_exact_residual"],
+                "binary64_ve_rounded_residual_non_arxiv": tier_counts["binary64_ve_rounded_residual"],
+                "rounded_empty_residual_statuses_non_arxiv": tier_counts["rounded_empty_residual"],
+                "continuous_weight_statuses_non_arxiv": (
+                    tier_counts["binary64_ve_exact_residual"]
+                    + tier_counts["binary64_ve_rounded_residual"]
+                    + tier_counts["rounded_empty_residual"]
+                ),
+                "total_strict_incumbent_improvements": len(imp_rows),
+                "exact_integer_incumbent_improvements": imp_exact_cnt,
+                "continuous_weight_incumbent_improvements": len(imp_rows) - imp_exact_cnt,
+            }
+            for k, exp_v in expected_summary.items():
+                if qsum.get(k) != exp_v:
+                    raise ValueError(
+                        f"qubolib_witness_summary.json mismatch on {k!r}: {qsum.get(k)!r} != {exp_v!r}"
+                    )
 
         tier_str = (
             f"{tier_counts['exact_integer_proof']} exact-integer proofs, "

@@ -5,7 +5,7 @@ diff --git a/crates/discopt-core/src/boolean_levels.rs b/crates/discopt-core/src
 index f08969f..9d20f35 100644
 --- a/crates/discopt-core/src/boolean_levels.rs
 +++ b/crates/discopt-core/src/boolean_levels.rs
-@@ -438,6 +438,850 @@ pub fn solve(
+@@ -438,6 +438,860 @@ pub fn solve(
      })
  }
  
@@ -595,7 +595,7 @@ index f08969f..9d20f35 100644
 +) -> Option<PrunedSolution> {
 +    let began = Instant::now();
 +    let n = fields.len();
-+    if n < 2 || n > 40000 || edges.is_empty() || edges.len() > 40000 || !seconds.is_finite() || seconds <= 0.0 {
++    if n < 2 || n > 40000 || edges.is_empty() || edges.len() > 40000 || w_b > 20 || max_states == 0 || !seconds.is_finite() || seconds <= 0.0 {
 +        return None;
 +    }
 +    let mut graph = vec![Vec::new(); n];
@@ -654,8 +654,11 @@ index f08969f..9d20f35 100644
 +    if eval_spin_exact(fields, edges, &best_point) != incumbent {
 +        return None;
 +    }
-+    let mut best_lb = lb0.min(incumbent);
-+    if best_lb >= incumbent {
++    if lb0 > incumbent {
++        return None;
++    }
++    let mut best_lb = lb0;
++    if best_lb == incumbent {
 +        return Some(PrunedSolution {
 +            solved: true,
 +            lb: incumbent,
@@ -673,6 +676,8 @@ index f08969f..9d20f35 100644
 +    // Exact pruned sparse forward frontier DP!
 +    let mut states: Vec<(u64, i64)> = vec![(0u64, 0i64)];
 +    let mut history: Vec<(Vec<usize>, Vec<usize>, Vec<(usize, u64)>)> = Vec::with_capacity(n);
++    let mut history_entries: usize = 0;
++    const MAX_HISTORY_ENTRIES: usize = 32_000_000;
 +    let mut prev_active: Vec<usize> = Vec::new();
 +    let mut peak_states: u64 = 1;
 +    let mut interrupted = false;
@@ -796,6 +801,11 @@ index f08969f..9d20f35 100644
 +        }
 +        if (next_states.len() as u64) > peak_states {
 +            peak_states = next_states.len() as u64;
++        }
++        history_entries = history_entries.saturating_add(back_ptrs.len());
++        if history_entries > MAX_HISTORY_ENTRIES {
++            interrupted = true;
++            break;
 +        }
 +        history.push((kept.clone(), left, back_ptrs));
 +        states = next_states;
@@ -953,7 +963,7 @@ index aa05adb..409e0a5 100644
 +            max_states = int(os.environ.get("DISCOPT_BOOLEAN_LEVELS_MAX_STATES", "4000000"))
 +            if w_b < 0 or w_b > 20 or max_states <= 0:
 +                raise _Decline("invalid pruned parameters")
-+            pruned_memory = max_states * 64 + (1 << (w_b + 1)) * 16 + 2**26
++            pruned_memory = max_states * 64 + n * (1 << min(w_b, 20)) * 8 + 2**29 + 2**26
 +            if pruned_memory > 2**31:
 +                raise _Decline("resources")
          _metadata_bytes(

@@ -112,19 +112,28 @@ def read_raw_qs_xz(path: str):
 def verify_qs_sol_file(qs_xz_path: str, sol_path: str) -> tuple[int, int, int, int, int]:
     """Re-read .sol from disk and evaluate raw .qs.xz QUBO in exact Python int."""
     n, nnz_raw, offset, lin, quad, min_abs, max_abs = read_raw_qs_xz(qs_xz_path)
-    x = [None] * n
-    with open(sol_path, "r") as f:
-        for line in f:
+    x: list[int | None] = [None] * n
+    seen = 0
+    with open(sol_path, "r", encoding="utf-8") as f:
+        for lineno, line in enumerate(f, start=1):
             s = line.strip()
             if not s or s.startswith("#"):
                 continue
             toks = s.split()
-            assert len(toks) == 2 and toks[0].startswith("x#"), f"Bad sol line: {line!r}"
+            if len(toks) != 2 or not toks[0].startswith("x#"):
+                raise ValueError(f"Bad sol line at {sol_path}:{lineno}: {line!r}")
             idx = int(toks[0][2:]) - 1
+            if toks[1] not in ("0", "1"):
+                raise ValueError(f"Non-binary value at {sol_path}:{lineno}: {toks[1]!r}")
             val = int(toks[1])
-            assert 0 <= idx < n and val in (0, 1)
+            if not (0 <= idx < n):
+                raise ValueError(f"Out-of-range variable index x#{idx + 1} at {sol_path}:{lineno} (n={n})")
+            if x[idx] is not None:
+                raise ValueError(f"Duplicate variable x#{idx + 1} at {sol_path}:{lineno}")
             x[idx] = val
-    assert all(v is not None for v in x), f"Missing variables in {sol_path}"
+            seen += 1
+    if seen != n or any(v is None for v in x):
+        raise ValueError(f"Missing variables in {sol_path}: got {seen}/{n}")
     val = offset
     for i, c in lin.items():
         if x[i]:
@@ -204,8 +213,10 @@ def reconstruct_a050_sol_from_k(qs_xz_path: str, k_mat, sol_path: str) -> int:
                 x[blk[6 * a + 2 * m + par]] = 1
         yv = C_CASH - net_pos
         s2v = B_MAX - sum_k
-        assert 0 <= yv <= sum(w for _, w in y_slots)
-        assert 0 <= s2v <= sum(w for _, w in s2_slots)
+        if not (0 <= yv <= sum(w for _, w in y_slots)):
+            raise ValueError(f"Cash slack out of range at period {t}: yv={yv}")
+        if not (0 <= s2v <= sum(w for _, w in s2_slots)):
+            raise ValueError(f"Cardinality slack out of range at period {t}: s2v={s2v}")
         for s, w in y_slots:
             if yv & w:
                 x[blk[s]] = 1
@@ -223,8 +234,32 @@ def reconstruct_a050_sol_from_k(qs_xz_path: str, k_mat, sol_path: str) -> int:
 
 
 def load_qoblib_portfolio_baselines(qoblib_root: str | None = None):
-    """Load exact baseline best obj, status, and Gurobi optimality bound from QOBLIB (55384509a6)."""
+    """Load exact baseline best obj, status, and Gurobi optimality bound from QOBLIB (55384509a6).
+
+    Live QOBLIB 06-portfolio/solutions/README.md marks only 22/128 instances ``optimal``
+    (recorded in ``live_status``), whereas the 1-hour Gurobi 12.0.1 MIP baseline
+    ``20250819_MIP_Schicker`` terminated within its 1e-4 MIPGap on 42/128 instances
+    (``# Successful Runs > 0``: 26 a010 + 16 a050). Keep those two concepts distinct by
+    deriving ``bqp_status`` from ``20250819_MIP_Schicker`` when present and ``live_status``
+    from ``06-portfolio/solutions/README.md``.
+    """
     root = qoblib_root or QOBLIB
+    gur = {}
+    for sub in ("20250819_MIP_Schicker", "20250819_Gurobi_Schicker"):
+        for p in sorted(glob.glob(os.path.join(root, f"06-portfolio/submissions/{sub}/*/*/*_summary.csv"))):
+            with open(p, newline="", encoding="utf-8") as f:
+                for row in csv.DictReader(f):
+                    nm = normalize_portfolio_name(row["Problem"].strip())
+                    succ = int(float(row.get("# Successful Runs", 0) or 0))
+                    gur[nm] = {
+                        "gur_obj": float(row["Best Objective Value"]),
+                        "gur_lb": float(row["Optimality Bound"]),
+                        "gur_time": float(row["Total Runtime"]),
+                        "gur_successful_runs": succ,
+                    }
+        if gur:
+            break
+
     bqp = {}
     live_readme = os.path.join(root, "06-portfolio/solutions/README.md")
     legacy_bqp = os.path.join(root, "06-portfolio/solutions/bqp/README.md")
@@ -236,13 +271,17 @@ def load_qoblib_portfolio_baselines(qoblib_root: str | None = None):
                 parts = [p.strip() for p in line.strip().strip("|").split("|")]
                 if len(parts) < 3:
                     continue
-                if not re.match(r"^a\d+_t\d+_(?:orig|s\d+)_b\d+_l", parts[0]):
+                if not re.match(r"^(?:po_)?a\d+_t\d+_(?:orig|s\d+)_b\d+_l", parts[0]):
                     continue
                 name = normalize_portfolio_name(parts[0])
                 st_live = parts[2].lower()
+                if name in gur:
+                    bqp_status = "OPTIMAL" if gur[name]["gur_successful_runs"] > 0 else "TIME_LIMIT"
+                else:
+                    bqp_status = "OPTIMAL" if st_live == "optimal" else "TIME_LIMIT"
                 bqp[name] = {
                     "bqp_obj": int(round(float(parts[1]))),
-                    "bqp_status": "OPTIMAL" if st_live == "optimal" else "BEST_KNOWN",
+                    "bqp_status": bqp_status,
                     "live_status": st_live,
                 }
     elif os.path.isfile(legacy_bqp):
@@ -264,19 +303,6 @@ def load_qoblib_portfolio_baselines(qoblib_root: str | None = None):
     else:
         raise FileNotFoundError(f"Could not find 06-portfolio/solutions/README.md under {root}")
 
-    gur = {}
-    for sub in ("20250819_MIP_Schicker", "20250819_Gurobi_Schicker"):
-        for p in glob.glob(os.path.join(root, f"06-portfolio/submissions/{sub}/*/*/*_summary.csv")):
-            with open(p, newline="", encoding="utf-8") as f:
-                for row in csv.DictReader(f):
-                    nm = normalize_portfolio_name(row["Problem"].strip())
-                    gur[nm] = {
-                        "gur_obj": float(row["Best Objective Value"]),
-                        "gur_lb": float(row["Optimality Bound"]),
-                        "gur_time": float(row["Total Runtime"]),
-                    }
-        if gur:
-            break
     return bqp, gur
 
 
@@ -373,17 +399,21 @@ def build_a010(bqp, gur):
             np.fill_diagonal(H, d_blk)
             nonpen_lb_spec += min(0.0, float(eigvalsh(H)[0])) * bsz + float(np.sum(np.minimum(0.0, nl.astype(np.float64) - d_blk)))
         infeas_lb_spec = nonpen_lb_spec + P7
-        assert infeas_lb_spec > dp_opt + 5_000_000, f"Spectral infeas cert failed on {inst}: {infeas_lb_spec} vs {dp_opt}"
+        if not (infeas_lb_spec > dp_opt + 5_000_000):
+            raise ValueError(f"Spectral infeas cert failed on {inst}: {infeas_lb_spec} vs {dp_opt}")
 
         # Independent exact Python raw .qs.xz verification from disk!
         ver_val, _, _, _, _ = verify_qs_sol_file(fpath, sol_path)
-        assert ver_val == dp_opt, f"MISMATCH on {inst}: {ver_val} != {dp_opt}"
+        if ver_val != dp_opt:
+            raise ValueError(f"MISMATCH on {inst}: {ver_val} != {dp_opt}")
         b = bqp[inst]
         g = gur[inst]
         if b["bqp_status"] == "OPTIMAL":
-            assert ver_val == b["bqp_obj"], f"Conflict with OPTIMAL baseline on {inst}: {ver_val} vs {b['bqp_obj']}"
+            if ver_val != b["bqp_obj"]:
+                raise ValueError(f"Conflict with OPTIMAL baseline on {inst}: {ver_val} vs {b['bqp_obj']}")
         else:
-            assert ver_val <= b["bqp_obj"], f"Worse than open baseline on {inst}: {ver_val} vs {b['bqp_obj']}"
+            if ver_val > b["bqp_obj"]:
+                raise ValueError(f"Worse than open baseline on {inst}: {ver_val} vs {b['bqp_obj']}")
 
         records.append({
             "instance": inst,
@@ -518,19 +548,23 @@ def build_a050(bqp, gur):
 
         ver_val = reconstruct_a050_sol_from_k(fpath, k_mat, sol_path)
         _, n_v, nnz_raw, min_c, max_c = verify_qs_sol_file(fpath, sol_path)
-        assert ver_val == int(src["raw_ub"]), f"RAW mismatch on {inst}: {ver_val} vs {src['raw_ub']}"
-        assert infeas_lb > ver_val + 1e5, f"Infeasibility exclusion failed on {inst}"
-        if b["bqp_status"] == "OPTIMAL":
-            assert ver_val == b["bqp_obj"], f"Baseline conflict on {inst}: {ver_val} vs {b['bqp_obj']}"
+        if ver_val != int(src["raw_ub"]):
+            raise ValueError(f"RAW mismatch on {inst}: {ver_val} vs {src['raw_ub']}")
+        if not (infeas_lb > ver_val + 1e5):
+            raise ValueError(f"Infeasibility exclusion failed on {inst}: {infeas_lb} vs {ver_val}")
+        if b["bqp_status"] == "OPTIMAL" and ver_val != b["bqp_obj"]:
+            raise ValueError(f"Baseline conflict on {inst}: {ver_val} vs {b['bqp_obj']}")
         # Certified optimality bound (exact integer ceiling when strictly proved with margin >= 0.75!)
         if proved:
-            assert cert_lb > ver_val - 0.5, f"Insufficient strict cert margin on {inst}: {cert_lb} vs {ver_val}"
+            if not (cert_lb > ver_val - 0.5):
+                raise ValueError(f"Insufficient strict cert margin on {inst}: {cert_lb} vs {ver_val}")
             opt_bound = float(ver_val)
         else:
             # Conservative integer-ceiling bound strictly <= exact optimum: ceil(cert_lb - 1e-4)
             # Even more conservatively, report exact float cert_lb (already < true optimum)!
             opt_bound = round(cert_lb, 4)
-            assert opt_bound <= ver_val
+            if opt_bound > ver_val:
+                raise ValueError(f"Dual bound exceeds primal objective on {inst}: {opt_bound} > {ver_val}")
 
         records.append({
             "instance": inst,
@@ -581,22 +615,32 @@ def verify_mis_gph_sol(gph_path: str, sol_path: str) -> tuple[int, int, int]:
             elif toks[0] == "e":
                 u, v = int(toks[1]) - 1, int(toks[2]) - 1
                 edges.append((u, v))
-    x = [None] * n
-    with open(sol_path) as f:
-        for line in f:
+    x: list[int | None] = [None] * n
+    seen = 0
+    with open(sol_path, encoding="utf-8") as f:
+        for lineno, line in enumerate(f, start=1):
             s = line.strip()
             if not s or s.startswith("#"):
                 continue
             toks = s.split()
-            assert len(toks) == 2 and toks[0].startswith("x#")
+            if len(toks) != 2 or not toks[0].startswith("x#"):
+                raise ValueError(f"Bad MIS sol line at {sol_path}:{lineno}: {line!r}")
             idx = int(toks[0][2:]) - 1
+            if toks[1] not in ("0", "1"):
+                raise ValueError(f"Non-binary MIS value at {sol_path}:{lineno}: {toks[1]!r}")
             val = int(toks[1])
-            assert 0 <= idx < n and val in (0, 1)
+            if not (0 <= idx < n):
+                raise ValueError(f"Out-of-range MIS index x#{idx + 1} at {sol_path}:{lineno} (n={n})")
+            if x[idx] is not None:
+                raise ValueError(f"Duplicate MIS variable x#{idx + 1} at {sol_path}:{lineno}")
             x[idx] = val
-    assert all(v is not None for v in x)
+            seen += 1
+    if seen != n or any(v is None for v in x):
+        raise ValueError(f"Missing MIS variables in {sol_path}: got {seen}/{n}")
     for u, v in edges:
-        assert not (x[u] == 1 and x[v] == 1), f"Edge conflict ({u+1},{v+1}) in {sol_path}"
-    return sum(x), n, len(edges)
+        if x[u] == 1 and x[v] == 1:
+            raise ValueError(f"Edge conflict ({u+1},{v+1}) in {sol_path}")
+    return sum(int(v) for v in x), n, len(edges)
 
 
 def build_mis():
@@ -665,10 +709,12 @@ def build_mis():
             continue
 
         ver_sz, n_g, m_g = verify_mis_gph_sol(gph_path, sol_path)
-        assert ver_sz == opt and ub == opt
+        if ver_sz != opt or ub != opt:
+            raise ValueError(f"MIS verification mismatch on {inst}: ver_sz={ver_sz}, opt={opt}, ub={ub}")
         g = gur_mis.get(inst, {})
         if g and abs(g["gur_obj"] - g["gur_ub"]) < 1e-6:
-            assert ver_sz == int(round(g["gur_obj"])), f"MIS mismatch on {inst}: {ver_sz} vs {g['gur_obj']}"
+            if ver_sz != int(round(g["gur_obj"])):
+                raise ValueError(f"MIS mismatch on {inst}: {ver_sz} vs {g['gur_obj']}")
 
         records.append({
             "instance": inst,
