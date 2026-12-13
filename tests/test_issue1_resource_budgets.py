@@ -178,8 +178,9 @@ class TestIssue1ResourceBudgets(unittest.TestCase):
         clique = format_problem_budget(k, [-0.25] * k, [(i, j, 1.0) for i in range(k)
                                       for j in range(i + 1, k)], exact_int=0, mem_mib=1)
         trivial = format_problem_budget(2, [-3, 1], [], mem_mib=1)
-        sparse, dense, last = run_solver(path + clique + trivial)
-        for result, size, lower in ((sparse, n, -n), (dense, k, -0.25 * k)):
+        isolates = format_problem_budget(n, [-1] * n, [], mem_mib=1)
+        sparse, dense, isolated, last = run_solver(path + clique + isolates + trivial)
+        for result, size, lower in ((sparse, n, -n), (dense, k, -0.25 * k), (isolated, n, -n)):
             self.assertEqual(result["status"], "MEM_LIMIT")
             self.assertTrue(result["hit_mem_limit"])
             self.assertEqual(result["x"], "0" * size)

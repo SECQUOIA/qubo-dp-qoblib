@@ -3014,9 +3014,9 @@ int main(int argc, char** argv) {
         // The merge map, edge list and adjacency coexist while loading. When the
         // declared graph cannot fit, validate and bound the stream without storing
         // it. The persistent worker must consume it before reading another header.
-        const uint64_t input_bytes = (uint64_t)n * (is_exact_int ? 80 : 128)
+        const uint64_t input_bytes = (uint64_t)n * 128
             + (uint64_t)m * (is_exact_int ? 112 : 144);
-        const bool stream_only = m > 0 && input_bytes > B.mem_bytes;
+        const bool stream_only = input_bytes > B.mem_bytes;
         const int loaded_n = stream_only ? 0 : n;
         i128 input_lb_i = 0;
         double input_lb_d = 0.0;
@@ -3309,7 +3309,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        vertex_terms.clear();
+        vector<vector<double>>().swap(vertex_terms);
 
         // Peel hubs in place. Keep the original coefficients for fallback bounds.
         if (hub_fixed_cnt) {
@@ -3358,8 +3358,8 @@ int main(int argc, char** argv) {
         for (int c = 0; c < C; ++c)
             for (int j = 0; j < (int)comps[c].size(); ++j) local_idx[comps[c][j]] = j;
 
-        vector<vector<tuple<int, int, i64>>> comp_edges_i(C);
-        vector<vector<tuple<int, int, double>>> comp_edges_d(C);
+        vector<vector<tuple<int, int, i64>>> comp_edges_i(is_exact_int ? C : 0);
+        vector<vector<tuple<int, int, double>>> comp_edges_d(is_exact_int ? 0 : C);
         if (is_exact_int) {
             for (const auto& [u, v, w] : edges_i) {
                 if (hub_fixed_v[u] || hub_fixed_v[v]) continue;
@@ -3403,6 +3403,19 @@ int main(int argc, char** argv) {
         vector<int>().swap(local_idx);
 
         vector<int> comp_order(C);
+        // The graph and all component lists stay live while each kernel runs.
+        // Charge vector capacities, including unfilled slots after growth.
+        auto storage = [](const auto& v) -> uint64_t {
+            return v.capacity() * sizeof(v[0]);
+        };
+        uint64_t retained = storage(lin_i) + storage(lin_d) + storage(edges_i) + storage(edges_d)
+            + storage(hub_fixed_v) + storage(x_sol) + storage(comps) + storage(comp_order)
+            + storage(comp_edges_i) + storage(comp_edges_d);
+        for (int c = 0; c < C; ++c) {
+            retained += storage(comps[c]) + (is_exact_int ? storage(comp_edges_i[c]) : storage(comp_edges_d[c]));
+        }
+        B.stage_mem_bytes = min(B.stage_mem_bytes, B.mem_bytes - min(retained, B.mem_bytes));
+        B.ve_mem_bytes = B.dense_mem_bytes = B.stage4_mem_bytes = B.stage_mem_bytes;
         iota(comp_order.begin(), comp_order.end(), 0);
         sort(comp_order.begin(), comp_order.end(), [&](int a, int b) {
             return comps[a].size() < comps[b].size();
@@ -3581,6 +3594,8 @@ int main(int argc, char** argv) {
                 bool can_run_ve_order = !ve_width_exceeded && (!mf_plan.aborted ||
                     (ord_hit_time && !ord_hit_mem_cutoff && (int)mf_plan.order.size() == nc));
                 if (can_run_ve_order && (!is_exact_int || comp_i64_safe) && total_timer.elapsed() < B.time_limit_s) {
+                    // Traceback needs one byte per entry. For an incomplete
+                    // plan the kernel checks actual scopes and bytes as it runs.
                     if (mf_plan.aborted || mf_plan.total_entries <= B.ve_mem_bytes) {
                         if (is_exact_int) {
                             vector<i64> clin(nc);

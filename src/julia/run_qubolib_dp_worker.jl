@@ -333,10 +333,19 @@ function run_dp_call(
     native_value(y) = Exact(scale) * (Exact(offset) + dir * Exact(y) / S)
     res["lb_dp"] = res["lb"] === nothing ? nothing : outward_float(native_value(res["lb"]), sense == :max)
     if res["obj"] !== nothing
-        res["obj_dp"] = outward_float(native_value(res["obj"]), sense == :min)
         xstr = String(res["x"])
         length(xstr) == n && all(c -> c == '0' || c == '1', xstr) || error("Invalid C++ witness")
         res["x_res"] = Int[xstr[i] == '1' ? 1 : 0 for i in 1:n]
+        # A partial binary64 primal is rounded outward. Cancellation against
+        # the offset can amplify that rounding in native objective units.
+        value = if !send_as_int && !startswith(res["status"], "OPTIMAL")
+            model = (; n, domain=:bool, L_exact=L_src, Q_exact=Q_src,
+                     scale_exact=Exact(scale), offset_exact=Exact(offset))
+            eval_native_exact(model, res["x_res"])
+        else
+            native_value(res["obj"])
+        end
+        res["obj_dp"] = outward_float(value, sense == :min)
     else
         res["obj_dp"] = nothing
         res["x_res"] = nothing
