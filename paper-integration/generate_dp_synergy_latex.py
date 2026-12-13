@@ -7,6 +7,7 @@ qubo-preprocessing-benchmarks, using only frozen repository artifacts by default
 import argparse
 import csv
 import glob
+import gzip
 import json
 import math
 import os
@@ -28,15 +29,24 @@ def is_opt(m):
     return str(m.get("status", "")).startswith("OPTIMAL")
 
 
-def compute_metrics_from_sweep(sweep_dir: str, census_tsv: str) -> dict:
+def compute_metrics_from_sweep(sweep_path: str, census_tsv: str) -> dict:
     recs = {}
-    for p in sorted(glob.glob(os.path.join(sweep_dir, "*.jsonl"))):
-        for l in open(p, encoding="utf-8"):
-            s = l.strip()
-            if s:
-                r = json.loads(s)
-                recs[int(r["instance_id"])] = r
-    assert len(recs) == 3975, f"Expected 3975 sweep records, got {len(recs)}"
+    if os.path.isfile(sweep_path):
+        paths = [sweep_path]
+    else:
+        paths = sorted(glob.glob(os.path.join(sweep_path, "*.jsonl"))) + sorted(
+            glob.glob(os.path.join(sweep_path, "*.jsonl.gz"))
+        )
+    for p in paths:
+        opener = gzip.open if p.endswith(".gz") else open
+        with opener(p, "rt", encoding="utf-8") as f:
+            for l in f:
+                s = l.strip()
+                if s:
+                    r = json.loads(s)
+                    recs[int(r["instance_id"])] = r
+    if len(recs) != 3975:
+        raise ValueError(f"Expected 3975 sweep records from {sweep_path}, got {len(recs)}")
 
     col_of = {}
     with open(census_tsv, encoding="utf-8") as f:
@@ -138,8 +148,8 @@ def main():
     ap.add_argument("--results-dir", default=os.path.join(repo_root, "results"))
     ap.add_argument("--witness-summary", default=os.path.join(repo_root, "witnesses/qubolib/qubolib_witness_summary.json"))
     ap.add_argument("--out-dir", default=script_dir)
-    ap.add_argument("--sweep-dir", default=None, help="Optional raw sweep JSONL directory to recompute metrics from scratch")
-    ap.add_argument("--census-tsv", default=None, help="Optional frozen census TSV (required if --sweep-dir is set)")
+    ap.add_argument("--sweep-dir", default=None, help="Optional raw sweep .jsonl.gz file or JSONL directory to recompute metrics from scratch")
+    ap.add_argument("--census-tsv", default=None, help="Optional frozen cohort/census TSV (defaults to results/qubolib_dp_sweep_cohort_ids.tsv when --sweep-dir is set)")
     args = ap.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -154,8 +164,10 @@ def main():
     qplib11.sort(key=lambda r: r["n"])
 
     if args.sweep_dir:
-        assert args.census_tsv, "--census-tsv is required when --sweep-dir is set"
-        computed = compute_metrics_from_sweep(args.sweep_dir, args.census_tsv)
+        census_tsv = args.census_tsv or os.path.join(args.results_dir, "qubolib_dp_sweep_cohort_ids.tsv")
+        if not os.path.isfile(census_tsv):
+            raise ValueError(f"Missing cohort/census TSV {census_tsv} required for --sweep-dir recomputation")
+        computed = compute_metrics_from_sweep(args.sweep_dir, census_tsv)
     else:
         computed = json.load(open(os.path.join(args.results_dir, "dp_synergy_computed_metrics.json"), encoding="utf-8"))
 
@@ -261,12 +273,12 @@ def main():
         ("DPNewProofsSweepTotal", fmt_int(ab["new_cat_proofs_any"])),
         ("DPNewProofsSweepNonArxiv", fmt_int(nb["new_cat_proofs_any"])),
         ("DPNewProofsSweepBeyondZero", fmt_int(ab["new_cat_proofs_beyond_zero"])),
-        ("DPNewProofsTotal", fmt_int(qubo_w["total_new_catalogue_proofs"])),
-        ("DPNewProofsNonArxiv", fmt_int(qubo_w["new_proofs_non_arxiv"])),
-        ("DPNewProofsArxiv", fmt_int(qubo_w["new_proofs_arxiv"])),
-        ("DPNewProofsBeyondZero", fmt_int(qubo_w["new_proofs_beyond_zero_residual"])),
-        ("DPNewProofsExactIntNonArxiv", fmt_int(qubo_w["new_proofs_strict_exact_int_non_arxiv"])),
-        ("DPNewProofsFloatVENonArxiv", fmt_int(qubo_w["new_proofs_float64_ve_non_arxiv"])),
+        ("DPNewProofsTotal", fmt_int(qubo_w.get("total_new_solver_optimal_statuses", qubo_w.get("total_new_catalogue_proofs")))),
+        ("DPNewProofsNonArxiv", fmt_int(qubo_w.get("solver_optimal_statuses_non_arxiv", qubo_w.get("new_proofs_non_arxiv")))),
+        ("DPNewProofsArxiv", fmt_int(qubo_w.get("exact_integer_proofs_arxiv", qubo_w.get("new_proofs_arxiv")))),
+        ("DPNewProofsBeyondZero", fmt_int(qubo_w.get("statuses_beyond_zero_residual", qubo_w.get("new_proofs_beyond_zero_residual")))),
+        ("DPNewProofsExactIntNonArxiv", fmt_int(qubo_w.get("exact_integer_proofs_non_arxiv", qubo_w.get("new_proofs_strict_exact_int_non_arxiv")))),
+        ("DPNewProofsFloatVENonArxiv", fmt_int(qubo_w.get("continuous_weight_statuses_non_arxiv", qubo_w.get("new_proofs_float64_ve_non_arxiv")))),
         ("DPIncumbentImprovementsTotal", fmt_int(qubo_w["total_strict_incumbent_improvements"])),
         ("DPIncumbentImprovementsSweep", fmt_int(qubo_w["total_strict_incumbent_improvements"] - 3)),
         ("DPIncumbentImprovementsQPLIB", "3"),

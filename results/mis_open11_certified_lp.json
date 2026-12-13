@@ -1,5 +1,5 @@
 {
-  "method": "Two-phase Certified Master LP (maximal cliques + odd cycles + bounded-treewidth W<=12 DP pricing oracle, scaled int64 certification D=100000)",
+  "method": "Two-phase Certified Master LP (maximal cliques + odd cycles + bounded-treewidth W in {8, 10} DP pricing oracle, scaled int64 certification D=100000)",
   "hardware_note": "Archived 2-hour Gurobi 12.0.1 bounds from QOBLIB 07-independentset/submissions/20250715_MIP_Schicker (run on separate ZIB Xeon Gold 6338 hardware).",
   "hard_closed_6": [
     {

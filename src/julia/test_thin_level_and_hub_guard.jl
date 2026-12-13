@@ -14,9 +14,7 @@ import QUBOTools
 import QUBOPreprocessing
 
 const Exact = Rational{BigInt}
-const H5_PATH = "/home/bernalde/.julia/artifacts/db23630c10bf992c60033093eb46067fad78ccaa/archive.h5"
-const DP_BIN = "/home/bernalde/.gemini/antigravity/brain/d0e3815c-3791-4c5f-8bb4-654ab12b2349/scratch/qubo_dp_unified"
-const OUT_JSON = "/home/bernalde/.gemini/antigravity/brain/d0e3815c-3791-4c5f-8bb4-654ab12b2349/scratch/thin_level_hub_guard_results.json"
+const REPO_ROOT = normpath(joinpath(@__DIR__, "..", ".."))
 
 function read_native(h5::HDF5.File, instance_id::Int)
     fg = h5["instances/$(instance_id)/model/form"]
@@ -312,7 +310,13 @@ function lift_full(nat, prep, x_res::Vector{Int})
     return x_full
 end
 
-function main()
+function main(args::Vector{String} = ARGS)
+    h5_path = length(args) >= 1 ? args[1] : get(ENV, "QUBOLIB_H5_PATH", "")
+    isempty(h5_path) && error("Provide QUBOLib archive.h5 as ARGS[1] or via ENV[\"QUBOLIB_H5_PATH\"]")
+    dp_bin = length(args) >= 2 ? args[2] : get(ENV, "QUBO_DP_BIN", joinpath(REPO_ROOT, "build", "qubo_dp_unified"))
+    out_json = length(args) >= 3 ? args[3] : get(ENV, "OUT_JSON", joinpath(REPO_ROOT, "build", "thin_level_hub_guard_results.json"))
+    isfile(dp_bin) || error("Missing DP binary $dp_bin. Build it first with `make build/qubo_dp_unified`.")
+
     # Warm up
     dummy = (n=6, L=Float64[-1,2,-1,1,-2,1], Q=Dict((1,2)=>2.0,(2,3)=>-2.0,(3,4)=>2.0,(4,5)=>-2.0,(5,6)=>2.0),
              L_exact=Exact[-1,2,-1,1,-2,1], Q_exact=Dict((1,2)=>Exact(2),(2,3)=>Exact(-2),(3,4)=>Exact(2),(4,5)=>Exact(-2),(5,6)=>Exact(2)),
@@ -322,10 +326,10 @@ function main()
 
     # All 23 QPLIB (5808..5830), all 29 MINLPLib (6264..6292), + 3 non-QPLIB raw-only (8928, 9230, 9242)
     target_ids = vcat(collect(5808:5830), collect(6264:6292), [8928, 9230, 9242])
-    proc = open(`$DP_BIN`, "r+")
+    proc = open(`$dp_bin`, "r+")
     results = Any[]
 
-    h5open(H5_PATH, "r") do h5
+    h5open(h5_path, "r") do h5
         for iid in target_ids
             nat = read_native(h5, iid)
             row = Dict{String, Any}("instance_id" => iid, "n_orig" => nat.n, "sense" => String(nat.sense))
@@ -360,7 +364,12 @@ function main()
     end
 
     println(proc, "QUIT"); flush(proc); close(proc)
-    open(OUT_JSON, "w") do f; JSON.print(f, results, 2); end
+    mkpath(dirname(abspath(out_json)))
+    mktemp(dirname(abspath(out_json))) do path, io
+        JSON.print(io, results, 2)
+        close(io)
+        Base.Filesystem.rename(path, out_json)
+    end
 
     # Print crisp comparison summary
     for (group_name, idset) in (("QPLIB (23)", Set(5808:5830)), ("MINLPLib (29)", Set(6264:6292)), ("Other raw-only (3)", Set([8928, 9230, 9242])))
@@ -387,4 +396,6 @@ function main()
     end
 end
 
-main()
+if abspath(PROGRAM_FILE) == @__FILE__
+    main()
+end

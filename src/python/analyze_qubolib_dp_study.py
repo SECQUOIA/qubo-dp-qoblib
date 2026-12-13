@@ -3,23 +3,22 @@
 Complete verification & statistical analysis of the 3,975-instance QUBOLib + QOBLIB
 Raw vs. Strong vs. Weak DP sweep + 11-instance OpenMP open-QPLIB exact proofs.
 """
+import argparse
 import csv
 from fractions import Fraction
 import glob
+import gzip
 import json
 import math
 import os
+from pathlib import Path
+import re
 import sqlite3
 import sys
+import tempfile
 from collections import Counter, defaultdict
 
-SCRATCH = "/home/bernalde/.gemini/antigravity/brain/d0e3815c-3791-4c5f-8bb4-654ab12b2349/scratch"
-SWEEP_DIR = os.path.join(SCRATCH, "qubolib_dp_sweep")
-DB_PATH = "/home/bernalde/.julia/artifacts/db23630c10bf992c60033093eb46067fad78ccaa/index.db"
-CENSUS_TSV = "/home/bernalde/repos/qubo-preprocessing-benchmarks/paper/data/followup_census_20261104/frozen_inputs/census_all_9294.tsv"
-QPLIB_OPEN11 = os.path.join(SCRATCH, "qplib_open11_exact_openmp.jsonl")
-OUT_JSON = os.path.join(SCRATCH, "qubolib_dp_study_summary.json")
-
+REPO_ROOT = Path(__file__).resolve().parents[2]
 OPTIMAL_STATUSES = frozenset({
     "OPTIMAL_EMPTY", "OPTIMAL_TRIVIAL", "OPTIMAL_PREPROCESSED", "OPTIMAL_EXACT_VE",
     "OPTIMAL_DENSE_FDP", "OPTIMAL_PRUNED_DP",
@@ -169,21 +168,78 @@ def check_record_cross_mode_consistency(r):
         if max(vs) - min(vs) > 1e-5 * max(1.0, max(abs(x) for x in vs)):
             rounded_diff = (
                 all_vals,
-                {k: (r[k]["exact_int"], r[k]["residual_exact"]) for k in all_vals},
+                {k: (r[k].get("exact_int"), r[k].get("residual_exact")) for k in all_vals},
             )
     return exact_mismatch, rounded_diff
 
-def main():
-    # Load census metadata (family names)
-    fam_map = {}
-    for r in csv.DictReader(open(CENSUS_TSV), delimiter="\t"):
-        fam_map[int(r["instance_id"])] = (r["collection"], r["family"], r["name"], int(r["n_orig"]), int(r["m_orig"]))
 
-    # Load QUBOLib index.db optimality & best known values
-    con = sqlite3.connect(DB_PATH)
+def launcher_shards(run_dir: Path):
+    """Only the numbered files created by the sweep launcher."""
+    return sorted(p for p in run_dir.iterdir()
+                  if re.fullmatch(r"shard_[0-9]{2,}(?:\.jsonl|\.log|_ids\.txt)", p.name) and p.is_file())
+
+
+def load_raw_sweep_records(sweep_input: str) -> list[dict]:
+    p = Path(sweep_input)
+    raw_loaded: list[dict] = []
+    if p.is_file():
+        files = [p]
+    elif (p / "sweep_run_config.json").is_file() or (p / "preserved_completed.jsonl").is_file():
+        files = [fp for fp in launcher_shards(p) if fp.suffix == ".jsonl"]
+        preserved = p / "preserved_completed.jsonl"
+        if preserved.is_file():
+            files.insert(0, preserved)
+    elif p.is_dir():
+        jl_files = sorted(p.glob("*.jsonl"))
+        gz_files = sorted(p.glob("*.jsonl.gz"))
+        if gz_files and (jl_files or len(gz_files) > 1):
+            raise ValueError("Ambiguous sweep directory. Select one .jsonl.gz archive explicitly.")
+        files = jl_files or gz_files
+    else:
+        raise FileNotFoundError(f"Sweep input path not found: {sweep_input}")
+    for fp in files:
+        opener = gzip.open if fp.name.endswith(".gz") else open
+        with opener(fp, "rt", encoding="utf-8") as f:
+            for line in f:
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    raw_loaded.append(json.loads(s))
+                except Exception:
+                    pass
+    return raw_loaded
+
+
+def is_complete_record(row):
+    return (not is_worker_error_record(row)
+            and type(row.get("instance_id")) is int
+            and all(is_complete_mode(row[k]) for k in ("raw", "strong", "weak")))
+
+
+def load_sweep_records(sweep_input: str) -> dict[int, dict]:
+    """Keep only validated records for export, before deduplicating retries."""
+    return {row["instance_id"]: row for row in load_raw_sweep_records(sweep_input)
+            if is_complete_record(row)}
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Verify and analyze the 3,975-instance QUBOLib + QOBLIB DP sweep.")
+    ap.add_argument("--sweep-input", default=os.environ.get("QUBOLIB_SWEEP_INPUT", str(REPO_ROOT / "results" / "qubolib_dp_sweep_raw.jsonl.gz")), help="Path to raw sweep .jsonl.gz archive or directory of shard *.jsonl files")
+    ap.add_argument("--cohort-tsv", default=os.environ.get("QUBOLIB_COHORT_TSV", str(REPO_ROOT / "results" / "qubolib_dp_sweep_cohort_ids.tsv")), help="Path to cohort_ids.tsv manifest")
+    ap.add_argument("--census-tsv", default=os.environ.get("QUBOLIB_CENSUS_TSV"), help="Optional census_all_9294.tsv (uses cohort_tsv + index.db if omitted)")
+    ap.add_argument("--db-path", default=os.environ.get("QUBOLIB_INDEX_DB"), required=not bool(os.environ.get("QUBOLIB_INDEX_DB")), help="Path to QUBOLib index.db (or set QUBOLIB_INDEX_DB)")
+    ap.add_argument("--qplib-open11", default=os.environ.get("QPLIB11_JSONL", str(REPO_ROOT / "results" / "qplib_open11_exact_openmp.jsonl")), help="Path to qplib_open11_exact_openmp.jsonl")
+    ap.add_argument("--out-json", default=str(REPO_ROOT / "build" / "qubolib_dp_study_summary.json"), help="Output path for summary JSON")
+    args = ap.parse_args()
+
+    # Load QUBOLib index.db optimality, best known values, and instance names
+    con = sqlite3.connect(args.db_path)
     sol_info = {}
-    for iid, sense in con.execute("SELECT instance, sense FROM Instances"):
+    inst_names = {}
+    for iid, sense, nm in con.execute("SELECT instance, sense, name FROM Instances"):
         sol_info[iid] = {"sense": sense, "proven_opt": False, "best_val": None, "opt_val": None}
+        inst_names[iid] = nm
     for iid, val, opt in con.execute("SELECT instance, value, optimal FROM Solutions WHERE value IS NOT NULL"):
         si = sol_info[iid]
         if opt == 1:
@@ -208,26 +264,28 @@ def main():
                 if qval < si["best_val"]: si["best_val"] = qval
             else:
                 if qval > si["best_val"]: si["best_val"] = qval
+    con.close()
 
-    # Load all sweep JSONL records (deduplicated by instance_id; separate ERROR_WORKER rows)
-    raw_loaded = []
-    for p in sorted(glob.glob(os.path.join(SWEEP_DIR, "*.jsonl"))):
-        with open(p) as f:
-            for line in f:
-                s = line.strip()
-                if not s: continue
-                try:
-                    raw_loaded.append(json.loads(s))
-                except Exception:
-                    pass
-    recs, worker_errors = ingest_sweep_records(raw_loaded)
+    # Load all sweep JSONL / .jsonl.gz records (deduplicated by instance_id; separate ERROR_WORKER rows)
+    recs, worker_errors = ingest_sweep_records(load_raw_sweep_records(args.sweep_input))
 
-    # Load cohort manifest
+    # Load cohort manifest & family metadata (census_tsv if given, else cohort_tsv + index.db + sweep records)
     cohort_ids = []
-    with open(os.path.join(SWEEP_DIR, "cohort_ids.tsv")) as f:
+    fam_map = {}
+    with open(args.cohort_tsv, encoding="utf-8") as f:
         for r in csv.DictReader(f, delimiter="\t"):
-            cohort_ids.append(int(r["instance_id"]))
+            iid = int(r["instance_id"])
+            cohort_ids.append(iid)
+            m_orig = int(recs[iid]["m_orig"]) if iid in recs else 0
+            fam_map[iid] = (r["collection"], r["family"], inst_names.get(iid, ""), int(r["n_orig"]), m_orig)
+    if args.census_tsv and os.path.isfile(args.census_tsv):
+        with open(args.census_tsv, encoding="utf-8") as f:
+            for r in csv.DictReader(f, delimiter="\t"):
+                fam_map[int(r["instance_id"])] = (r["collection"], r["family"], r["name"], int(r["n_orig"]), int(r["m_orig"]))
 
+    unexpected = (recs.keys() | worker_errors.keys()).difference(cohort_ids)
+    if unexpected:
+        raise ValueError(f"Sweep contains IDs outside the selected cohort: {sorted(unexpected)[:10]}")
     missing = [iid for iid in cohort_ids if iid not in recs]
     print(
         f"Loaded {len(recs)} / {len(cohort_ids)} completed sweep records "
@@ -236,8 +294,8 @@ def main():
 
     # Load open11 QPLIB OpenMP proofs
     qplib_open11 = {}
-    if os.path.exists(QPLIB_OPEN11):
-        with open(QPLIB_OPEN11) as f:
+    if os.path.exists(args.qplib_open11):
+        with open(args.qplib_open11, encoding="utf-8") as f:
             for line in f:
                 if line.strip():
                     o = json.loads(line)
@@ -272,7 +330,7 @@ def main():
             all_vals, flags = rounded_diff
             cross_mode_rounded_diffs.append((iid, col, fam, name, all_vals, flags))
 
-        # Compare best proved optimum against QUBOLib stored proven_opt / best_val
+        # Compare a verified objective with the catalogue, preferring exact solves.
         best_our = None
         best_mode = None
         for mode in ("raw", "strong", "weak"):
@@ -328,10 +386,9 @@ def main():
             "str_unlocked": 0, "str_unlocked_dp": 0, "str_unlocked_zero": 0,
             "wk_unlocked": 0, "wk_unlocked_dp": 0, "wk_unlocked_zero": 0,
             "raw_only_vs_wk": 0, "raw_only_vs_str": 0,
-            # Legacy new_cat_proofs_* fields include numerical statuses.
-            "new_cat_strict_exact": 0,
             "new_cat_proofs_any": 0, "new_cat_proofs_raw": 0, "new_cat_proofs_str": 0, "new_cat_proofs_wk": 0,
             "new_cat_proofs_beyond_zero": 0,
+            "new_cat_strict_exact": 0,
             "hub_fixed_raw": 0, "hub_fixed_wk": 0,
             "w_drop_str": 0, "w_drop_wk": 0,
             "comp_split_str": 0, "comp_split_wk": 0,
@@ -397,9 +454,10 @@ def main():
         if rs["n_comp"] > rr["n_comp"] and rs["n"] > 0: b["comp_split_str"] += 1
         if rw["n_comp"] > rr["n_comp"] and rw["n"] > 0: b["comp_split_wk"] += 1
 
-        # New catalogue optimality proofs (QUBOLib had proven_opt == False)
+        # Legacy new_cat_proofs_* fields count optimal statuses, including
+        # numerical ones. Keep them stable for the frozen tables.
         if not si["proven_opt"]:
-            if any(is_strict_exact_opt(mode) for mode in (rr, rs, rw)):
+            if any(is_strict_exact_opt(m) for m in (rr, rs, rw)):
                 b["new_cat_strict_exact"] += 1
             if ro or so or wo: b["new_cat_proofs_any"] += 1
             if ro: b["new_cat_proofs_raw"] += 1
@@ -474,6 +532,8 @@ def main():
             mf_pairs_wk.append((rr["mf_w"], rw["mf_w"]))
 
     print("\n=== SUMMARY BY COLLECTION ===")
+    print(f"  NewCat counts unflagged optimal statuses. "
+          f"{all_bucket['new_cat_strict_exact']} have strict exact-integer results.")
     hdr = f"{'Collection':24s} {'N':>5s} {'RawOpt':>6s} {'StrOpt':>6s} {'(0+DP)':>9s} {'WkOpt':>6s} {'(0+DP)':>9s} {'WkUnlk':>6s} {'(viaDP)':>7s} {'RawOnly':>7s} {'NewCat':>6s} {'(>Zero)':>7s}"
     print(hdr)
     print("-" * len(hdr))
@@ -497,10 +557,16 @@ def main():
         print(f"  {col:22s} n={n:3d}: N={b['N']:3d} raw_opt={b['raw_opt']:3d} wk_opt={b['wk_opt']:3d} (raw_ve={b['raw_ve']}, raw_dense={b['raw_dense']}, raw_pruned={b['raw_pruned']})")
 
     print("\n=== SPEEDUP & STATE REDUCTION ON MUTUALLY SOLVED INSTANCES ===")
-    if mut_str_raw_dp:
-        print(f"  All mutually solved Raw & Strong ({len(mut_str_raw_dp)}): SGM raw_dp={sgm(mut_str_raw_dp):.5f}s, str_dp={sgm(mut_str_dp):.5f}s (DP speedup={sgm(mut_str_raw_dp)/max(1e-9,sgm(mut_str_dp)):.2f}x), str_tot={sgm(mut_str_tot):.5f}s")
-    if mut_wk_raw_dp:
-        print(f"  All mutually solved Raw & Weak   ({len(mut_wk_raw_dp)}): SGM raw_dp={sgm(mut_wk_raw_dp):.5f}s, wk_dp={sgm(mut_wk_dp):.5f}s (DP speedup={sgm(mut_wk_raw_dp)/max(1e-9,sgm(mut_wk_dp)):.2f}x), wk_tot={sgm(mut_wk_tot):.5f}s")
+    for label, raw_times, dp_times, total_times in (
+        ("Strong", mut_str_raw_dp, mut_str_dp, mut_str_tot),
+        ("Weak", mut_wk_raw_dp, mut_wk_dp, mut_wk_tot),
+    ):
+        if not raw_times:
+            print(f"  No mutually solved Raw & {label} instances")
+            continue
+        raw_s, dp_s = sgm(raw_times), sgm(dp_times)
+        print(f"  All mutually solved Raw & {label} ({len(raw_times)}): SGM raw_dp={raw_s:.5f}s, "
+              f"dp={dp_s:.5f}s (DP speedup={raw_s/max(1e-9,dp_s):.2f}x), total={sgm(total_times):.5f}s")
     if hard_str_raw_dp:
         print(f"  Non-trivial (raw_dp >= 10ms) Raw & Strong ({len(hard_str_raw_dp)}): SGM raw_dp={sgm(hard_str_raw_dp):.4f}s, str_dp={sgm(hard_str_dp):.4f}s (DP speedup={sgm(hard_str_raw_dp)/max(1e-9,sgm(hard_str_dp)):.2f}x), str_tot={sgm(hard_str_tot):.4f}s (e2e={sgm(hard_str_raw_dp)/max(1e-9,sgm(hard_str_tot)):.2f}x)")
     if hard_wk_raw_dp:
@@ -542,9 +608,13 @@ def main():
         "raw_only_examples": raw_only_examples,
         "qplib_open11": qplib_open11,
     }
-    with open(OUT_JSON, "w") as f:
-        json.dump(summary, f, indent=2)
-    print(f"\nSaved summary to {OUT_JSON}")
+    out = Path(args.out_json)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+        staged = Path(tmp) / out.name
+        staged.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        staged.replace(out)
+    print(f"\nSaved summary to {args.out_json}")
 
 if __name__ == "__main__":
     main()
