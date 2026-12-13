@@ -1,0 +1,91 @@
+\clearpage
+\section{Dynamic Programming Protocol, Solver, and Results}\label{app:dp-synergy}
+\setcounter{table}{0}
+\setcounter{figure}{0}
+
+\subsection{Cohort Selection and Execution Environment}
+
+The \DPCohortTotal{}-instance cohort draws from \texttt{QUBOLib.jl} \QUBOLibVersion{} (\texttt{\QUBOLibDataTag{}})~\cite{qubolib2026zenodo} and spans models up to \DPMaxCohortN{} variables.
+It includes every packaged instance from \texttt{MINLPLib}~\cite{bussieck2003minlplib}, \texttt{QPLIB}~\cite{furini2019qplib}, and \texttt{QOBLIB}~\cite{koch2025quantum} (\Cref{tab:dp-collection}), plus \DPMQLibTotal{} of the 3,002 packaged \texttt{MQLib}~\cite{dunning2018works} instances (\DPMQLibExcluded{} models are excluded).
+An \texttt{MQLib} instance enters the cohort if it belongs to one of 14 named families, has average degree at most 12, or had at most 600 Weak residual variables in the historical \texttt{index.db} preprocessing metadata (\Cref{sec:res-reductions}).
+The 14 named families are \texttt{SteinLib}, \texttt{GlasgowIsomorphism}, \texttt{ImageSegmentation}, \texttt{BiqMac}, \texttt{GKA}, \texttt{OR-Library}, \texttt{Beasley}, \texttt{Rudy}, \texttt{Dharwadker}, \texttt{DIMACS}, \texttt{Literature}, \texttt{TSPLIB95}, \texttt{spin-glass}, and \texttt{torus}.
+Because the third clause depends on a historical Weak run, its scope was checked directly: \DPMQLibOnlyWeakFilter{} instances enter solely through that clause (98 \texttt{NetworkX} and 2 \texttt{Culberson} models), and those two families contribute zero Weak gains and zero losses.
+As a negative control with known ground states, the cohort also includes \DPPlantedTotal{} planted XORSAT instances~\cite{hen2019equation,kowalsky2022xorsat} across all three packaged collections: 415 from \texttt{arXiv-1903-10928-3r3x} (all $n \le 64$ plus the first five manifest entries each at $n \in \{80, 96, 128\}$), 65 from \texttt{arXiv-1903-10928-5r5x} (all $n \le 64$ plus the first five entries at $n = 96$), and 400 from \texttt{arXiv-2103-08464-3r3x} (all $n \le 64$).
+
+Strong and Weak run the budgeted schedule of \texttt{QUBOPreprocessing.jl} \QUBOPreprocessingSolverVersion{} (\Cref{sec:corpus}) with a \DPPrepBudgetSec{}~s soft preparation target, without exact integerization scaling (\texttt{integerize\_scale=false}), after lossless conversion of spin models to binary64 boolean form, and with nearest-value materialization (which rounds a residual coefficient only when binary64 cannot represent it exactly).
+Julia 1.10.11 and \texttt{QUBOTools.jl} \QUBOToolsVersion{} provide the raw and reduced models to the C++20 DP solver compiled with GCC 13.3.0.
+The solver checks a \DPTimeLimitSec{}~s wall-clock target per mode after parsing the input and can overrun it between checks.
+The main sweep used six concurrent single-threaded workers on an Intel Xeon w5-2565X workstation (18 physical cores, 39~GiB RAM).
+The archive retains one measurement per instance and mode.
+It combines 3,867 instances from the original sweep with 108 continuous-weight instances rerun with stricter coefficient scaling and zero-field tests.
+Both runs used the same explicit width and state limits, but the rerun derived ordering times and memory limits from the time budget and available memory.
+A memory watchdog pauses half the active workers whenever available RAM falls below 7~GiB, while monotonic wall-clock timers continue running.
+Consistency audits verify exact rational equality across strict exact-integer cross-mode solves (falling back to $10^{-6}\max(1,\abs{v})$ only when exact strings are absent), and check lifted rational objectives against reported solver values and non-strict cross-mode values within $10^{-5}\max(1,\abs{v})$ and stored catalogue optima within $10^{-4}\max(1,\abs{v})$; all four checks record zero discrepancies at those tolerances, which are coarser than the $5.6 \times 10^{-19}$ to $5.2 \times 10^{-16}$ binary64 variable-elimination gaps observed in the exact-rational census-overlap audit (\Cref{sec:dp-synergy}).
+
+\subsection{Four-Stage Dynamic Programming Solver}
+
+The solver runs the same four stages across Raw, Strong, and Weak under a shared \DPTimeLimitSec{}~s internal timer.
+The resource limits below describe the original sweep, which allowed roughly 256~MiB per worker for the main DP tables.
+In the 108 reruns, all nonempty models used binary64 arithmetic and the same variable-elimination width setting of \DPVEMaxWidth{}.
+
+Before component dispatch, the wrapper chooses either 64-bit scaled integers or IEEE~754 binary64 for the whole model.
+The original sweep tried multipliers $S \in \{1,2,4,8,10,20,10^2,10^3,10^4,10^5,10^6\}$.
+It accepted the first multiplier for which every scaled coefficient lay within $10^{-9}\max(1,\abs{Sc})$ of an integer, where $c$ denotes the coefficient.
+The rerun used the least common multiple of the coefficient denominators as $S$ whenever it was at most $10^{11}$.
+Both versions required each scaled coefficient to satisfy $\abs{Sc} \le 10^{11}$ for integer arithmetic.
+Every retained integer-mode DP run used $S=1$.
+
+\paragraph{Stage 1: Zero-field hub symmetry breaking.}
+High-degree hubs link their neighbors into large elimination cliques.
+When global spin-flip symmetry holds, the solver fixes one maximum-degree hub vertex to zero before final isolated-vertex fixing and component sorting.
+The solver tests components of at least 10 vertices with maximum degree $d_{\max} \ge \max(8, 2\bar{d})$, where $\bar{d}$ is the component's average degree.
+The zero-field condition of \Cref{prop:gauge} and \eqref{eq:gauge-cond} requires $2L_i + \sum_{j \ne i}\tilde{Q}_{ij} = 0$ for every vertex.
+Integer arithmetic tests this condition exactly.
+For binary64 inputs, the original sweep allowed an absolute tolerance of $10^{-12}$ and the rerun used compensated summation with zero tolerance.
+Isolated vertices are then fixed directly, and remaining connected components enter Stages~2--4 in ascending order of size.
+
+\paragraph{Stage 2: Width screening and variable ordering.}
+The solver computes graph degeneracy and tests for thin-level structure before searching for an elimination ordering.
+The thin-level test builds a breadth-first layering from one minimum-degree boundary side (vertices closer to a starting minimum-degree vertex than to its farthest minimum-degree counterpart).
+It requires no intra-level edges and at most two upward and two downward neighbors per vertex.
+For degeneracy at most 50, the solver tries minimum-degree ordering and then minimum fill-in~\cite{bodlaender2010treewidth}.
+Both searches stop above width 52, with time limits of 1.5~s and 2.0~s, respectively.
+The original sweep skips minimum fill-in only if minimum degree exceeds width 52 on a component with more than 600 vertices.
+A timeout at width 52 or less still permits minimum fill-in.
+The rerun caps the searches at 0.60~s and 0.675~s subject to the remaining time, and skips minimum fill-in after a width violation regardless of component size.
+The solver uses the minimum-degree order if it skips minimum fill-in or if minimum fill-in stops early and minimum degree completed.
+When a search stops early, it appends the remaining vertices in index order for frontier screening.
+For frontier DP, the solver selects the smallest frontier width among the available thin-level order, the selected elimination order and its reverse, and reverse Cuthill--McKee~\cite{cuthill1969reducing,george1981computer}.
+The original sweep restricts reverse Cuthill--McKee to components of at most 4,000 vertices.
+
+\paragraph{Stage 3: Variable elimination and exact dense frontier DP.}
+In the original sweep, the solver runs variable elimination~\cite{dechter1999bucket} in the model's chosen arithmetic mode when a component's elimination plan fits within the configured width cap (\DPVEMaxWidth{}) and cumulative planned table-size guard ($3.2 \times 10^7$ entries, roughly 256~MiB of 8-byte values).
+The rerun derives the table limit from available memory and also checks live allocations.
+On scaled-integer models, any component left unsolved by variable elimination proceeds to exact dense frontier DP, which retains DP states only for the active frontier separating processed and unprocessed vertices.
+Dense frontier DP runs when the effective frontier width (reduced by one under zero-field spin-flip symmetry) is at most 21 and the packed traceback fits in 256~MiB.
+
+\paragraph{Stage 4: Mini-bucket-pruned sparse frontier DP.}
+Remaining scaled-integer components within the configured frontier-width cap (\DPPrunedMaxFW{}) and per-worker size guard (2,500 variables) enter pruned sparse frontier DP.
+The solver first computes admissible suffix lower bounds using backward min-sum mini-bucket elimination with min-marginal cost shifting (moment matching)~\cite{dechter2003minibuckets,ihler2012join} in fixed-point integer arithmetic.
+The mini-bucket width bound is $W_b = 10$ and increases to $W_b = 12$ whenever the frontier width is at least 24.
+Forward sparse frontier DP then expands up to 500,000 states per frontier layer, pruning any partial state whose cost plus suffix bound cannot improve on a warm-started primal incumbent (obtained by random restarts with one-flip local search and beam search).
+Components exceeding all stage limits or the timer remain unsolved.
+
+\subsection{Runtime Trade-Offs and Targeted Guard Ablation}
+
+Across all \DPMutAllN{} jointly solved instances in \Cref{tab:dp-speedup}, Weak cuts shifted geometric mean DP time by \DPMutAllDPSpeedup{}$\times$ (counting zero-variable residuals as 0~s of DP) yet is roughly seven times slower in combined preparation and DP time (\DPMutAllETESpeedup{}$\times$ ratio) because most instances finish in milliseconds under Raw.
+Of the four nested subsets, only the one with Raw DP time of at least 1.00~s has a ratio of shifted geometric means above $1\times$ for combined time.
+Within this subset, Weak is faster on eight of the \DPMutOneSecN{} instances and reduces \DPMutOneSecWeakZero{} to zero variables.
+
+\input{\DPTableDir/table_dp_speedup.tex}
+
+In the single-process ablation (\Cref{tab:dp-guard-ablation}), the thin-level guard runs the $O(n + \abs{E})$ layered-graph test on connected inputs before preprocessing and disables elimination, pair-relation, star--triangle, and block reductions, restricting detected graphs to dominance and roof duality without contractions.
+On all \DPGuardQPLIBThinTriggered{} detected \texttt{QPLIB} graphs, this leaves the variable and interaction counts unchanged and eliminates every single-process \texttt{QPLIB} loss (\DPGuardQPLIBVanOpt{} to \DPGuardQPLIBThinOpt{} of 23).
+The guard also triggers on \DPGuardMINLPThinTriggered{} small \texttt{MINLPLib} instances with no loss in solved count.
+Adding exact zero-field hub fixing before preprocessing (while keeping Stage~1 active inside the DP solver) activates on \DPGuardMINLPHubTriggered{} \texttt{MINLPLib} Chimera encodings (each containing one homogenization apex spin of degree 302--2,031 while remaining vertices have degree at most 7).
+The two 2,032-variable Chimera independent-set models (already solved by Weak) now reduce to zero variables in under 0.3~s.
+Two Chimera Ising models ($n = 1{,}192$ and $n = 1{,}225$, minimum fill-in widths 44 and 42 under Weak) shrink to 15-variable residuals of width 8 solved by variable elimination, lifting \texttt{MINLPLib} from \DPGuardMINLPVanOpt{} to \DPGuardMINLPHubThinOpt{} of 29.
+Neither guard triggers on the three \texttt{MQLib} losses, which remain unsolved under Weak.
+
+\input{\DPTableDir/table_dp_guard_ablation.tex}
+\FloatBarrier

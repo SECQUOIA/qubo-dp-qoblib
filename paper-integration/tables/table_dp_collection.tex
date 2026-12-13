@@ -1,14 +1,19 @@
 \begin{table}[tbp]
 \centering
 \caption{%
-Exact closures without branch-and-bound search across \DPCohortTotal{} frozen \texttt{QUBOLib.jl} instances under Raw, Strong, and Weak \texttt{QUBOPreprocessing.jl} (\DPPrepBudgetSec{}~s soft preparation target) followed by the unified DP engine (\DPTimeLimitSec{}~s cap).
-Strong and Weak totals split empty-residual closures (\texttt{OPTIMAL\_PREPROCESSED}) and nontrivial DP closures (0+DP).
-Weak Unl.\ counts instances unsolved under Raw that Weak closes, with nontrivial DP unlocks in parentheses.
-Raw-Only counts instances closed under Raw that vanilla Weak does not close within the time limits.
-New Opt.\ counts solver-certified optimal statuses on entries lacking a \texttt{proven\_optimal = 1} record in \texttt{index.db}, with the count beyond empty-residual closures in parentheses.
-$^{\dagger}$Six additional open \texttt{QPLIB} instances are closed by checkpointed-traceback OpenMP frontier DP in \Cref{tab:dp-qplib-open11}, raising \texttt{QPLIB} new optimal statuses to 11 and the combined total to \DPNewProofsTotal{} (\DPNewProofsBeyondZero{} beyond empty residuals).
+Instances returning an optimal status under Raw, Strong, and Weak preprocessing paired with the four-stage dynamic programming solver.
+Across the \DPNonPlantedTotal{} non-planted instances, Weak preprocessing raises solved counts from \DPNonPlantedRawOpt{} to \DPNonPlantedWeakOpt{}, with \DPNonPlantedWeakGained{} gains and \DPNonPlantedWeakLost{} losses relative to Raw.
 }\label{tab:dp-collection}
-\footnotesize
-\setlength{\tabcolsep}{2.5pt}
+\small
+\setlength{\tabcolsep}{4.5pt}
 \input{\DPTableDir/dp_collection_table.tex}
+
+\smallskip
+\parbox{\linewidth}{\footnotesize
+\emph{Notes:} An instance counts as solved when preprocessing eliminates all variables or the dynamic programming solver returns an optimal status under a \DPTimeLimitSec{}~s internal wall-clock limit (including floating-point variable elimination, with no post-hoc elapsed-time cutoff).
+Strong and Weak also receive a \DPPrepBudgetSec{}~s soft preparation target ahead of dynamic programming.
+Under ``Weak,'' ``Empty'' counts instances in ``Solved'' reduced to zero variables without invoking dynamic programming.
+Under ``Weak vs.\ Raw,'' ``Gained'' counts instances solved under Weak but not Raw, ``Residual DP'' is the subset of ``Gained'' solved on a nonempty residual in dynamic programming, and ``Lost'' counts instances solved under Raw but not Weak.
+The planted XORSAT row pools all three \texttt{arXiv} collections (\DPPlantedSolved{} of \DPPlantedTotal{} solved in every mode, with four empty-residual reductions under Strong and Weak).
+}
 \end{table}
