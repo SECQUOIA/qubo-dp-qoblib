@@ -812,14 +812,14 @@ class TestIssue5ProvenanceResumeMISAndPatch(unittest.TestCase):
         self.assertEqual(len(computed), 14)
         self.assertEqual(computed, manifest["summary"])
 
-    def check_sweep_metrics(self, actual, frozen):
+    def check_sweep_metrics(self, actual, frozen, abs_tol=1e-14):
         # Python 3.12 changed float summation. Keep counts and keys exact.
         self.assertEqual(actual.keys(), frozen.keys())
         for key, expected in frozen.items():
             if isinstance(expected, dict):
-                self.check_sweep_metrics(actual[key], expected)
+                self.check_sweep_metrics(actual[key], expected, abs_tol)
             elif isinstance(expected, float):
-                self.assertTrue(math.isclose(actual[key], expected, rel_tol=1e-12, abs_tol=1e-14),
+                self.assertTrue(math.isclose(actual[key], expected, rel_tol=1e-12, abs_tol=abs_tol),
                                 f"{key}: {actual[key]} != {expected}")
             else:
                 self.assertEqual(actual[key], expected, key)
@@ -836,7 +836,8 @@ class TestIssue5ProvenanceResumeMISAndPatch(unittest.TestCase):
             str(REPO_ROOT / "results" / "qubolib_dp_sweep_cohort_ids.tsv"),
         )
         frozen = json.loads((REPO_ROOT / "results" / "dp_synergy_computed_metrics.json").read_text(encoding="utf-8"))
-        self.check_sweep_metrics(recomputed, frozen)
+        # The baseline publishes six decimal places.
+        self.check_sweep_metrics(recomputed, frozen, abs_tol=5.01e-7)
 
         # Verify subprocess execution under python3 -O reproduces committed macros and tabular bodies byte-identically
         with tempfile.TemporaryDirectory() as td:
