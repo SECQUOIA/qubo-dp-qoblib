@@ -24,7 +24,7 @@ from portfolio_a050_common import (  # noqa: E402
 )
 
 QOBLIB = os.environ.get("QOBLIB_DIR", "")
-OUT_DIR = os.environ.get("QOBLIB_OUT_DIR", str(REPO_ROOT / "results"))
+OUT_DIR = os.environ.get("QOBLIB_OUT_DIR", str(REPO_ROOT / "build"))
 
 
 # Certify LB > UB - 0.25 (at least 0.75-unit margin above UB - 1) using mip_abs_gap=0.15.
@@ -289,7 +289,7 @@ def format_cert_summary_line(r: dict) -> str:
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Strict 0.75-unit-margin certification of the 8 l=1e-5 open a050 instances.")
     ap.add_argument("--qoblib-dir", default=os.environ.get("QOBLIB_DIR"), required=not bool(os.environ.get("QOBLIB_DIR")), help="Path to local QOBLIB checkout")
-    ap.add_argument("--out-json", default=str(REPO_ROOT / "results" / "a050_8_strict_certs.json"), help="Output JSON path")
+    ap.add_argument("--out-json", default=os.path.join(OUT_DIR, "a050_8_strict_certs.json"), help="Output JSON path (default: %(default)s)")
     ap.add_argument("--time-limit", type=float, default=120.0)
     ap.add_argument("--workers", type=int, default=4)
     args = ap.parse_args()

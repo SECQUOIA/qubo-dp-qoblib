@@ -14,20 +14,21 @@ import argparse
 import atexit
 import csv
 import fcntl
-import glob
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import random
+import re
+import shutil
 import signal
 import subprocess
 import sys
 import time
 from collections import Counter
 
-from analyze_qubolib_dp_study import is_complete_mode, is_worker_error_record
+from analyze_qubolib_dp_study import is_complete_record
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_FILENAME = "sweep_run_config.json"
@@ -43,11 +44,8 @@ def completed_rows(path: Path):
                 row = json.loads(line)
             except (ValueError, UnicodeError):
                 continue
-            if is_worker_error_record(row) or type(row.get("instance_id")) is not int:
-                continue
-            if not all(is_complete_mode(row[k]) for k in ("raw", "strong", "weak")):
-                continue
-            yield row["instance_id"], line.rstrip()
+            if is_complete_record(row):
+                yield row["instance_id"], line.rstrip()
 
 
 def sha256_file(path: str | Path) -> str:
@@ -131,6 +129,7 @@ def build_run_config(
         cfg["h5_path"] = h5_resolved
         if os.path.isfile(h5_resolved):
             cfg["h5_size_bytes"] = os.path.getsize(h5_resolved)
+            cfg["h5_sha256"] = sha256_file(h5_resolved)
     proj_file = Path(project_toml) if project_toml else (REPO_ROOT / "Project.toml")
     if proj_file.is_file():
         cfg["project_toml_sha256"] = sha256_file(proj_file)
@@ -296,10 +295,15 @@ def main():
     # Preserve only complete results belonging to this cohort, even on forced resume.
     preserved_path = Path(run_dir) / "preserved_completed.jsonl"
     preserved: dict[int, bytes] = {}
-    for path in [preserved_path, *sorted(Path(run_dir).glob("shard_*.jsonl"))]:
+    outside: dict[int, bytes] = {}
+    old_shards = sorted(
+        p for p in Path(run_dir).iterdir()
+        if re.fullmatch(r"shard_[0-9]{2,}(?:\.jsonl|\.log|_ids\.txt)", p.name) and p.is_file()
+    )
+    for path in [preserved_path, *(p for p in old_shards if p.suffix == ".jsonl")]:
         for iid, line in completed_rows(path):
-            if iid in requested:
-                preserved.setdefault(iid, line)
+            bucket = preserved if iid in requested else outside
+            bucket.setdefault(iid, line)
 
     # Validate solver binary SHA-256 and hyperparameter consistency BEFORE mutating or resuming
     current_cfg = build_run_config(
@@ -318,21 +322,31 @@ def main():
         num_shards=args.num_shards,
         cohort_ids=requested,
     )
+    julia = shutil.which(args.julia_bin)
+    if not julia:
+        raise FileNotFoundError(f"Missing Julia executable {args.julia_bin}")
+    current_cfg["julia_bin"] = str(Path(julia).resolve())
+    current_cfg["julia_bin_sha256"] = sha256_file(julia)
     validate_or_write_resume_config(
         run_dir,
         current_cfg,
-        has_prior_records=bool(preserved),
+        has_prior_records=bool(preserved or outside),
         force_resume=args.force_resume,
     )
 
+    if outside:
+        backup = Path(run_dir) / f"outside-cohort-{time.time_ns()}.jsonl.bak"
+        with backup.open("xb") as f:
+            for line in outside.values():
+                f.write(line + b"\n")
     tmp_pres = preserved_path.with_suffix(".jsonl.tmp")
     with open(tmp_pres, "wb") as f:
         for iid in sorted(preserved):
             f.write(preserved[iid] + b"\n")
     os.replace(tmp_pres, preserved_path)
 
-    for p in glob.glob(os.path.join(run_dir, "shard_*")):
-        os.remove(p)
+    for p in old_shards:
+        p.unlink()
 
     # 3. Assign each outstanding ID to exactly one shard.
     cohort_manifest = os.path.join(run_dir, "cohort_ids.tsv")

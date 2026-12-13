@@ -52,7 +52,7 @@ python3 src/python/verify_witnesses.py --qoblib-dir /path/to/QOBLIB --h5-path /p
 
 The default checks cover archive consistency and the supplied QOBLIB models. Pass `--h5-path` to evaluate the native QPLIB and QUBOLib objectives. The 1,619 historical statuses include 141 numerical results. See [the verification limits and rerun history](REPORT.md#6-preprocessing-synergy-with-qubopreprocessingjl-3975-instances-and-constructive-guards).
 
-New runs write QPLIB results, MIS summaries and regenerated QUBOLib witnesses under `build/`. Filtered MIS runs use a separate subset file. Use a new sweep directory when the cohort, worker, binary or resource settings change. The launcher pins each worker to one thread and records the cohort and configuration. Older manifests may lack these fields. Use `--force-resume` only if combining runs is intentional. The launcher retains the previous configuration.
+New runs write study summaries, guard ablations, portfolio certificates, QPLIB results, MIS summaries and regenerated witnesses under `build/`. Filtered MIS runs use a separate subset file. Use a new sweep directory when the cohort, worker, binary or resource settings change. The launcher pins each worker to one thread and records the cohort, HDF5 content digest, Julia executable and configuration. Older manifests may lack these fields. Use `--force-resume` only if combining runs is intentional. The launcher retains the previous configuration.
 
 For the test suite install `python3 -m pip install '.[test]'` and run `python3 -m unittest discover -s tests` after the build. Run `julia --project=. -e 'using Pkg; Pkg.instantiate()'` before `julia --project=. tests/test_run_qubolib_dp_worker.jl`.
 

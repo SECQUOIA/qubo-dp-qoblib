@@ -9,14 +9,16 @@ with exact verified integer objectives, and emits 1-based active-node .sol files
 """
 import argparse
 import csv
+from contextlib import contextmanager
 from decimal import Decimal, ROUND_FLOOR
+import hashlib
 import json
 import lzma
 import math
 import os
 from pathlib import Path
 import re
-import shutil
+import tempfile
 import subprocess
 import sys
 
@@ -38,6 +40,8 @@ DEFAULT_DATE = "2026-12-11"
 DEFAULT_REFERENCE = "https://github.com/SECQUOIA/qubo-dp-qoblib"
 DEFAULT_PORTFOLIO_DIR = "20261211_TwinDP_SpectralOA_BernalGusev"
 DEFAULT_MIS_DIR = "20261211_BitsetDP_BernalGusev"
+# The submission describes specific historical runtimes, bounds and solver versions.
+ARCHIVED_PORTFOLIO_SHA256 = "31d43a15b14d86b362ae69673aaf7e7cbb85721432cbe9769d06ba08535d2292"
 HW_SPEC = "Intel(R) Xeon(R) w5-2565X (18 cores, 36 threads), 39 GiB RAM, Ubuntu Linux x86_64"
 
 _SAFE_SUB_NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]*\Z")
@@ -144,33 +148,28 @@ def check_submission_root_target(
     return parent_resolved, candidate
 
 
-def prepare_submission_root(
-    parent_dir: str,
-    sub_name: str,
-    *,
-    flag: str,
-    overwrite: bool,
-    qoblib_root: str | None = None,
-) -> str:
-    """Validate sub_name, verify containment under parent_dir/qoblib_root, and create target directory safely."""
-    _, candidate = check_submission_root_target(
-        parent_dir, sub_name, flag=flag, overwrite=overwrite, qoblib_root=qoblib_root
-    )
-    if candidate.exists() or candidate.is_symlink():
-        if not overwrite:
-            raise FileExistsError(
-                f"Submission directory already exists: {candidate}. Pass --overwrite to replace it."
-            )
-        # Re-verify unresolved components immediately before deletion.
-        check_submission_root_target(
-            parent_dir, sub_name, flag=flag, overwrite=True, qoblib_root=qoblib_root
-        )
-        shutil.rmtree(candidate)
-    # Create parent directories (already validated non-symlink) and target directory with exist_ok=False
-    # so concurrent creation without --overwrite never silently clobbers an existing directory.
-    candidate.parent.mkdir(parents=True, exist_ok=True)
-    candidate.mkdir(exist_ok=False)
-    return str(candidate)
+@contextmanager
+def staged_submission_root(parent_dir, sub_name, *, flag, overwrite, qoblib_root=None):
+    """Write a complete submission beside the target before publishing it."""
+    options = dict(flag=flag, overwrite=overwrite, qoblib_root=qoblib_root)
+    parent, target = check_submission_root_target(parent_dir, sub_name, **options)
+    parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".qoblib-", dir=parent) as tmp:
+        staged = Path(tmp) / "new"
+        staged.mkdir()
+        yield staged, target
+        check_submission_root_target(parent_dir, sub_name, **options)
+        previous = Path(tmp) / "previous"
+        if target.exists():
+            if not overwrite:
+                raise FileExistsError(target)
+            target.rename(previous)
+        try:
+            staged.rename(target)
+        except OSError:
+            if previous.exists():
+                previous.rename(target)
+            raise
 
 
 def compute_a050_row_bounds(rec: dict) -> dict:
@@ -341,25 +340,49 @@ def to_live_portfolio_names(old_inst: str, group: str) -> tuple[str, str, str, i
     return po_group, po_inst, base, int(bstr), hdr_lam
 
 
-def build_portfolio_submission(
-    qoblib_root: str,
-    witness_root: str,
-    manifest: dict,
-    *,
-    sub_name: str,
-    submitter: str,
-    affiliation: str,
-    date_str: str,
-    reference: str,
-    overwrite: bool = False,
-):
-    # Reject contradictory certificates before replacing an existing submission.
-    bounds_by_instance = {r["instance"]: compute_a050_row_bounds(r) for r in manifest["portfolio_a050"]}
-    sub_parent = os.path.join(qoblib_root, "06-portfolio", "submissions")
-    sub_root = prepare_submission_root(
-        sub_parent, sub_name, flag="--portfolio-dir", overwrite=overwrite, qoblib_root=qoblib_root
-    )
+def validate_archived_portfolio(manifest):
+    """Check the cohorts and claims printed in the historical submission README."""
+    a010, a050 = manifest["portfolio_a010"], manifest["portfolio_a050"]
+    for rows, family in ((a010, "a010"), (a050, "a050")):
+        ids = {to_live_portfolio_names(r["instance"], r["group"])[1] for r in rows}
+        if len(rows) != 64 or len(ids) != 64 or any(not key.startswith(f"po_{family}_") for key in ids):
+            raise ValueError(f"Expected 64 distinct {family} instances")
+    if (
+        any(r["proved_optimal"] is not True or r["opt_bound"] != r["best_obj"] for r in a010)
+        or sum(r["prev_status"] == "TIME_LIMIT" for r in a010) != 38
+        or any(r["newly_closed"] is not (r["prev_status"] == "TIME_LIMIT") for r in a010)
+    ):
+        raise ValueError("Expected 64 proved a010 instances including 38 previous timeouts")
+    counts = {"easy": 0, "new": 0, "open": 0}
+    bounds = {}
+    for r in a050:
+        name = r["instance"]
+        b = compute_a050_row_bounds(r)
+        bounds[name] = b
+        lam = float(name.rsplit("_l", 1)[1])
+        group = "easy" if lam in (0, 1e-6) else "new" if lam == 1e-5 else "open"
+        counts[group] += 1
+        if (
+            r["proved_optimal"] != (group != "open")
+            or r["prev_status"] != ("OPTIMAL" if group == "easy" else "TIME_LIMIT")
+            or r["newly_closed"] is not (group == "new")
+        ):
+            raise ValueError(f"Unexpected a050 certification cohort for {name}")
+        if group != "easy" and Decimal(b["opt_bound_str"]) <= Decimal(str(r["prev_gur_lb"])):
+            raise ValueError(f"Published lower bound does not improve the previous bound for {name}")
+        if group == "open" and r["best_obj"] <= r["prev_bqp_obj"]:
+            raise ValueError(f"Open incumbent for {name} contradicts archived primal gap disclosure")
+    if counts != {"easy": 16, "new": 8, "open": 40}:
+        raise ValueError(f"Expected 16 easy, 8 newly closed and 40 open a050 instances, got {counts}")
+    records = json.dumps([a010, a050], sort_keys=True).encode()
+    if hashlib.sha256(records).hexdigest() != ARCHIVED_PORTFOLIO_SHA256:
+        raise ValueError("Portfolio records differ from the archived submission. Use its original manifest.")
+    return bounds
 
+
+def _write_portfolio_submission(
+    qoblib_root, witness_root, manifest, *, sub_root, bounds_by_instance, submitter, affiliation, date_str, reference
+):
     conv_script = os.path.join(qoblib_root, "06-portfolio", "misc", "lp_sol_to_canonical.py")
     if not os.path.isfile(conv_script):
         raise FileNotFoundError(f"Missing converter {conv_script}")
@@ -392,6 +415,8 @@ def build_portfolio_submission(
             stdout=subprocess.DEVNULL,
         )
 
+        if not os.path.isfile(out_sol) or os.path.getsize(out_sol) == 0:
+            raise ValueError(f"Converter produced no solution for {po_inst}")
         qs_path = resolve_portfolio_qs_path(qoblib_root, po_group, po_inst)
         if qs_path is None:
             raise FileNotFoundError(
@@ -642,29 +667,10 @@ def build_portfolio_submission(
             "`.qs.xz` models and QOBLIB's Rust checker (`check_portfolio`), and verified by the authors."
             " OpenAI Codex (GPT-6.3 Astra) assisted with subsequent validation changes and the description of the archived portfolio runs.\n"
         )
-    return sub_root
 
 
-def build_mis_submission(
-    qoblib_root: str,
-    witness_root: str,
-    manifest: dict,
-    *,
-    sub_name: str,
-    submitter: str,
-    affiliation: str,
-    date_str: str,
-    reference: str,
-    overwrite: bool = False,
-):
-    mis_recs = manifest.get("independentset_exact", [])
-    if not mis_recs:
-        return None
-    sub_parent = os.path.join(qoblib_root, "07-independentset", "submissions")
-    sub_root = prepare_submission_root(
-        sub_parent, sub_name, flag="--mis-dir", overwrite=overwrite, qoblib_root=qoblib_root
-    )
-
+def _write_mis_submission(qoblib_root, witness_root, manifest, *, sub_root, submitter, affiliation, date_str, reference):
+    mis_recs = manifest["independentset_exact"]
     for rec in mis_recs:
         inst = validate_sub_name(str(rec["instance"]), flag="manifest MIS instance")
         inst_out = os.path.join(sub_root, inst)
@@ -780,7 +786,6 @@ def build_mis_submission(
             "Google Antigravity (Gemini 4 Neon), then reviewed, independently audited against raw "
             "`.gph` instances and `check_stableset`, and verified by the authors.\n"
         )
-    return sub_root
 
 
 def main():
@@ -806,58 +811,25 @@ def main():
     with open(os.path.join(args.witness_root, "qoblib_witness_manifest.json"), encoding="utf-8") as f:
         manifest = json.load(f)
 
-    # Pre-validate both submission targets and MIS inputs before writing any output
-    # to avoid leaving half-written directories on bad manifests or missing model files.
-    check_submission_root_target(
-        os.path.join(args.qoblib_root, "06-portfolio", "submissions"),
-        args.portfolio_dir,
-        flag="--portfolio-dir",
-        overwrite=args.overwrite,
-        qoblib_root=args.qoblib_root,
-    )
-    if manifest.get("independentset_exact"):
-        check_submission_root_target(
-            os.path.join(args.qoblib_root, "07-independentset", "submissions"),
-            args.mis_dir,
-            flag="--mis-dir",
-            overwrite=args.overwrite,
-            qoblib_root=args.qoblib_root,
-        )
-        for rec in manifest["independentset_exact"]:
-            inst = validate_sub_name(str(rec["instance"]), flag="manifest MIS instance")
-            mis_qs = os.path.join(
-                args.qoblib_root, "07-independentset", "models", "binary_unconstrained", "qs_files", f"{inst}.qs.xz"
-            )
-            if not os.path.isfile(mis_qs):
-                raise FileNotFoundError(f"Missing MIS QUBO .qs.xz model file: {mis_qs}")
-            raw_sol = os.path.join(args.witness_root, rec["sol_rel"])
-            if not os.path.isfile(raw_sol):
-                raise FileNotFoundError(f"Missing MIS witness .sol file: {raw_sol}")
-    p_root = build_portfolio_submission(
-        args.qoblib_root,
-        args.witness_root,
-        manifest,
-        sub_name=args.portfolio_dir,
-        submitter=args.submitter,
-        affiliation=args.affiliation,
-        date_str=args.date,
-        reference=args.reference,
-        overwrite=args.overwrite,
-    )
-    m_root = build_mis_submission(
-        args.qoblib_root,
-        args.witness_root,
-        manifest,
-        sub_name=args.mis_dir,
-        submitter=args.submitter,
-        affiliation=args.affiliation,
-        date_str=args.date,
-        reference=args.reference,
-        overwrite=args.overwrite,
-    )
+    bounds = validate_archived_portfolio(manifest)
+    mis = manifest.get("independentset_exact", [])
+    if len(mis) != 30 or len({r["instance"] for r in mis}) != 30 or any(r["proved_optimal"] is not True for r in mis):
+        raise ValueError("Expected 30 distinct proved independent-set instances")
+    root = Path(args.qoblib_root)
+    options = dict(qoblib_root=root, overwrite=args.overwrite)
+    metadata = dict(submitter=args.submitter, affiliation=args.affiliation, date_str=args.date, reference=args.reference)
+    with (
+        staged_submission_root(root / "06-portfolio/submissions", args.portfolio_dir,
+                               flag="--portfolio-dir", **options) as (portfolio, p_root),
+        staged_submission_root(root / "07-independentset/submissions", args.mis_dir,
+                               flag="--mis-dir", **options) as (independent, m_root),
+    ):
+        _write_portfolio_submission(root, args.witness_root, manifest, sub_root=portfolio,
+                                    bounds_by_instance=bounds, **metadata)
+        _write_mis_submission(root, args.witness_root, manifest, sub_root=independent, **metadata)
+
     print(f"Generated portfolio submission at: {p_root}")
-    if m_root:
-        print(f"Generated independentset submission at: {m_root}")
+    print(f"Generated independentset submission at: {m_root}")
 
 
 if __name__ == "__main__":

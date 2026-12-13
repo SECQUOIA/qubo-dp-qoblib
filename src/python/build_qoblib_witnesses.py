@@ -30,7 +30,7 @@ REPO_ROOT = SCRIPT_DIR.parents[1]
 RESULTS_DIR = str(REPO_ROOT / "results")
 BIN_DIR = str(REPO_ROOT / "build")
 QOBLIB = os.environ.get("QOBLIB_DIR", "")
-OUT_ROOT = str(REPO_ROOT / "witnesses" / "qoblib")
+OUT_ROOT = str(Path(os.environ.get("QOBLIB_OUT_DIR", REPO_ROOT / "build")) / "witnesses" / "qoblib")
 
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
@@ -697,7 +697,7 @@ def main():
     global QOBLIB, OUT_ROOT, RESULTS_DIR, BIN_DIR
     ap = argparse.ArgumentParser(description="Build and verify QOBLIB 06-portfolio and 07-independentset witness packages.")
     ap.add_argument("--qoblib-dir", default=os.environ.get("QOBLIB_DIR"), required=not bool(os.environ.get("QOBLIB_DIR")), help="Path to local QOBLIB checkout")
-    ap.add_argument("--out-root", default=str(REPO_ROOT / "witnesses" / "qoblib"), help="Output witness directory")
+    ap.add_argument("--out-root", default=OUT_ROOT, help="Output witness directory (default: %(default)s)")
     ap.add_argument("--results-dir", default=str(REPO_ROOT / "results"), help="Directory containing cached a050 JSON results")
     ap.add_argument("--bin-dir", default=str(REPO_ROOT / "build"), help="Directory containing compiled C++ binaries")
     args = ap.parse_args()
