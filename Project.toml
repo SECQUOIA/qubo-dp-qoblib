@@ -1,5 +1,5 @@
 [deps]
-HDF5 = "f67ccb44-e63f-5c2f-89bd-6dc0ccc4ba2f"
+HDF5 = "f67ccb44-e63f-5c2f-98bd-6dc0ccc4ba2f"
 JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
 Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 QUBOPreprocessing = "ce9b04da-6a94-4a97-978a-34bf3f916ed2"

@@ -14,6 +14,7 @@ Clearly separates three verification scopes:
      are reported transparently from archive metadata.
 """
 import argparse
+from collections import Counter
 import csv
 from fractions import Fraction
 import gzip
@@ -21,7 +22,46 @@ import json
 import lzma
 import math
 import os
-import sys
+
+
+def classify_certification_tier(status: str, exact_int: bool, residual_exact: bool) -> str:
+    """Classify a retained witness after accounting for any rounding at export."""
+    if not isinstance(exact_int, bool) or not isinstance(residual_exact, bool):
+        raise ValueError("exact_int and residual_exact must be JSON booleans")
+    if exact_int and residual_exact and status in {
+        "OPTIMAL_EXACT_VE", "OPTIMAL_DENSE_FDP", "OPTIMAL_PRUNED_DP", "OPTIMAL_PREPROCESSED",
+        "OPTIMAL_THIN_LEVEL_OPENMP", "OPTIMAL_EMPTY", "OPTIMAL_TRIVIAL",
+    }:
+        return "exact_integer_proof"
+    if not exact_int and status == "OPTIMAL_PREPROCESSED" and not residual_exact:
+        return "rounded_empty_residual"
+    if not exact_int and status == "OPTIMAL_EXACT_VE":
+        return "binary64_ve_solver_status" if residual_exact else "binary64_ve_rounded_residual"
+    raise ValueError(f"Unsupported certification metadata: {status=}, {exact_int=}, {residual_exact=}")
+
+
+def is_strict_improvement(sense: str, objective: float, previous: float | None) -> bool:
+    if sense not in ("min", "max"):
+        raise ValueError(f"Invalid objective sense {sense!r}")
+    if previous is None:
+        return False
+    if not math.isfinite(previous):
+        raise ValueError(f"Invalid previous best {previous!r}")
+    eps = 1e-5 * max(1.0, abs(previous))
+    return objective < previous - eps if sense == "min" else objective > previous + eps
+
+
+def improvement_row(record: dict) -> dict:
+    """Project a verified witness onto the improvement CSV schema."""
+    return {
+        **{k: record[k] for k in ("instance_id", "collection", "family", "name", "n", "sense", "qubolib_prev_best")},
+        "verified_obj": record["obj_verified"],
+        "verified_obj_str": record["obj_verified_str"],
+        "mode": record["mode"],
+        "status": record["status"],
+        "exact_int_cert": record["certification_tier"] == "exact_integer_proof",
+        "certification_tier": record["certification_tier"],
+    }
 
 
 def _parse_exact_int_token(tok: str) -> int:
@@ -99,6 +139,7 @@ def verify_qs_sol(qs_xz_path: str, sol_path: str) -> int:
     n = 0
     lin: dict[int, int] = {}
     quad: list[tuple[int, int, int]] = []
+    entries = 0
     with lzma.open(qs_xz_path, "rt", encoding="utf-8") as f:
         got_hdr = False
         for line in f:
@@ -113,12 +154,13 @@ def verify_qs_sol(qs_xz_path: str, sol_path: str) -> int:
             if not got_hdr:
                 if len(toks) < 2:
                     raise ValueError(f"Malformed .qs header in {qs_xz_path}: {line!r}")
-                n = int(toks[0])
+                n, expected_entries = int(toks[0]), int(toks[1])
                 got_hdr = True
             else:
                 if len(toks) < 3:
                     raise ValueError(f"Malformed .qs entry in {qs_xz_path}: {line!r}")
                 i, j, v = int(toks[0]) - 1, int(toks[1]) - 1, _parse_exact_int_token(toks[2])
+                entries += 1
                 if i < 0 or i >= n or j < 0 or j >= n:
                     raise ValueError(f"Out-of-range .qs index ({i+1}, {j+1}) in {qs_xz_path}")
                 if v == 0:
@@ -129,6 +171,8 @@ def verify_qs_sol(qs_xz_path: str, sol_path: str) -> int:
                     quad.append((i, j, 2 * v))
     if not got_hdr:
         raise ValueError(f"Missing header in {qs_xz_path}")
+    if entries != expected_entries:
+        raise ValueError(f"Expected {expected_entries} entries in {qs_xz_path}, got {entries}")
     x = read_and_validate_sol_vector(sol_path, n)
     acc = offset
     for i, c in lin.items():
@@ -157,6 +201,8 @@ def verify_gph_sol(gph_path: str, sol_path: str) -> int:
         raise ValueError(f"Missing/invalid problem line in {gph_path}")
     x = read_and_validate_sol_vector(sol_path, n)
     for u, v in edges:
+        if not (0 <= u < n and 0 <= v < n):
+            raise ValueError(f"Out-of-range edge ({u + 1}, {v + 1}) in {gph_path}")
         if x[u] == 1 and x[v] == 1:
             raise ValueError(f"Independent-set edge conflict ({u + 1}, {v + 1}) in {sol_path}")
     return sum(x)
@@ -267,8 +313,12 @@ def verify_repository_witnesses(repo_root: str, *, qoblib_dir: str | None = None
         qob_manifest = json.load(f)
     p_all = qob_manifest["portfolio_a010"] + qob_manifest["portfolio_a050"]
     mis_all = qob_manifest["independentset_exact"]
-    if len(p_all) != 128:
-        raise ValueError(f"Expected 128 QOBLIB portfolio manifest entries, got {len(p_all)}")
+    for family, count in (("portfolio_a010", 64), ("portfolio_a050", 64), ("independentset_exact", 30)):
+        if len(qob_manifest[family]) != count:
+            raise ValueError(f"Expected {count} QOBLIB {family} entries, got {len(qob_manifest[family])}")
+    for key in ("instance", "sol_rel"):
+        if len({r[key] for r in p_all + mis_all}) != len(p_all) + len(mis_all):
+            raise ValueError(f"Duplicate QOBLIB {key} in witness manifest")
 
     if qoblib_dir:
         qs_root = os.path.join(qoblib_dir, "06-portfolio/models/unconstrained_quadratic_optimization/qs_files")
@@ -318,16 +368,18 @@ def verify_repository_witnesses(repo_root: str, *, qoblib_dir: str | None = None
             q11 = json.load(f)
         if len(q11) != 11:
             raise ValueError(f"Expected 11 QPLIB open11 entries, got {len(q11)}")
+        if len({int(r["instance_id"]) for r in q11}) != 11 or len({r["sol_file"] for r in q11}) != 11:
+            raise ValueError("Duplicate QPLIB open11 instance or solution file")
         for r in q11:
             if r.get("double_pass_verified") is not True:
                 raise ValueError(f"QPLIB entry {r.get('name')} missing double_pass_verified=True")
             sol_p = os.path.join(wdir, "qplib_open11", r["sol_file"])
             x_vec = read_and_validate_sol_vector(sol_p, int(r["n"]))
+            expected = parse_exact_rational(r.get("exact_opt_str"))
+            if expected is None or float(expected) != r["exact_opt"]:
+                raise ValueError(f"QPLIB {r['name']}: invalid or inconsistent exact_opt_str={r.get('exact_opt_str')!r}")
             if h5_handle is not None:
                 v_exact = eval_h5_native_exact(h5_handle, int(r["instance_id"]), x_vec)
-                expected = parse_exact_rational(r.get("exact_opt_str"))
-                if expected is None:
-                    raise ValueError(f"QPLIB {r['name']}: unparseable exact_opt_str={r.get('exact_opt_str')!r}")
                 if v_exact != expected:
                     raise ValueError(f"QPLIB {r['name']} HDF5 primal mismatch: {v_exact} != {expected}")
         if h5_handle is not None:
@@ -343,16 +395,14 @@ def verify_repository_witnesses(repo_root: str, *, qoblib_dir: str | None = None
             )
 
         # 3. QUBOLib 1,619 solver-reported optimal witnesses check
-        cnt = 0
-        tier_counts = {
-            "exact_integer_proof": 0,
-            "binary64_ve_exact_residual": 0,
-            "binary64_ve_rounded_residual": 0,
-            "rounded_empty_residual": 0,
-        }
         seen_ids: set[int] = set()
-        records_by_id: dict[int, dict] = {}
-        with gzip.open(os.path.join(wdir, "qubolib/qubolib_1619_new_proofs.jsonl.gz"), "rt", encoding="utf-8") as gz:
+        tier_counts = Counter()
+        arxiv_tiers = Counter()
+        by_collection = Counter()
+        beyond_zero = 0
+        improvements: dict[int, dict] = {}
+        archive = os.path.join(wdir, "qubolib/qubolib_1619_new_proofs.jsonl.gz")
+        with gzip.open(archive, "rt", encoding="utf-8") as gz:
             for lineno, line in enumerate(gz, start=1):
                 r = json.loads(line)
                 iid = int(r["instance_id"])
@@ -360,126 +410,81 @@ def verify_repository_witnesses(repo_root: str, *, qoblib_dir: str | None = None
                     raise ValueError(f"Duplicate QUBOLib instance_id {iid} at line {lineno}")
                 seen_ids.add(iid)
                 x_vec = validate_bitstring(r.get("x_orig"), int(r["n"]), f"QUBOLib id={iid} line={lineno}")
-                is_ex = bool(r.get("exact_int"))
-                is_res_ex = bool(r.get("residual_exact"))
-                status = str(r.get("status", ""))
-                if is_ex and is_res_ex:
-                    derived_tier = "exact_integer_proof"
-                    tier_counts["exact_integer_proof"] += 1
-                elif status == "OPTIMAL_PREPROCESSED" and not is_res_ex:
-                    derived_tier = "rounded_empty_residual"
-                    tier_counts["rounded_empty_residual"] += 1
-                elif not is_res_ex:
-                    derived_tier = "binary64_ve_rounded_residual"
-                    tier_counts["binary64_ve_rounded_residual"] += 1
-                else:
-                    derived_tier = "binary64_ve_solver_status"
-                    tier_counts["binary64_ve_exact_residual"] += 1
-                if r.get("certification_tier") and r["certification_tier"] != derived_tier:
-                    raise ValueError(
-                        f"QUBOLib id={iid}: certification_tier={r['certification_tier']!r} != derived {derived_tier!r}"
-                    )
-
+                tier = classify_certification_tier(r.get("status"), r.get("exact_int"), r.get("residual_exact"))
+                if r.get("certification_tier") != tier:
+                    raise ValueError(f"QUBOLib id={iid}: certification_tier={r.get('certification_tier')!r} != {tier!r}")
                 expected_fr = parse_exact_rational(r.get("obj_verified_str"))
-                if expected_fr is None:
-                    raise ValueError(
-                        f"QUBOLib id={iid} ({r.get('name')}): missing or malformed exact obj_verified_str={r.get('obj_verified_str')!r}"
-                    )
+                if expected_fr is None or r["obj_verified"] != float(expected_fr):
+                    raise ValueError(f"QUBOLib id={iid}: malformed or inconsistent obj_verified_str")
                 if h5_handle is not None:
                     v_exact = eval_h5_native_exact(h5_handle, iid, x_vec)
                     if v_exact != expected_fr:
                         raise ValueError(
                             f"QUBOLib exact primal mismatch on id={iid} ({r.get('name')}): {v_exact} != {expected_fr}"
                         )
-                records_by_id[iid] = {
-                    "obj_verified_str": str(r["obj_verified_str"]),
-                    "certification_tier": derived_tier,
-                    "exact_int_cert": (derived_tier == "exact_integer_proof"),
-                    "sense": str(r["sense"]),
-                }
-                cnt += 1
+                improved = is_strict_improvement(r["sense"], float(expected_fr), r["qubolib_prev_best"])
+                if r.get("strict_incumbent_improvement") is not improved:
+                    raise ValueError(f"QUBOLib id={iid}: inconsistent strict_incumbent_improvement")
+                if improved:
+                    improvements[iid] = improvement_row(r)
+
+                key = "binary64_ve_exact_residual" if tier == "binary64_ve_solver_status" else tier
+                tier_counts[key] += 1
+                if r["collection"].startswith("arXiv"):
+                    arxiv_tiers[key] += 1
+                by_collection[r["collection"]] += 1
+                beyond_zero += r["beyond_zero_residual"]
+        cnt = len(seen_ids)
         if cnt != 1619:
             raise ValueError(f"Expected 1619 QUBOLib witness records, got {cnt}")
 
-        # 4. Audit qubolib_219_incumbent_improvements.csv schema, row cross-checks, and summary totals
+        # 4. Every strict improvement must appear once, with the values computed from that witness.
+        if len(improvements) != 219:
+            raise ValueError(f"Expected 219 strict improvements, got {len(improvements)}")
         imp_csv = os.path.join(wdir, "qubolib/qubolib_219_incumbent_improvements.csv")
         with open(imp_csv, newline="", encoding="utf-8") as f:
             rdr = csv.DictReader(f)
-            fields = set(rdr.fieldnames or [])
-            if "new_proven_opt" in fields or "new_proven_opt_str" in fields:
-                raise ValueError("qubolib_219_incumbent_improvements.csv must not use mislabeled new_proven_opt columns")
-            for req_col in ("verified_obj", "verified_obj_str", "exact_int_cert", "certification_tier"):
-                if req_col not in fields:
-                    raise ValueError(f"qubolib_219_incumbent_improvements.csv missing column {req_col!r}")
-            imp_rows = list(rdr)
-        if len(imp_rows) != 219:
-            raise ValueError(f"Expected 219 incumbent improvement rows, got {len(imp_rows)}")
-        seen_imp_ids: set[int] = set()
-        imp_exact_cnt = 0
-        for row_idx, row in enumerate(imp_rows, start=2):
-            iid = int(row["instance_id"])
-            if iid in seen_imp_ids:
-                raise ValueError(f"Duplicate instance_id {iid} in qubolib_219_incumbent_improvements.csv:{row_idx}")
-            seen_imp_ids.add(iid)
-            rec_ref = records_by_id.get(iid)
-            if rec_ref is None:
-                raise ValueError(f"Incumbent improvement id={iid} missing from qubolib_1619_new_proofs.jsonl.gz")
-            if row["verified_obj_str"] != rec_ref["obj_verified_str"]:
-                raise ValueError(
-                    f"CSV verified_obj_str mismatch on id={iid}: {row['verified_obj_str']!r} != {rec_ref['obj_verified_str']!r}"
-                )
-            if row["certification_tier"] != rec_ref["certification_tier"]:
-                raise ValueError(
-                    f"CSV certification_tier mismatch on id={iid}: {row['certification_tier']!r} != {rec_ref['certification_tier']!r}"
-                )
-            if row["exact_int_cert"] not in ("True", "False"):
-                raise ValueError(f"Invalid exact_int_cert={row['exact_int_cert']!r} on id={iid}")
-            row_is_exact = row["exact_int_cert"] == "True"
-            if row_is_exact != rec_ref["exact_int_cert"]:
-                raise ValueError(f"CSV exact_int_cert mismatch on id={iid}: {row_is_exact} != {rec_ref['exact_int_cert']}")
-            if row_is_exact:
-                imp_exact_cnt += 1
-            sense = row["sense"]
-            if sense != rec_ref["sense"]:
-                raise ValueError(f"CSV sense mismatch on id={iid}: {sense!r} != {rec_ref['sense']!r}")
-            prev_best = float(row["qubolib_prev_best"])
-            ver_obj = float(row["verified_obj"])
-            if sense == "min":
-                if not (ver_obj < prev_best - 1e-6):
-                    raise ValueError(f"CSV id={iid} (min) is not a strict improvement: {ver_obj} vs {prev_best}")
-            elif sense == "max":
-                if not (ver_obj > prev_best + 1e-6):
-                    raise ValueError(f"CSV id={iid} (max) is not a strict improvement: {ver_obj} vs {prev_best}")
-            else:
-                raise ValueError(f"CSV id={iid}: invalid sense {sense!r}")
+            if rdr.fieldnames != list(next(iter(improvements.values()))):
+                raise ValueError("Unexpected incumbent improvement CSV schema")
+            seen_imp_ids: set[int] = set()
+            for row in rdr:
+                iid = int(row["instance_id"])
+                if iid in seen_imp_ids or iid not in improvements:
+                    raise ValueError(f"Duplicate or unexpected incumbent improvement id={iid}")
+                seen_imp_ids.add(iid)
+                for field, value in improvements[iid].items():
+                    if row[field] != str(value):
+                        raise ValueError(f"CSV {field} mismatch on id={iid}: {row[field]!r} != {value!r}")
+        if seen_imp_ids != improvements.keys():
+            raise ValueError(f"Missing incumbent improvement IDs: {sorted(improvements.keys() - seen_imp_ids)}")
 
-        summary_json = os.path.join(wdir, "qubolib/qubolib_witness_summary.json")
-        if os.path.isfile(summary_json):
-            with open(summary_json, encoding="utf-8") as f:
-                qsum = json.load(f)
-            expected_summary = {
-                "total_new_solver_optimal_statuses": cnt,
-                "exact_integer_proofs_total": tier_counts["exact_integer_proof"],
-                "binary64_ve_statuses_non_arxiv": (
-                    tier_counts["binary64_ve_exact_residual"] + tier_counts["binary64_ve_rounded_residual"]
-                ),
-                "binary64_ve_exact_residual_non_arxiv": tier_counts["binary64_ve_exact_residual"],
-                "binary64_ve_rounded_residual_non_arxiv": tier_counts["binary64_ve_rounded_residual"],
-                "rounded_empty_residual_statuses_non_arxiv": tier_counts["rounded_empty_residual"],
-                "continuous_weight_statuses_non_arxiv": (
-                    tier_counts["binary64_ve_exact_residual"]
-                    + tier_counts["binary64_ve_rounded_residual"]
-                    + tier_counts["rounded_empty_residual"]
-                ),
-                "total_strict_incumbent_improvements": len(imp_rows),
-                "exact_integer_incumbent_improvements": imp_exact_cnt,
-                "continuous_weight_incumbent_improvements": len(imp_rows) - imp_exact_cnt,
-            }
-            for k, exp_v in expected_summary.items():
-                if qsum.get(k) != exp_v:
-                    raise ValueError(
-                        f"qubolib_witness_summary.json mismatch on {k!r}: {qsum.get(k)!r} != {exp_v!r}"
-                    )
+        with open(os.path.join(wdir, "qubolib/qubolib_witness_summary.json"), encoding="utf-8") as f:
+            qsum = json.load(f)
+        non_arxiv = tier_counts - arxiv_tiers
+        imp_exact_cnt = sum(row["exact_int_cert"] for row in improvements.values())
+        imp_families = Counter(f"{row['collection']}:{row['family']}" for row in improvements.values())
+        expected_summary = {
+            "total_new_solver_optimal_statuses": cnt,
+            "solver_optimal_statuses_non_arxiv": sum(non_arxiv.values()),
+            "exact_integer_proofs_total": tier_counts["exact_integer_proof"],
+            "exact_integer_proofs_non_arxiv": non_arxiv["exact_integer_proof"],
+            "exact_integer_proofs_arxiv": arxiv_tiers["exact_integer_proof"],
+            "binary64_ve_statuses_non_arxiv": non_arxiv["binary64_ve_exact_residual"] + non_arxiv["binary64_ve_rounded_residual"],
+            "binary64_ve_exact_residual_non_arxiv": non_arxiv["binary64_ve_exact_residual"],
+            "binary64_ve_rounded_residual_non_arxiv": non_arxiv["binary64_ve_rounded_residual"],
+            "rounded_empty_residual_statuses_non_arxiv": non_arxiv["rounded_empty_residual"],
+            "continuous_weight_statuses_non_arxiv": sum(non_arxiv.values()) - non_arxiv["exact_integer_proof"],
+            "statuses_beyond_zero_residual": beyond_zero,
+            "total_strict_incumbent_improvements": len(improvements),
+            "exact_integer_incumbent_improvements": imp_exact_cnt,
+            "continuous_weight_incumbent_improvements": len(improvements) - imp_exact_cnt,
+            "by_collection": dict(by_collection),
+            "improvements_by_collection_family": dict(imp_families),
+            "proofs_gz_bytes": os.path.getsize(archive),
+        }
+        for k, exp_v in expected_summary.items():
+            if qsum.get(k) != exp_v:
+                raise ValueError(f"qubolib_witness_summary.json mismatch on {k!r}: {qsum.get(k)!r} != {exp_v!r}")
 
         tier_str = (
             f"{tier_counts['exact_integer_proof']} exact-integer proofs, "
@@ -506,7 +511,7 @@ def verify_repository_witnesses(repo_root: str, *, qoblib_dir: str | None = None
         report["qplib_open11"] = len(q11)
         report["qubolib_witnesses"] = cnt
         report["qubolib_tiers"] = tier_counts
-        report["qubolib_improvements"] = len(imp_rows)
+        report["qubolib_improvements"] = len(improvements)
         return report
     finally:
         if h5_handle is not None:

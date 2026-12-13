@@ -3,6 +3,8 @@
 > **STATUS: PREPARED LOCALLY, NOT YET POSTED.**
 > Per `ZIB-AOPT/QOBLIB` `AI_POLICY.md` (which prohibits automated agents from opening pull requests) and project instructions, this PR has **not** been pushed or opened automatically. The clean public pull request body lives in [`PR_BODY.md`](PR_BODY.md) using QOBLIB's official `.github/PULL_REQUEST_TEMPLATE/submission_results.md` format so internal checklist items are never posted upstream.
 
+The packaged portfolio results preserve the original objectives, bounds and runtimes. The [implementation archived with the results](https://github.com/SECQUOIA/qubo-dp-qoblib/tree/d21586d86eacb2b50b2d32898407f10415e28c17/src/python) shifted only negative eigenvalues. The archive contains no per-run source hashes. Its logs do not establish whether every historical HiGHS status would pass current checks. The updated patch corrects the method description in the portfolio summaries and READMEs. The historical validation log predates these wording changes. Before submission, review the revised text and rerun the official checks below.
+
 ## Pre-Submission Checklist (Before Opening)
 
 1. **Make `SECQUOIA/qubo-dp-qoblib` public:** Every `*_summary.csv` and submission-root `README.md` sets `Reference` to `https://github.com/SECQUOIA/qubo-dp-qoblib`, which is currently **private**. Switch `SECQUOIA/qubo-dp-qoblib` to public right before opening the QOBLIB PR so maintainers can inspect the code, technical report, and audit logs.
@@ -23,7 +25,7 @@
 
 ## Commands to Push and Open the PR When Ready (Human-Executed)
 
-Your fork `bernalde/QOBLIB` already exists on GitHub (currently behind upstream `ZIB-AOPT/QOBLIB` `main`). Apply the validated patch on top of fresh `upstream/main`, re-verify with QOBLIB's CI tools, push to `bernalde/QOBLIB`, and open the PR using the clean standalone [`PR_BODY.md`](PR_BODY.md):
+Your fork `bernalde/QOBLIB` already exists on GitHub (currently behind upstream `ZIB-AOPT/QOBLIB` `main`). Apply the prepared patch on top of fresh `upstream/main`, re-verify with QOBLIB's CI tools, push to `bernalde/QOBLIB`, and open the PR using the clean standalone [`PR_BODY.md`](PR_BODY.md):
 
 ```bash
 git clone https://github.com/bernalde/QOBLIB.git qoblib-submit

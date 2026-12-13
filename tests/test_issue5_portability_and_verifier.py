@@ -12,8 +12,12 @@ import re
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_PY = REPO_ROOT / "src" / "python"
@@ -119,6 +123,7 @@ class TestIssue5PortabilityAndHygiene(unittest.TestCase):
         jl_cfg = tomllib.loads((REPO_ROOT / "Project.toml").read_text(encoding="utf-8"))
         for pkg in ("HDF5", "JSON", "Printf", "QUBOTools", "QUBOPreprocessing"):
             self.assertIn(pkg, jl_cfg["deps"], f"Missing {pkg} in Project.toml")
+        self.assertEqual(jl_cfg["deps"]["HDF5"], "f67ccb44-e63f-5c2f-98bd-6dc0ccc4ba2f")
         self.assertEqual(jl_cfg["compat"]["QUBOPreprocessing"], "0.2.0")
         self.assertEqual(jl_cfg["compat"]["QUBOTools"], "0.16.4")
 
@@ -535,7 +540,7 @@ class TestIssue5ProvenanceResumeMISAndPatch(unittest.TestCase):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         recomputed_auto = mod.compute_metrics_from_sweep(str(auto_gz), str(coh_path))
-        self.assertEqual(recomputed_auto, metrics["computed_metrics"])
+        self.check_sweep_metrics(recomputed_auto, metrics["computed_metrics"])
 
     def test_launcher_resume_config_mismatch_rejected_unless_forced(self):
         import launch_qubolib_dp_sweep as launcher
@@ -807,6 +812,18 @@ class TestIssue5ProvenanceResumeMISAndPatch(unittest.TestCase):
         self.assertEqual(len(computed), 14)
         self.assertEqual(computed, manifest["summary"])
 
+    def check_sweep_metrics(self, actual, frozen):
+        # Python 3.12 changed float summation. Keep counts and keys exact.
+        self.assertEqual(actual.keys(), frozen.keys())
+        for key, expected in frozen.items():
+            if isinstance(expected, dict):
+                self.check_sweep_metrics(actual[key], expected)
+            elif isinstance(expected, float):
+                self.assertTrue(math.isclose(actual[key], expected, rel_tol=1e-12, abs_tol=1e-14),
+                                f"{key}: {actual[key]} != {expected}")
+            else:
+                self.assertEqual(actual[key], expected, key)
+
     def test_latex_generator_recomputes_from_archived_jsonl_gz(self):
         import importlib.util
 
@@ -819,19 +836,7 @@ class TestIssue5ProvenanceResumeMISAndPatch(unittest.TestCase):
             str(REPO_ROOT / "results" / "qubolib_dp_sweep_cohort_ids.tsv"),
         )
         frozen = json.loads((REPO_ROOT / "results" / "dp_synergy_computed_metrics.json").read_text(encoding="utf-8"))
-        for k in (
-            "source_sweep_n", "na_reduced", "na_w_drop", "na_w_same", "na_w_inc",
-            "hub_fixed_raw_total", "hub_fixed_raw_opt",
-            "wk_beats_str", "wk_beats_str_zero", "wk_beats_str_dp", "str_beats_wk", "str_only_cases",
-        ):
-            self.assertEqual(recomputed[k], frozen[k], f"Mismatch on {k}")
-        self.assertEqual(set(recomputed["strata"]), set(frozen["strata"]))
-        for sk in frozen["strata"]:
-            sr, sf = recomputed["strata"][sk], frozen["strata"][sk]
-            self.assertEqual(sr["N"], sf["N"], f"Mismatch on strata[{sk}].N")
-            self.assertEqual(sr["n_weak_empty_residual"], sf["n_weak_empty_residual"], f"Mismatch on strata[{sk}].empty")
-            for fk in ("sgm_raw_dp", "sgm_wk_dp", "sgm_wk_tot", "dp_speedup", "e2e_speedup", "state_comp"):
-                self.assertAlmostEqual(sr[fk], sf[fk], places=4, msg=f"Mismatch on strata[{sk}].{fk}")
+        self.check_sweep_metrics(recomputed, frozen)
 
         # Verify subprocess execution under python3 -O reproduces committed macros and tabular bodies byte-identically
         with tempfile.TemporaryDirectory() as td:

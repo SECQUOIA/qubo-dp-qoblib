@@ -180,18 +180,32 @@ def compute_a050_row_bounds(rec: dict) -> dict:
       - `-0.1` on `infeas_lb` (legacy 1-decimal rounded spectral exclusion bound)
       - `-0.0001` on proved `raw_cert_lb` (legacy 4-decimal rounded cert LB)
       - `-0.01` on open `opt_bound` (legacy 2-decimal rounded open LB)
-    Raises ValueError if a proved record violates strict certification margin >= 0.75.
+    Rejects inconsistent bounds and proved records below the required margin of 0.75.
     """
     best_obj_int = int(rec["best_obj"])
-    proved = bool(rec["proved_optimal"])
-    is_floored = bool(rec.get("bound_is_floored", False))
+    proved = rec["proved_optimal"]
+    is_floored = rec.get("bound_is_floored", False)
+    if not isinstance(proved, bool) or not isinstance(is_floored, bool):
+        raise ValueError(f"Invalid certification flags for {rec['instance']}")
+    incumbents = [best_obj_int]
+    if rec.get("prev_bqp_obj") is not None:
+        incumbents.append(int(rec["prev_bqp_obj"]))
+    if rec.get("uqo_best") is not None:
+        incumbents.append(-int(rec["uqo_best"]))
+    incumbent = min(incumbents)
+    key = "raw_cert_lb" if proved else "opt_bound"
+    if rec.get(key) is None or rec.get("infeas_lb") is None:
+        raise ValueError(f"Missing lower bound for {rec['instance']}")
+    raw_lb = float(rec[key])
+    if raw_lb > incumbent:
+        raise ValueError(f"Lower bound {raw_lb} exceeds incumbent {incumbent} for {rec['instance']}")
 
     infeas_raw_dec = floor_bound_decimal(float(rec["infeas_lb"]), 1)
     infeas_guard = Decimal("0") if is_floored else Decimal("0.1")
     safe_infeas_dec = floor_bound_decimal(infeas_raw_dec - infeas_guard, 1)
 
     if proved:
-        raw_cert_dec = floor_bound_decimal(float(rec["raw_cert_lb"]), 4)
+        raw_cert_dec = floor_bound_decimal(raw_lb, 4)
         legacy_guard = Decimal("0") if is_floored else Decimal("0.0001")
         guarded_oa_dec = floor_bound_decimal(raw_cert_dec - legacy_guard, 4)
         safe_cert_dec = min(guarded_oa_dec, safe_infeas_dec)
@@ -209,7 +223,7 @@ def compute_a050_row_bounds(rec: dict) -> dict:
             "infeas_gap_dec": safe_infeas_dec - Decimal(best_obj_int),
         }
 
-    raw_open_dec = floor_bound_decimal(float(rec["opt_bound"]), 4)
+    raw_open_dec = floor_bound_decimal(raw_lb, 4)
     legacy_open_guard = Decimal("0") if is_floored else Decimal("0.01")
     guarded_open_dec = floor_bound_decimal(raw_open_dec - legacy_open_guard, 4)
     safe_open_dec = min(guarded_open_dec, safe_infeas_dec)
@@ -256,18 +270,22 @@ def compute_expanded_qubo_coeff_stats(qs_xz_path: str) -> tuple[int, int, int]:
     """Compute exact aggregated (signed_min, signed_max, nnz) of expanded QUBO coefficients (lin_i and 2*v_ij)."""
     agg: dict[tuple[int, int], int] = {}
     with lzma.open(qs_xz_path, "rt", encoding="utf-8") as f:
-        seen_hdr = False
+        declared = None
+        entries = 0
         for line in f:
             s = line.strip()
             if not s or s.startswith("#"):
                 continue
-            if not seen_hdr:
-                seen_hdr = True
+            if declared is None:
+                n, declared = map(int, s.split())
                 continue
             toks = s.split()
             if len(toks) != 3:
                 raise ValueError(f"Malformed .qs entry in {qs_xz_path}: {s!r}")
             i, j, v = int(toks[0]), int(toks[1]), int(toks[2])
+            entries += 1
+            if not (1 <= i <= n and 1 <= j <= n):
+                raise ValueError(f"QUBO variable out of range in {qs_xz_path}: {s}")
             if v == 0:
                 continue
             if i == j:
@@ -276,6 +294,8 @@ def compute_expanded_qubo_coeff_stats(qs_xz_path: str) -> tuple[int, int, int]:
             else:
                 key = (i, j) if i < j else (j, i)
                 agg[key] = agg.get(key, 0) + 2 * v
+    if entries != declared:
+        raise ValueError(f"QUBO entry count mismatch in {qs_xz_path}: declared {declared}, found {entries}")
     nz = [val for val in agg.values() if val != 0]
     if not nz:
         return (0, 0, 0)
@@ -333,6 +353,8 @@ def build_portfolio_submission(
     reference: str,
     overwrite: bool = False,
 ):
+    # Reject contradictory certificates before replacing an existing submission.
+    bounds_by_instance = {r["instance"]: compute_a050_row_bounds(r) for r in manifest["portfolio_a050"]}
     sub_parent = os.path.join(qoblib_root, "06-portfolio", "submissions")
     sub_root = prepare_submission_root(
         sub_parent, sub_name, flag="--portfolio-dir", overwrite=overwrite, qoblib_root=qoblib_root
@@ -408,9 +430,8 @@ def build_portfolio_submission(
         else:
             modeling = "QUBO (exact twin-symmetry spectral-shift outer-approximation MILP)"
             workflow = (
-                "Load raw .qs.xz QUBO; verify exact penalty decomposition and 3-unit twin symmetry; "
-                "shift period risk Hessians by minimum eigenvalue with exact unary linearization; "
-                "run Kelley LP cuts followed by iterative HiGHS 1.14.0 OA-MILP rounds and raw-QUBO verification."
+                "Group symmetric holdings in the raw .qs.xz QUBO. Linearize the spectral shifts exactly. "
+                "Apply Kelley LP cuts and iterative HiGHS 1.14.0 OA-MILP rounds. Verify the primal against the raw QUBO."
             )
             # Per QOBLIB CONTRIBUTING.md, # Successful Runs counts runs within Success Threshold
             # of the algorithm's own best feasible solution (1/1 for a 1-run deterministic solve).
@@ -423,13 +444,13 @@ def build_portfolio_submission(
             # report wall-clock in Total Runtime; thread-summed CPU time not logged.
             cpu_str = "N/A"
             T_val = int(rec["T"])
-            bounds = compute_a050_row_bounds(rec)
+            bounds = bounds_by_instance[rec["instance"]]
             safe_infeas_dec = bounds["safe_infeas_dec"]
             oa_dim_note = (
                 f"Variable counts, # Non-Zero Coefficients, and signed Coefficients Range refer to the "
                 f"aggregated expanded raw QUBO (n={rec['n_vars']} binaries); the OA-MILP reformulation uses "
                 f"{T_val * 100} twin-count variables, {(T_val - 1) * 100} L1 transition variables, {T_val} "
-                "epigraph variables, plus 300 binary unary-shift variables per shifted period (lambda_min < 1e-3)."
+                "epigraph variables, plus 300 binary unary-shift variables per shifted period."
             )
             if proved:
                 n_a050_proved += 1
@@ -558,9 +579,8 @@ def build_portfolio_submission(
             "closing 38 instances that timed out at 1 hour in `20250819_MIP_Schicker`.\n"
             f"- **`a050_*_b020` ({n_a050_proved}/64 certified optimal via HiGHS floating-point MILP bounds; 48/48 open bounds tightened):** "
             "Exact twin-symmetry spectral-shift outer-approximation MILP (`certify_a050_8.py` and `sweep_a050_all48.py`, "
-            "Python 3.13, HiGHS 1.14.0). Shifting every period with $\\lambda_{\\min}(M_t) < 10^{-3}$ by "
-            "$\\delta_t = \\max(0, -\\lambda_{\\min}(M_t)) + 10^{-3}$ and linearizing the diagonal shift "
-            "exactly over $k \\in \\{0, 1, 2, 3\\}$ yields a convex integer quadratic program solved by "
+            "Python 3.13, HiGHS 1.14.0). The archived implementation shifted periods with $\\lambda_{\\min}(M_t) < 0$ by $\\delta_t = -\\lambda_{\\min}(M_t) + 10^{-3}$. "
+            "Linearizing the diagonal shift exactly over $k \\in \\{0, 1, 2, 3\\}$ yields a convex integer quadratic program solved by "
             "Kelley LP cuts and iterative OA-MILP rounds. This certifies optimality on all 16 `l0`/`l1e-6` "
             "instances (`results/a050_easy16_certs.json`, 0.63-5.52 s each, raw margins >= 0.9617) and closes all "
             "8 open `l1e-5` instances (`results/a050_8_strict_certs.json`, 4.93-88.12 s each, raw margins >= 0.8583 "
@@ -570,7 +590,10 @@ def build_portfolio_submission(
             "solver time limits and 3 HiGHS threads, with conservative `-0.01` OA-bound and `-0.1` spectral-bound "
             "downward guards applied to archived rounded values so serialized bounds never round upward).\n\n"
             "## Certification Scope and Open-Instance Primal Disclosure\n\n"
-            f"- **Certification boundary (`a050`):** The {n_a050_proved} `a050` optimality claims rely on HiGHS 1.14.0 "
+            "- **Certification boundary (`a050`):** These 64 archived runs predate the current model and HiGHS status checks. "
+            "The archived records do not establish the original solver statuses. "
+            "Current reruns also shift periods with $0 \\le \\lambda_{\\min}(M_t) < 10^{-3}$ by $10^{-3}$. "
+            f"The {n_a050_proved} `a050` optimality claims rely on HiGHS 1.14.0 "
             f"floating-point MILP dual bounds (minimum guarded margin `{min_margin_str}` after exact `Decimal` "
             "flooring and conservative `-0.0001` legacy rounding guard across all 16 `a050_easy16_certs.json` and "
             "8 `a050_8_strict_certs.json` records at $|\\text{obj}| \\approx 6 \\times 10^5$, together with guarded "
@@ -616,7 +639,8 @@ def build_portfolio_submission(
             "## AI disclosure\n\n"
             "assisted: C++20 and Python solver implementations, verification scripts, and submission packaging were "
             "drafted with Google Antigravity (Gemini 4 Neon), then reviewed, independently audited against raw "
-            "`.qs.xz` models and QOBLIB's Rust checker (`check_portfolio`), and verified by the authors.\n"
+            "`.qs.xz` models and QOBLIB's Rust checker (`check_portfolio`), and verified by the authors."
+            " OpenAI Codex (GPT-6.3 Astra) assisted with subsequent validation changes and the description of the archived portfolio runs.\n"
         )
     return sub_root
 

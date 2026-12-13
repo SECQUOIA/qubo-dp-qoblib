@@ -195,6 +195,16 @@ class TestIssue1ResourceBudgets(unittest.TestCase):
         x = [int(c) for c in res["x"]]
         self.assertEqual(eval_qubo(n, lin, edges, x), true_opt)
 
+    def test_stage3a_width_cap_under_ordering_time_pressure(self):
+        # K(2, 20000) has minimum elimination width 2. Ordering can time out
+        # updating the hubs, leaving a cheap index order that still needs width 2.
+        n = 20002
+        edges = [(u, v, -1) for u in range(n - 2) for v in (n - 2, n - 1)]
+        payload = format_problem_budget(n, [0] * n, edges, mem_mib=64, time_s=0.1)
+        res = run_solver(payload, ["--ve-max-w", "1", "--dense-max-eff-w", "0", "--pruned-max-fw", "0"])[0]
+        self.assertEqual(res["ve_comps"], 0)
+        self.assertIn(res["status"], ("SKIPPED_WIDTH", "TIME_LIMIT"))
+
     def test_stage3a_ve_budget_fallthrough_to_dense_fdp(self):
         # 5x5 grid has treewidth 5; forcing --ve-max-w 3 must fall through cleanly to Stage 3b
         n = 16
@@ -296,6 +306,33 @@ class TestIssue1ResourceBudgets(unittest.TestCase):
         x = [int(c) for c in res["x"]]
         self.assertEqual(eval_qubo(n, lin, edges, x), res["obj"])
 
+    def test_stage4_suffix_budget_includes_small_factor_storage(self):
+        # Width 1 produces 383,306 retained unary terms on K132. Their values
+        # alone fit, but their indices and vector descriptors do not.
+        n = 132
+        lin = [-1] * n
+        edges = [(u, v, 1) for u in range(n) for v in range(u + 1, n)]
+        payload = format_problem_budget(n, lin, edges, mem_mib=24, time_s=4)
+        res = run_solver(payload, ["--wmb-wb", "1"])[0]
+        self.assertEqual(res["status"], "MEM_LIMIT")
+        self.assertTrue(res["hit_mem_limit"])
+        self.assertFalse(res["used_wide_key"])
+        # Selecting k vertices costs k(k-1)/2 - k, minimized at k=1 or 2.
+        self.assertLessEqual(res["lb"], -1)
+        self.assertGreaterEqual(res["obj"], -1)
+        self.assertEqual(eval_qubo(n, lin, edges, list(map(int, res["x"]))), res["obj"])
+
+    def test_stage4_deadline_during_large_mini_bucket(self):
+        # The first WMB elimination alone would do over 200 million updates.
+        n = 201
+        edges = [(u, v, 1) for u in range(n) for v in range(u + 1, n)]
+        payload = format_problem_budget(n, [-1] * n, edges, mem_mib=2048, time_s=0.02)
+        res = run_solver(payload, ["--wmb-wb", "20"], timeout=5)[0]
+        self.assertEqual(res["status"], "TIME_LIMIT")
+        self.assertLess(res["wmb_s"], 0.5)
+        self.assertLessEqual(res["lb"], -1)
+        self.assertGreaterEqual(res["obj"], -1)
+
     def test_graceful_mem_limit_reporting_with_valid_bounds(self):
         # Frustrated 26-vertex 50%-density graph: get exact opt via Stage 3a/3b or large budget,
         # then force Stage 4 with tiny max_states -> MEM_LIMIT + certified lb <= opt <= obj
@@ -386,6 +423,19 @@ class TestIssue1ResourceBudgets(unittest.TestCase):
         self.assertLessEqual(res["lb"], res["obj"])
         self.assertLessEqual(res["lb"], -0.5 * n + 1e-12)
 
+    def test_float64_partial_lower_bound_includes_roundoff_in_completed_ve(self):
+        # VE loses two unit contributions on the first component. The separate
+        # K17 cannot fit, so its partial result needs a safe global lower bound.
+        n = 19
+        lin = [-(2**53), -1] + [0] * 17
+        edges = [(0, 1, -1)] + [(u, v, 1) for u in range(2, n) for v in range(u + 1, n)]
+        payload = format_problem_budget(n, lin, edges, exact_int=0, mem_mib=1, time_s=5)
+        res = run_solver(payload)[0]
+        self.assertEqual(res["status"], "MEM_LIMIT")
+        self.assertEqual(res["ve_comps"], 1)
+        self.assertLessEqual(res["lb"], -(2**53) - 2)
+        self.assertGreaterEqual(res["obj"], -(2**53) - 2)
+
     def test_float64_tiny_negative_bound_not_truncated_to_zero(self):
         """Regression for Round-1 F4: -1e-16 lower bound must serialize with defaultfloat precision (<= -1e-16)."""
         lin = [0.0, 0.0]
@@ -461,6 +511,9 @@ class TestIssue1ResourceBudgets(unittest.TestCase):
         self.assertEqual(r14["status"], "OPTIMAL_DENSE_FDP")
         self.assertGreater(r14["parallel_gather_steps"], 0)
         self.assertEqual(r14["obj"], opt14)
+        serial = run_solver(p14, ["--ve-max-w", "0", "--threads", "1"])[0]
+        self.assertEqual(serial["parallel_gather_steps"], 0)
+        self.assertEqual(serial["obj"], opt14)
 
         # 3) --force-wide-key exercises WideKey forward DP vs brute force on non-zf and zf graphs
         for zf in (False, True):

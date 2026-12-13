@@ -52,7 +52,12 @@ class VerifiedA050Instance:
     infeas_lb: float
     const_term: float
 
-    def eval_raw_from_k(self, k_int: np.ndarray, *, raise_on_infeasible: bool = True) -> int:
+    @property
+    def min_holdings(self) -> int:
+        """The budget slack bits must encode B_MAX minus total holdings."""
+        return max(0, self.B_MAX - sum(w for _, w in self.s2_slots))
+
+    def bits_from_k(self, k_int: np.ndarray, *, raise_on_infeasible: bool = True) -> np.ndarray | None:
         if k_int.shape != (self.T, self.G):
             raise ValueError(f"Expected k_int shape {(self.T, self.G)}, got {k_int.shape}")
         x = np.zeros(self.n, dtype=np.int8)
@@ -64,10 +69,10 @@ class VerifiedA050Instance:
             net_pos = 0
             for g in range(self.G):
                 kg = int(k_int[t, g])
-                if not (0 <= kg <= 3):
+                if kg != k_int[t, g] or not (0 <= kg <= 3):
                     if raise_on_infeasible:
-                        raise ValueError(f"k_int[{t}, {g}]={kg} out of [0, 3]")
-                    return 10**18
+                        raise ValueError(f"Expected an integer in [0, 3] for k_int[{t}, {g}], got {k_int[t, g]}")
+                    return None
                 sum_k += kg
                 net_pos += kg if (g % 2 == 0) else -kg
                 a, par = g // 2, g % 2
@@ -80,13 +85,19 @@ class VerifiedA050Instance:
                     raise ValueError(
                         f"Period {t} slack out of range: y={yv} not in [0, {y_cap}] or s2={s2v} not in [0, {s2_cap}]"
                     )
-                return 10**18
+                return None
             for s, w in self.y_slots:
                 if yv & w:
                     x[blk[s]] = 1
             for s, w in self.s2_slots:
                 if s2v & w:
                     x[blk[s]] = 1
+        return x
+
+    def eval_raw_from_k(self, k_int: np.ndarray, *, raise_on_infeasible: bool = True) -> int | None:
+        x = self.bits_from_k(k_int, raise_on_infeasible=raise_on_infeasible)
+        if x is None:
+            return None
         val = int(self.offset)
         for i in range(self.n):
             if x[i]:
@@ -111,9 +122,17 @@ def floor_bound(val: float, digits: int) -> float:
     return float(floor_bound_decimal(val, digits))
 
 
-def compute_global_qubo_lb(oa_lb: float, infeas_lb: float) -> float:
-    """Global raw-QUBO lower bound is min(L_OA, L_infeas) across feasible and infeasible branches."""
-    return min(float(oa_lb), float(infeas_lb))
+def checked_oa_bounds(oa_lb, infeas_lb, raw_ub, *, digits, known_ub=None):
+    """Check the feasible branch against a reconstructed solution and the global bound against any known incumbent."""
+    if not math.isfinite(oa_lb) or oa_lb <= -1e29:
+        return None, None
+    oa = floor_bound_decimal(oa_lb, digits)
+    if raw_ub is not None and oa > raw_ub:
+        raise ValueError(f"OA lower bound {oa} exceeds reconstructed incumbent {raw_ub}")
+    global_lb = min(oa, floor_bound_decimal(infeas_lb, digits))
+    if known_ub is not None and global_lb > known_ub:
+        raise ValueError(f"Global lower bound {global_lb} exceeds known incumbent {known_ub}")
+    return oa, global_lb
 
 
 def _parse_exact_int_token(tok: str, label: str) -> int:
@@ -168,17 +187,22 @@ def parse_and_verify_a050_qubo(
     if not lines:
         raise ValueError(f"Empty QUBO file: {path}")
     hdr = lines[0].split()
-    if len(hdr) < 2:
+    if len(hdr) != 2:
         raise ValueError(f"Malformed QUBO header in {path}: {lines[0]!r}")
     n = _parse_exact_int_token(hdr[0], "n_vars")
     if n <= 0:
         raise ValueError(f"Invalid variable count n={n} in {path}")
 
-    lin = np.zeros(n, dtype=np.int64)
+    declared = _parse_exact_int_token(hdr[1], "entry count")
+    if declared != len(lines) - 1:
+        raise ValueError(f"QUBO entry count mismatch in {path}: declared {declared}, found {len(lines) - 1}")
+
+    # Combine duplicate entries in Python integers before narrowing to the model arrays.
+    diagonal = [0] * n
     edge_map: Dict[Tuple[int, int], int] = {}
     for line in lines[1:]:
         toks = line.split()
-        if len(toks) < 3:
+        if len(toks) != 3:
             raise ValueError(f"Malformed QUBO entry line in {path}: {line!r}")
         i = _parse_exact_int_token(toks[0], "row index") - 1
         j = _parse_exact_int_token(toks[1], "col index") - 1
@@ -186,11 +210,14 @@ def parse_and_verify_a050_qubo(
         if not (0 <= i < n and 0 <= j < n):
             raise ValueError(f"Variable index out of range in {path}: ({i + 1}, {j + 1}) for n={n}")
         if i == j:
-            lin[i] += v
+            diagonal[i] += v
         else:
             u, w_idx = (i, j) if i < j else (j, i)
             edge_map[(u, w_idx)] = edge_map.get((u, w_idx), 0) + 2 * v
 
+    if any(abs(v) > 2**53 for v in diagonal) or any(abs(q) > 2**53 for q in edge_map.values()):
+        raise ValueError("Aggregated QUBO coefficient exceeds the exact binary64 integer range")
+    lin = np.asarray(diagonal, dtype=np.int64)
     edges: List[Tuple[int, int, int]] = []
     adj_big: List[List[int]] = [[] for _ in range(n)]
     for (i, j), q in sorted(edge_map.items()):

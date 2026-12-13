@@ -46,12 +46,17 @@ def recompute_census_dedup(dp_witness_gz: str, parent_census_csv: str, census_ts
     with gzip.open(dp_witness_gz, "rt", encoding="utf-8") as f:
         dp_recs = [json.loads(l) for l in f if l.strip()]
     sweep_recs = [r for r in dp_recs if r["mode"] != "openmp_double_pass_thin_level"]
+    if len({int(r["instance_id"]) for r in sweep_recs}) != len(sweep_recs):
+        raise ValueError("Expected one retained sweep witness per instance")
 
     opt_by_id = {}
     with open(parent_census_csv, encoding="utf-8") as f:
         for row in csv.DictReader(f):
             if row["global_optimal"].lower() == "true":
-                opt_by_id.setdefault(int(row["instance_id"]), row)
+                iid = int(row["instance_id"])
+                objective = parse_rat(row["objective_exact"])
+                if opt_by_id.setdefault(iid, objective) != objective:
+                    raise ValueError(f"Conflicting census optima for instance {iid}")
 
     ov_ids = set(int(r["instance_id"]) for r in sweep_recs) & set(opt_by_id)
     overlap_recs = [r for r in sweep_recs if int(r["instance_id"]) in ov_ids]
@@ -60,11 +65,6 @@ def recompute_census_dedup(dp_witness_gz: str, parent_census_csv: str, census_ts
     outside_arxiv = [r for r in outside_recs if r["collection"].startswith("arXiv")]
 
     exact_overlap = [r for r in overlap_recs if r["exact_int"] and r["residual_exact"]]
-    exact_overlap_matches = sum(
-        1
-        for r in exact_overlap
-        if parse_rat(r["obj_verified_str"]) == parse_rat(opt_by_id[int(r["instance_id"])]["objective_exact"])
-    )
     exact_overlap_empty = sum(1 for r in exact_overlap if r["status"] == "OPTIMAL_PREPROCESSED")
     exact_overlap_dp = len(exact_overlap) - exact_overlap_empty
 
@@ -72,11 +72,10 @@ def recompute_census_dedup(dp_witness_gz: str, parent_census_csv: str, census_ts
         r for r in overlap_recs
         if r["status"] == "OPTIMAL_PREPROCESSED" and not (r["exact_int"] and r["residual_exact"])
     ]
-    rounded_empty_overlap_matches = sum(
-        1
-        for r in rounded_empty_overlap
-        if parse_rat(r["obj_verified_str"]) == parse_rat(opt_by_id[int(r["instance_id"])]["objective_exact"])
-    )
+    for r in exact_overlap + rounded_empty_overlap:
+        iid = int(r["instance_id"])
+        if parse_rat(r["obj_verified_str"]) != opt_by_id[iid]:
+            raise ValueError(f"Instance {iid} ({r['status']}) disagrees with the census optimum")
 
     float_ve_overlap = [r for r in overlap_recs if r["status"] == "OPTIMAL_EXACT_VE" and not r["exact_int"]]
     if len(exact_overlap) + len(rounded_empty_overlap) + len(float_ve_overlap) != len(overlap_recs):
@@ -87,9 +86,12 @@ def recompute_census_dedup(dp_witness_gz: str, parent_census_csv: str, census_ts
     disagreements = []
     for r in float_ve_overlap:
         iid = int(r["instance_id"])
-        c_val = parse_rat(opt_by_id[iid]["objective_exact"])
+        c_val = opt_by_id[iid]
         d_val = parse_rat(r["obj_verified_str"])
         if c_val != d_val:
+            if not ((r["sense"] == "min" and d_val > c_val) or
+                    (r["sense"] == "max" and d_val < c_val)):
+                raise ValueError(f"Instance {iid} is not strictly worse than the census optimum")
             rel = abs(float(c_val - d_val)) / max(1.0, abs(float(c_val)))
             disagreements.append({
                 "instance_id": iid,
@@ -138,10 +140,10 @@ def recompute_census_dedup(dp_witness_gz: str, parent_census_csv: str, census_ts
         "overlap_with_parent_census": len(overlap_recs),
         "overlap_non_planted": sum(1 for r in overlap_recs if not r["collection"].startswith("arXiv")),
         "overlap_planted": sum(1 for r in overlap_recs if r["collection"].startswith("arXiv")),
-        "overlap_exact_int_exact_matches": exact_overlap_matches,
+        "overlap_exact_int_exact_matches": len(exact_overlap),
         "overlap_exact_int_dp": exact_overlap_dp,
         "overlap_exact_int_empty_residual": exact_overlap_empty,
-        "overlap_rounded_empty_exact_matches": rounded_empty_overlap_matches,
+        "overlap_rounded_empty_exact_matches": len(rounded_empty_overlap),
         "outside_census_total": len(outside_recs),
         "outside_census_planted": len(outside_arxiv),
         "outside_census_non_planted": len(outside_na),
@@ -149,7 +151,9 @@ def recompute_census_dedup(dp_witness_gz: str, parent_census_csv: str, census_ts
         "outside_census_non_planted_weak_retained": sum(1 for r in outside_na if r["mode"] == "weak"),
         "outside_census_non_planted_exact_int": sum(1 for r in outside_na if r["exact_int"] and r["residual_exact"]),
         "outside_census_non_planted_float_or_rounded": sum(1 for r in outside_na if not (r["exact_int"] and r["residual_exact"])),
-        "outside_census_non_planted_rounded_ve": sum(1 for r in outside_na if not r["residual_exact"]),
+        "outside_census_non_planted_rounded_ve": sum(
+            1 for r in outside_na if r["status"] == "OPTIMAL_EXACT_VE" and not r["residual_exact"]
+        ),
         "overlap_float_ve_comparable": len(float_ve_overlap),
         "overlap_float_ve_disagreements_count": len(disagreements),
         "overlap_float_ve_disagreements_min_rel_gap": min((d["rel_gap"] for d in disagreements), default=0.0),
@@ -168,7 +172,9 @@ def compute_metrics_from_sweep(sweep_path: str, census_tsv: str) -> dict:
     else:
         jl_paths = sorted(glob.glob(os.path.join(sweep_path, "*.jsonl")))
         gz_paths = sorted(glob.glob(os.path.join(sweep_path, "*.jsonl.gz")))
-        paths = jl_paths if jl_paths else gz_paths
+        if gz_paths and (jl_paths or len(gz_paths) > 1):
+            raise ValueError("Ambiguous sweep directory. Select one .jsonl.gz archive explicitly.")
+        paths = jl_paths or gz_paths
     for p in paths:
         opener = gzip.open if p.endswith(".gz") else open
         with opener(p, "rt", encoding="utf-8") as f:
@@ -180,7 +186,13 @@ def compute_metrics_from_sweep(sweep_path: str, census_tsv: str) -> dict:
                         k in r and isinstance(r[k], dict) for k in ("raw", "strong", "weak")
                     ):
                         continue
-                    recs[int(r["instance_id"])] = r
+                    iid = int(r["instance_id"])
+                    if iid in recs:
+                        raise ValueError(
+                            f"Multiple sweep records for instance {iid}. Select a single archive "
+                            "or a directory of disjoint shards with --sweep-dir."
+                        )
+                    recs[iid] = r
     if len(recs) != 3975:
         raise ValueError(f"Expected 3975 sweep records from {sweep_path}, got {len(recs)}")
 
@@ -281,8 +293,8 @@ def main():
 
     ap = argparse.ArgumentParser(description="Generate LaTeX macros and tabular bodies for the DP study.")
     ap.add_argument("--results-dir", default=os.path.join(repo_root, "results"))
-    ap.add_argument("--out-dir", default=script_dir)
-    ap.add_argument("--sweep-dir", default=None, help="Optional raw sweep .jsonl.gz file or JSONL directory to recompute metrics")
+    ap.add_argument("--out-dir", help="Write generated tables, macros and any recomputed census JSON here")
+    ap.add_argument("--sweep-dir", help="Recompute the fixed-cutoff paper metrics from one .jsonl.gz archive or a directory of JSONL shards")
     ap.add_argument("--census-tsv", default=None, help="Optional full census_all_9294.tsv (required with --recompute-dedup) or cohort TSV (defaults to results/qubolib_dp_sweep_cohort_ids.tsv for --sweep-dir)")
     ap.add_argument("--recompute-dedup", default=None, help="Optional parent census witnesses.csv path to recompute dp_synergy_census_dedup.json")
     ap.add_argument("--skip-macro-check", action="store_true", help="Skip unused/undefined macro verification")
@@ -294,25 +306,35 @@ def main():
         guard = json.load(f)
 
     dedup_path = os.path.join(args.results_dir, "dp_synergy_census_dedup.json")
-    dedup_recomputed = False
     if args.recompute_dedup:
         if not args.census_tsv:
             raise ValueError("--census-tsv is required with --recompute-dedup")
         dp_wit = os.path.join(repo_root, "witnesses/qubolib/qubolib_1619_new_proofs.jsonl.gz")
         dedup = recompute_census_dedup(dp_wit, args.recompute_dedup, args.census_tsv)
-        dedup_recomputed = True
+        if args.out_dir:
+            dedup_path = os.path.join(args.out_dir, os.path.basename(dedup_path))
     else:
         with open(dedup_path, encoding="utf-8") as f:
             dedup = json.load(f)
 
+    with open(os.path.join(args.results_dir, "dp_synergy_computed_metrics.json"), encoding="utf-8") as f:
+        computed = json.load(f)
     if args.sweep_dir:
         census_tsv = args.census_tsv or os.path.join(args.results_dir, "qubolib_dp_sweep_cohort_ids.tsv")
         if not os.path.isfile(census_tsv):
             raise ValueError(f"Missing cohort/census TSV {census_tsv} required for --sweep-dir recomputation")
-        computed = compute_metrics_from_sweep(args.sweep_dir, census_tsv)
-    else:
-        with open(os.path.join(args.results_dir, "dp_synergy_computed_metrics.json"), encoding="utf-8") as f:
-            computed = json.load(f)
+        recomputed = compute_metrics_from_sweep(args.sweep_dir, census_tsv)
+        # Captions and protocol constants describe the fixed-cutoff sweep. The
+        # archived timing metrics are rounded to six places.
+        for group, metrics in computed["strata"].items():
+            for key, value in metrics.items():
+                actual = recomputed["strata"][group][key]
+                if not math.isclose(actual, value, rel_tol=0, abs_tol=5e-7):
+                    raise ValueError(
+                        f"--sweep-dir disagrees with the fixed-cutoff paper results "
+                        f"for {group}.{key} (expected {value}, got {actual})"
+                    )
+        computed = recomputed
 
     c_all = computed["strata"]["all"]
     c_10ms = computed["strata"]["10ms"]
@@ -333,6 +355,10 @@ def main():
         return opt, gained, lost, thin_t, hub_t
 
     ab = summary["all_bucket"]
+    if c_all["N"] != ab["raw_opt"] - ab["raw_only_vs_wk"] or computed["source_sweep_n"] != ab["N"]:
+        raise ValueError("Sweep and study summary disagree on the cohort or the jointly solved count")
+    if dedup["sweep_total_without_catalog_flag"] != ab["new_cat_proofs_any"]:
+        raise ValueError("Census and study summary disagree on unflagged solved instances")
     nb = summary["non_arxiv_bucket"]
     bc = summary["by_col"]
     stein = summary["by_mqfam"]["SteinLib"]
@@ -437,8 +463,9 @@ def main():
         if unused:
             raise ValueError(f"Unused DP macros emitted: {unused}")
 
+    args.out_dir = args.out_dir or script_dir
     os.makedirs(args.out_dir, exist_ok=True)
-    if dedup_recomputed:
+    if args.recompute_dedup:
         tmp_dedup = dedup_path + ".tmp"
         with open(tmp_dedup, "w", encoding="utf-8") as f:
             json.dump(dedup, f, indent=2)

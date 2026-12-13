@@ -21,7 +21,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from decimal import Decimal, ROUND_FLOOR
+from decimal import Decimal
 
 import numpy as np
 
@@ -36,11 +36,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 import certify_a050_8 as cert8
 import sweep_a050_all48 as sw48
-
-
-def _floor_bound_float(val: float, digits: int) -> float:
-    q = Decimal(10) ** (-digits)
-    return float(Decimal(val).quantize(q, rounding=ROUND_FLOOR))
+from portfolio_a050_common import parse_and_verify_a050_qubo
 
 
 def normalize_portfolio_name(qs_basename: str) -> str:
@@ -80,6 +76,7 @@ def read_raw_qs_xz(path: str):
     offset = 0
     n = 0
     nnz_raw = 0
+    entries = 0
     lin = {}
     quad = []
     min_abs = None
@@ -92,15 +89,21 @@ def read_raw_qs_xz(path: str):
                 continue
             if s.startswith("#"):
                 if "ObjectiveOffset" in s:
-                    offset = int(round(float(s.split()[-1])))
+                    value = Decimal(s.split()[-1])
+                    if not value.is_finite() or value != value.to_integral_value():
+                        raise ValueError(f"Invalid ObjectiveOffset in {path}: {value}")
+                    offset = int(value)
                 continue
             toks = s.split()
             if not got_hdr:
-                n = int(toks[0])
-                nnz_raw = int(toks[1])
+                n, nnz_raw = map(int, toks)
                 got_hdr = True
             else:
-                i, j, v = int(toks[0]) - 1, int(toks[1]) - 1, int(toks[2])
+                entries += 1
+                row, col, v = map(int, toks)
+                i, j = row - 1, col - 1
+                if not (0 <= i < n and 0 <= j < n):
+                    raise ValueError(f"Malformed QUBO entry in {path}: {s}")
                 if v == 0:
                     continue
                 av = abs(v)
@@ -112,6 +115,8 @@ def read_raw_qs_xz(path: str):
                     lin[i] = lin.get(i, 0) + v
                 else:
                     quad.append((i, j, 2 * v))
+    if not got_hdr or entries != nnz_raw:
+        raise ValueError(f"QUBO entry count mismatch in {path}: declared {nnz_raw}, found {entries}")
     return n, nnz_raw, offset, lin, quad, (min_abs or 0), max_abs
 
 
@@ -150,93 +155,21 @@ def verify_qs_sol_file(qs_xz_path: str, sol_path: str) -> tuple[int, int, int, i
     return val, n, nnz_raw, min_abs, max_abs
 
 
-def reconstruct_a050_sol_from_k(qs_xz_path: str, k_mat, sol_path: str) -> int:
-    """Reconstruct exact binary .qs vector x from T x 100 occupancy matrix k_mat, write .sol, verify."""
-    n, _, offset, lin_d, quad, _, _ = read_raw_qs_xz(qs_xz_path)
-    adj_big = [[] for _ in range(n)]
-    for i, j, q in quad:
-        if abs(q) > 10**6:
-            adj_big[i].append(j)
-            adj_big[j].append(i)
-    vis = [False] * n
-    blocks = []
-    for i in range(n):
-        if vis[i]:
-            continue
-        comp = []
-        st = [i]
-        vis[i] = True
-        while st:
-            u = st.pop()
-            comp.append(u)
-            for w in adj_big[u]:
-                if not vis[w]:
-                    vis[w] = True
-                    st.append(w)
-        blocks.append(sorted(comp))
-    blocks.sort(key=lambda b: b[0])
-    T = len(blocks)
-    bsz = len(blocks[0])
-    blk_of = [-1] * n
-    slot_of = [-1] * n
-    for t, blk in enumerate(blocks):
-        for s, u in enumerate(blk):
-            blk_of[u] = t
-            slot_of[u] = s
-    Q_blk0 = {}
-    for i, j, q in quad:
-        if blk_of[i] == 0 and blk_of[j] == 0:
-            si, sj = slot_of[i], slot_of[j]
-            Q_blk0[(si, sj)] = Q_blk0.get((si, sj), 0) + q
-            Q_blk0[(sj, si)] = Q_blk0.get((sj, si), 0) + q
-    P7 = 10_000_000
-    y_slots = []
-    s2_slots = []
-    for s in range(300, bsz):
-        q0 = Q_blk0.get((0, s), 0)
-        q1 = Q_blk0.get((1, s), 0)
-        if q0 > 0 and q1 < 0:
-            y_slots.append((s, int(round(q0 / (2 * P7)))))
-        elif q0 > 0 and q1 > 0:
-            s2_slots.append((s, int(round(q0 / (2 * P7)))))
-    lin0_y = lin_d.get(blocks[0][y_slots[0][0]], 0)
-    lin0_s2 = lin_d.get(blocks[0][s2_slots[0][0]], 0)
-    C_CASH = int(round((1 - round(lin0_y / P7)) / 2))
-    B_MAX = int(round((1 - round(lin0_s2 / P7)) / 2))
-
-    x = [0] * n
-    G = 100
-    for t in range(T):
-        blk = blocks[t]
-        sum_k = 0
-        net_pos = 0
-        for g in range(G):
-            kg = int(k_mat[t][g])
-            sum_k += kg
-            net_pos += kg if (g % 2 == 0) else -kg
-            a, par = g // 2, g % 2
-            for m in range(kg):
-                x[blk[6 * a + 2 * m + par]] = 1
-        yv = C_CASH - net_pos
-        s2v = B_MAX - sum_k
-        if not (0 <= yv <= sum(w for _, w in y_slots)):
-            raise ValueError(f"Cash slack out of range at period {t}: yv={yv}")
-        if not (0 <= s2v <= sum(w for _, w in s2_slots)):
-            raise ValueError(f"Cardinality slack out of range at period {t}: s2v={s2v}")
-        for s, w in y_slots:
-            if yv & w:
-                x[blk[s]] = 1
-        for s, w in s2_slots:
-            if s2v & w:
-                x[blk[s]] = 1
-
+def reconstruct_a050_sol_from_k(qs_xz_path: str, k_mat, sol_path: str) -> None:
+    """Recheck the model structure even when the OA result comes from a legacy cache."""
+    inst = parse_and_verify_a050_qubo(qs_xz_path)
+    x = inst.bits_from_k(np.asarray(k_mat))
     os.makedirs(os.path.dirname(sol_path), exist_ok=True)
-    with open(sol_path, "w") as f:
-        for i in range(n):
-            f.write(f"x#{i + 1}  {x[i]}\n")
+    with open(sol_path, "w", encoding="utf-8") as f:
+        for i, bit in enumerate(x, start=1):
+            f.write(f"x#{i}  {bit}\n")
 
-    val, _, _, _, _ = verify_qs_sol_file(qs_xz_path, sol_path)
-    return val
+
+def require_a050_witness(record):
+    """Stop before caching or formatting incomplete solver results."""
+    for field in ("cert_lb", "raw_ub", "best_k", "infeas_lb"):
+        if record.get(field) is None:
+            raise ValueError(f"Missing {field} in a050 record for {record['rel']}")
 
 
 def load_qoblib_portfolio_baselines(qoblib_root: str | None = None):
@@ -340,12 +273,11 @@ def build_a010(bqp, gur):
             os.remove(tmp_qs)
         m_opt = re.search(r"opt=(-?\d+)", out)
         m_ms = re.search(r"ms=([0-9.]+)", out)
-        m_n = re.search(r"n=(\d+)", out)
         m_T = re.search(r"T=(\d+)", out)
         m_S = re.search(r"S=(\d+)", out)
         m_chk = re.search(r"raw_chk=(\S+)", out)
-        m_wblk = re.search(r"worst_blk_nonpen_lb=(-?\d+)", out)
-        assert m_opt and m_ms and m_chk and m_chk.group(1) == "EXACT", f"Unexpected output: {out}"
+        if not (m_opt and m_ms and m_T and m_S and m_chk and m_chk.group(1) == "EXACT" and "cert_global=PROVED" in out):
+            raise ValueError(f"Missing exact DP certificate for {inst}: {out}")
         dp_opt = int(m_opt.group(1))
         ms = float(m_ms.group(1))
         t_total += ms / 1000.0
@@ -448,6 +380,15 @@ def build_a010(bqp, gur):
     return records
 
 
+def _load_a050_cache(path, expected_count):
+    with open(path, encoding="utf-8") as f:
+        rows = json.load(f)
+    by_name = {normalize_portfolio_name(os.path.basename(r["rel"])): r for r in rows}
+    if len(rows) != expected_count or len(by_name) != expected_count:
+        raise ValueError(f"Expected {expected_count} distinct a050 records in {path}")
+    return by_name
+
+
 def build_a050(bqp, gur):
     print("=== [2/3] Building & verifying all 64 a050 Spectral OA-MILP witnesses ===", flush=True)
     qs_dir = os.path.join(QOBLIB, "06-portfolio/models/unconstrained_quadratic_optimization/qs_files")
@@ -456,10 +397,11 @@ def build_a050(bqp, gur):
         raise ValueError(f"Expected 64 a050 .qs.xz files under {qs_dir}, found {len(all_a050)}")
 
     # Load previously computed exact OA results for all 48 open instances + strict certs for the 8 closed l1e-05 instances
-    open48_raw = json.load(open(os.path.join(RESULTS_DIR, "a050_all48_exact_oa.json"), encoding="utf-8"))
-    cert8_raw = json.load(open(os.path.join(RESULTS_DIR, "a050_8_strict_certs.json"), encoding="utf-8"))
-    by_inst_48 = {normalize_portfolio_name(os.path.basename(r["rel"])): r for r in open48_raw}
-    by_inst_c8 = {normalize_portfolio_name(os.path.basename(r["rel"])): r for r in cert8_raw}
+    by_inst_48 = _load_a050_cache(os.path.join(RESULTS_DIR, "a050_all48_exact_oa.json"), 48)
+    by_inst_c8 = _load_a050_cache(os.path.join(RESULTS_DIR, "a050_8_strict_certs.json"), 8)
+    models = {normalize_portfolio_name(os.path.basename(p)) for p in all_a050}
+    if len(models) != 64 or not by_inst_c8.keys() <= by_inst_48.keys() <= models:
+        raise ValueError("The a050 models, 48-instance sweep and eight strict certificates do not match")
 
     # Solve (or load cached) the 16 easy (l0 and l1e-6) a050 instances with certify_one
     easy16_cache = os.path.join(RESULTS_DIR, "a050_easy16_certs.json")
@@ -467,7 +409,7 @@ def build_a050(bqp, gur):
     if len(easy16_rels) != 16:
         raise ValueError(f"Expected 16 easy a050, got {len(easy16_rels)}")
     if os.path.exists(easy16_cache):
-        easy16_res = {normalize_portfolio_name(os.path.basename(r["rel"])): r for r in json.load(open(easy16_cache, encoding="utf-8"))}
+        easy16_res = _load_a050_cache(easy16_cache, 16)
         print(f"    loaded cached easy16 ({len(easy16_res)})", flush=True)
     else:
         easy16_res = {}
@@ -478,6 +420,7 @@ def build_a050(bqp, gur):
                 futs[ex.submit(cert8.certify_one, rel, bqp[inst]["bqp_obj"], gur[inst]["gur_lb"], 60.0, QOBLIB)] = inst
             for fut in as_completed(futs):
                 r = fut.result()
+                require_a050_witness(r)
                 easy16_res[normalize_portfolio_name(os.path.basename(r["rel"]))] = r
                 print(f"    easy16 {r['rel']}: ub={r['raw_ub']} cert_lb={r['cert_lb']:.3f} proved={r['strictly_proved']} s={r['sec']:.2f}", flush=True)
         with open(easy16_cache, "w", encoding="utf-8") as f:
@@ -493,7 +436,7 @@ def build_a050(bqp, gur):
     if len(open40_rels) != 40:
         raise ValueError(f"Expected 40 open a050, got {len(open40_rels)}")
     if os.path.exists(open40_cache):
-        open40_res = {normalize_portfolio_name(os.path.basename(r["rel"])): r for r in json.load(open(open40_cache, encoding="utf-8"))}
+        open40_res = _load_a050_cache(open40_cache, 40)
         print(f"    loaded cached open40 ({len(open40_res)})", flush=True)
     else:
         open40_res = {}
@@ -509,12 +452,15 @@ def build_a050(bqp, gur):
             futs = {ex.submit(sw48.solve_one, j): j[0] for j in jobs40}
             for fut in as_completed(futs):
                 r = fut.result()
+                require_a050_witness(r)
                 open40_res[normalize_portfolio_name(os.path.basename(r["rel"]))] = r
-                lb_s = f"{r['cert_lb']:10.2f}" if r.get("cert_lb") is not None else "       N/A"
-                print(f"    open40 {r['name']:40s} ub={r['raw_ub']:8d} lb={lb_s} gur_lb={r['gur_lb']:10.2f} beat={r['beats_gur_lb']} s={r['sec']:.1f}", flush=True)
+                print(f"    open40 {r['name']:40s} ub={r['raw_ub']:8d} lb={r['cert_lb']:10.2f} gur_lb={r['gur_lb']:10.2f} beat={r['beats_gur_lb']} s={r['sec']:.1f}", flush=True)
         with open(open40_cache, "w", encoding="utf-8") as f:
             json.dump(list(open40_res.values()), f, indent=2)
 
+    if easy16_res.keys() != models - by_inst_48.keys() or open40_res.keys() != by_inst_48.keys() - by_inst_c8.keys():
+        raise ValueError("The a050 witness caches do not match the selected instances")
+    sources = easy16_res | by_inst_c8 | open40_res
     sol_root = os.path.join(OUT_ROOT, "06-portfolio/a050")
     records = []
     for fpath in all_a050:
@@ -525,61 +471,33 @@ def build_a050(bqp, gur):
         b = bqp[inst]
         g = gur[inst]
 
-        if inst in easy16_res:
-            src = easy16_res[inst]
-            k_mat = src["best_k"]
-            if src.get("cert_lb") is None:
-                raise ValueError(f"Missing cert_lb in easy16 record for {inst}")
-            cert_lb = float(src["cert_lb"])
-            proved = bool(src["strictly_proved"])
-            runtime_s = float(src["sec"])
-            rounds = int(src["rounds"])
-            infeas_lb = float(src["infeas_lb"])
-            margin = float(src["margin_above_prev_int"]) if src.get("margin_above_prev_int") is not None else None
-            bound_is_floored = bool(src.get("bound_is_floored", False))
-        elif inst in by_inst_c8:
-            src = by_inst_c8[inst]
-            k_mat = src["best_k"]
-            if src.get("cert_lb") is None:
-                raise ValueError(f"Missing cert_lb in strict cert8 record for {inst}")
-            cert_lb = float(src["cert_lb"])
-            proved = bool(src["strictly_proved"])
-            runtime_s = float(src["sec"])
-            rounds = int(src["rounds"])
-            infeas_lb = float(src["infeas_lb"])
-            margin = float(src["margin_above_prev_int"]) if src.get("margin_above_prev_int") is not None else None
-            bound_is_floored = bool(src.get("bound_is_floored", False))
-        else:
-            src = open40_res[inst]
-            k_mat = src["best_k"]
-            if src.get("cert_lb") is None:
-                raise ValueError(f"Missing cert_lb in open40 record for {inst}")
-            cert_lb = float(src["cert_lb"])
-            proved = False
-            runtime_s = float(src["sec"])
-            rounds = int(src["rounds"])
-            infeas_lb = float(src["infeas_lb"])
-            margin = None
-            bound_is_floored = bool(src.get("bound_is_floored", False))
+        src = sources[inst]
+        require_a050_witness(src)
+        cert_lb = float(src["cert_lb"])
+        proved = inst not in open40_res and src.get("strictly_proved") is True
+        runtime_s = float(src["sec"])
+        rounds = int(src["rounds"])
+        infeas_lb = float(src["infeas_lb"])
+        margin = src.get("margin_above_prev_int")
+        bound_is_floored = src.get("bound_is_floored") is True
 
-        ver_val = reconstruct_a050_sol_from_k(fpath, k_mat, sol_path)
-        _, n_v, nnz_raw, min_c, max_c = verify_qs_sol_file(fpath, sol_path)
-        if ver_val != int(src["raw_ub"]):
+        reconstruct_a050_sol_from_k(fpath, src["best_k"], sol_path)
+        ver_val, n_v, nnz_raw, min_c, max_c = verify_qs_sol_file(fpath, sol_path)
+        if ver_val != src["raw_ub"]:
             raise ValueError(f"RAW mismatch on {inst}: {ver_val} vs {src['raw_ub']}")
         if not (infeas_lb > ver_val + 1e5):
             raise ValueError(f"Infeasibility exclusion failed on {inst}: {infeas_lb} vs {ver_val}")
         if b["bqp_status"] == "OPTIMAL" and ver_val != b["bqp_obj"]:
             raise ValueError(f"Baseline conflict on {inst}: {ver_val} vs {b['bqp_obj']}")
-        # Certified optimality bound (exact integer when strictly proved with margin >= 0.75!)
+        if not np.isfinite(cert_lb) or cert_lb > min(ver_val, b["bqp_obj"]):
+            raise ValueError(f"Invalid lower bound on {inst}: {cert_lb} exceeds a known incumbent")
         if proved:
-            if not (cert_lb > ver_val - 0.5):
+            if cert_lb < ver_val - 0.25:
                 raise ValueError(f"Insufficient strict cert margin on {inst}: {cert_lb} vs {ver_val}")
             opt_bound = float(ver_val)
         else:
-            # Conservatively floored dual lower bound (never rounded upward)
-            opt_bound = _floor_bound_float(cert_lb, 4)
-            if opt_bound > ver_val:
-                raise ValueError(f"Dual bound exceeds primal objective on {inst}: {opt_bound} > {ver_val}")
+            # Preserve source precision. The submission generator applies legacy guards once.
+            opt_bound = cert_lb
 
         records.append({
             "instance": inst,
@@ -593,8 +511,8 @@ def build_a050(bqp, gur):
             "coeff_max": max_c,
             "best_obj": ver_val,
             "opt_bound": opt_bound,
-            "raw_cert_lb": _floor_bound_float(cert_lb, 4),
-            "infeas_lb": _floor_bound_float(infeas_lb, 1),
+            "raw_cert_lb": cert_lb,
+            "infeas_lb": infeas_lb,
             "bound_is_floored": bound_is_floored,
             "strict_margin_above_prev_int": margin,
             "proved_optimal": proved,

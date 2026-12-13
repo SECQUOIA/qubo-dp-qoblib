@@ -27,8 +27,27 @@ import sys
 import time
 from collections import Counter
 
+from analyze_qubolib_dp_study import is_complete_mode, is_worker_error_record
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_FILENAME = "sweep_run_config.json"
+
+
+def completed_rows(path: Path):
+    """Yield validated IDs and original JSON bytes, skipping interrupted writes."""
+    if not path.is_file():
+        return
+    with path.open("rb") as f:
+        for line in f:
+            try:
+                row = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if is_worker_error_record(row) or type(row.get("instance_id")) is not int:
+                continue
+            if not all(is_complete_mode(row[k]) for k in ("raw", "strong", "weak")):
+                continue
+            yield row["instance_id"], line.rstrip()
 
 
 def sha256_file(path: str | Path) -> str:
@@ -81,6 +100,7 @@ def build_run_config(
     project_toml: str | None = None,
     mem_limit_mib: str | None = None,
     num_shards: int | None = None,
+    cohort_ids: set[int] | None = None,
 ) -> dict:
     cfg = {
         "dp_bin_sha256": sha256_file(dp_bin),
@@ -92,7 +112,13 @@ def build_run_config(
         "max_states": str(max_states),
         "dp_tl": str(dp_tl),
         "save_witness": str(save_witness),
+        "dp_threads": 1,
     }
+    if cohort_ids is not None:
+        cfg["cohort_ids_sha256"] = hashlib.sha256(json.dumps(sorted(cohort_ids)).encode()).hexdigest()
+    ckpt_dir = os.environ.get("QUBO_DP_CKPT_DIR")
+    if ckpt_dir:
+        cfg["ckpt_dir"] = str(Path(ckpt_dir).resolve())
     norm_mem = normalize_mem_limit_mib(mem_limit_mib)
     if norm_mem is not None:
         cfg["mem_limit_mib"] = norm_mem
@@ -108,6 +134,9 @@ def build_run_config(
     proj_file = Path(project_toml) if project_toml else (REPO_ROOT / "Project.toml")
     if proj_file.is_file():
         cfg["project_toml_sha256"] = sha256_file(proj_file)
+    manifest = proj_file.with_name("Manifest.toml")
+    if manifest.is_file():
+        cfg["manifest_toml_sha256"] = sha256_file(manifest)
     return cfg
 
 
@@ -120,8 +149,10 @@ def validate_or_write_resume_config(
 ) -> None:
     """Ensure resumed sweep runs match prior solver binary hashes and hyperparameters."""
     cfg_path = Path(run_dir) / CONFIG_FILENAME
+    history = []
     if cfg_path.is_file():
         prior = json.loads(cfg_path.read_text(encoding="utf-8"))
+        history = prior.pop("prior_configs", [])
         mismatches = {
             k: (prior.get(k), current_config.get(k))
             for k in sorted(set(prior) | set(current_config))
@@ -133,11 +164,17 @@ def validate_or_write_resume_config(
                 f"Refusing to resume in {run_dir}: solver binary or sweep configuration changed "
                 f"({details}). Pass --force-resume to override."
             )
+        if mismatches and has_prior_records:
+            history.append(prior)
     elif has_prior_records and not force_resume:
         raise RuntimeError(
             f"Refusing to resume in {run_dir}: found existing completed JSONL records without "
             f"{CONFIG_FILENAME} provenance metadata. Pass --force-resume to override."
         )
+    elif has_prior_records:
+        history.append(None)
+    if history:
+        current_config = {**current_config, "prior_configs": history}
     tmp_cfg = cfg_path.with_suffix(".json.tmp")
     tmp_cfg.write_text(json.dumps(current_config, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(tmp_cfg, cfg_path)
@@ -241,22 +278,28 @@ def main():
     lock_fd.write(f"{os.getpid()}\n")
     lock_fd.flush()
 
-    # 2. Preserve & deduplicate any valid records from prior partial shards
-    preserved_path = os.path.join(run_dir, "preserved_completed.jsonl")
-    preserved: dict[int, str] = {}
-    for p in sorted(glob.glob(os.path.join(run_dir, "*.jsonl"))):
-        with open(p, "r", encoding="utf-8") as f:
-            for line in f:
-                s = line.strip()
-                if not s:
-                    continue
-                try:
-                    obj = json.loads(s)
-                    iid = int(obj["instance_id"])
-                    if iid not in preserved and "raw" in obj and "strong" in obj and "weak" in obj:
-                        preserved[iid] = s
-                except Exception:
-                    pass
+    # 2. Read the cohort before touching any manifest or shard.
+    if args.census_tsv:
+        selected, by_col = build_cohort(args.census_tsv)
+    else:
+        selected = []
+        by_col = Counter()
+        with open(args.cohort_tsv, newline="", encoding="utf-8") as f:
+            for r in csv.DictReader(f, delimiter="\t"):
+                selected.append((int(r["n_orig"]), int(r["instance_id"]), r["collection"], r["family"]))
+                by_col[r["collection"]] += 1
+
+    requested = {iid for _, iid, _, _ in selected}
+    if not requested or len(requested) != len(selected):
+        raise ValueError("The sweep cohort must contain distinct, nonempty instance IDs")
+
+    # Preserve only complete results belonging to this cohort, even on forced resume.
+    preserved_path = Path(run_dir) / "preserved_completed.jsonl"
+    preserved: dict[int, bytes] = {}
+    for path in [preserved_path, *sorted(Path(run_dir).glob("shard_*.jsonl"))]:
+        for iid, line in completed_rows(path):
+            if iid in requested:
+                preserved.setdefault(iid, line)
 
     # Validate solver binary SHA-256 and hyperparameter consistency BEFORE mutating or resuming
     current_cfg = build_run_config(
@@ -273,6 +316,7 @@ def main():
         project_toml=str(Path(args.julia_project) / "Project.toml") if args.julia_project else None,
         mem_limit_mib=norm_mem_limit,
         num_shards=args.num_shards,
+        cohort_ids=requested,
     )
     validate_or_write_resume_config(
         run_dir,
@@ -281,26 +325,16 @@ def main():
         force_resume=args.force_resume,
     )
 
-    tmp_pres = preserved_path + ".tmp"
-    with open(tmp_pres, "w", encoding="utf-8") as f:
+    tmp_pres = preserved_path.with_suffix(".jsonl.tmp")
+    with open(tmp_pres, "wb") as f:
         for iid in sorted(preserved):
-            f.write(preserved[iid] + "\n")
+            f.write(preserved[iid] + b"\n")
     os.replace(tmp_pres, preserved_path)
 
     for p in glob.glob(os.path.join(run_dir, "shard_*")):
         os.remove(p)
 
-    # 3. Build or load 3,975-instance cohort
-    if args.census_tsv:
-        selected, by_col = build_cohort(args.census_tsv)
-    else:
-        selected = []
-        by_col = Counter()
-        with open(args.cohort_tsv, newline="", encoding="utf-8") as f:
-            for r in csv.DictReader(f, delimiter="\t"):
-                selected.append((int(r["n_orig"]), int(r["instance_id"]), r["collection"], r["family"]))
-                by_col[r["collection"]] += 1
-
+    # 3. Assign each outstanding ID to exactly one shard.
     cohort_manifest = os.path.join(run_dir, "cohort_ids.tsv")
     with open(cohort_manifest, "w", encoding="utf-8") as f:
         f.write("instance_id\tn_orig\tcollection\tfamily\n")
@@ -358,6 +392,7 @@ def main():
     env["OMP_NUM_THREADS"] = "1"
     env["MKL_NUM_THREADS"] = "1"
     env["JULIA_NUM_THREADS"] = "1"
+    env["QUBO_DP_THREADS"] = str(current_cfg["dp_threads"])
     env["QUBO_DP_WORKERS"] = str(args.num_shards)
     if norm_mem_limit is not None:
         env["QUBO_DP_MEM_LIMIT_MIB"] = norm_mem_limit
@@ -381,7 +416,7 @@ def main():
         ]
         logf = open(log_path, "w", encoding="utf-8")
         p = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, env=env, start_new_session=True)
-        active_procs.append([s, p, logf, out_path, len(shards[s]), False])
+        active_procs.append([s, p, logf, Path(out_path), set(shards[s]), False])
         print(f"Launched shard {s:02d} ({len(shards[s])} remaining, pid={p.pid}, avail={mem_avail_gib():.1f}GiB)", flush=True)
         time.sleep(2.0)
 
@@ -417,10 +452,8 @@ def main():
         now = time.time()
         if now - last_report >= 60.0:
             done_new = 0
-            for e in active_procs:
-                if os.path.exists(e[3]):
-                    with open(e[3], encoding="utf-8") as f:
-                        done_new += sum(1 for _ in f)
+            for _, _, _, path, expected, _ in active_procs:
+                done_new += len(expected.intersection(iid for iid, _ in completed_rows(path)))
             tot_done = len(preserved) + done_new
             elapsed = now - t0
             rate = done_new / max(1.0, elapsed)
@@ -435,14 +468,18 @@ def main():
 
     failed = []
     total_new = 0
-    for s, p, logf, out_path, cnt, _ in active_procs:
+    for s, p, logf, out_path, expected, _ in active_procs:
         rc = p.wait()
         logf.close()
-        n_done = sum(1 for _ in open(out_path, encoding="utf-8")) if os.path.exists(out_path) else 0
+        counts = Counter(iid for iid, _ in completed_rows(out_path))
+        n_done = len(expected.intersection(counts))
         total_new += n_done
-        print(f"Shard {s:02d} exited rc={rc} ({n_done}/{cnt} done) at t={time.time()-t0:.1f}s", flush=True)
-        if rc != 0 or n_done != cnt:
-            failed.append((s, rc, n_done, cnt))
+        print(f"Shard {s:02d} exited rc={rc} ({n_done}/{len(expected)} done) at t={time.time()-t0:.1f}s", flush=True)
+        if rc != 0 or counts != Counter(expected):
+            missing = sorted(expected.difference(counts))
+            bad = sorted(iid for iid, n in counts.items() if iid not in expected or n > 1)
+            print(f"Shard {s:02d} missing IDs={missing[:10]}, unexpected or repeated IDs={bad[:10]}", file=sys.stderr)
+            failed.append((s, rc, n_done, len(expected)))
 
     print(
         f"ALL SHARDS FINISHED in {time.time()-t0:.1f}s. Total records={len(preserved)+total_new}/{len(selected)}. Failed={failed}",

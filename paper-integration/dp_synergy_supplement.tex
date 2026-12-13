@@ -13,32 +13,54 @@ Because the third clause depends on a historical Weak run, its scope was checked
 As a negative control with known ground states, the cohort also includes \DPPlantedTotal{} planted XORSAT instances~\cite{hen2019equation,kowalsky2022xorsat} across all three packaged collections: 415 from \texttt{arXiv-1903-10928-3r3x} (all $n \le 64$ plus the first five manifest entries each at $n \in \{80, 96, 128\}$), 65 from \texttt{arXiv-1903-10928-5r5x} (all $n \le 64$ plus the first five entries at $n = 96$), and 400 from \texttt{arXiv-2103-08464-3r3x} (all $n \le 64$).
 
 Strong and Weak run the budgeted schedule of \texttt{QUBOPreprocessing.jl} \QUBOPreprocessingSolverVersion{} (\Cref{sec:corpus}) with a \DPPrepBudgetSec{}~s soft preparation target, without exact integerization scaling (\texttt{integerize\_scale=false}), after lossless conversion of spin models to binary64 boolean form, and with nearest-value materialization (which rounds a residual coefficient only when binary64 cannot represent it exactly).
-Each raw or reduced model enters the same C++20 DP solver compiled with GCC 13.3.0 (\DPTimeLimitSec{}~s internal wall-clock limit per mode, starting after input parsing) under Julia 1.10.11 and \texttt{QUBOTools.jl} \QUBOToolsVersion{}.
-All main-sweep runs execute once on an Intel Xeon w5-2565X workstation (18 physical cores, 39~GiB RAM) across six concurrent single-threaded worker processes; 108 continuous-weight instances affected by exact zero-field hub-check and rational-scaling hardening were refreshed in the archived sweep under the identical fixed-cutoff parameters (leaving all closure counts and the $\ge 1.00$~s subset unchanged, and shifting the $\ge 0.50$~s subset from 22 to 23 instances).
+Julia 1.10.11 and \texttt{QUBOTools.jl} \QUBOToolsVersion{} provide the raw and reduced models to the C++20 DP solver compiled with GCC 13.3.0.
+The solver checks a \DPTimeLimitSec{}~s wall-clock target per mode after parsing the input and can overrun it between checks.
+The main sweep used six concurrent single-threaded workers on an Intel Xeon w5-2565X workstation (18 physical cores, 39~GiB RAM).
+The archive retains one measurement per instance and mode.
+It combines 3,867 instances from the original sweep with 108 continuous-weight instances rerun with stricter coefficient scaling and zero-field tests.
+Both runs used the same explicit width and state limits, but the rerun derived ordering times and memory limits from the time budget and available memory.
 A memory watchdog pauses half the active workers whenever available RAM falls below 7~GiB, while monotonic wall-clock timers continue running.
 Consistency audits verify exact rational equality across strict exact-integer cross-mode solves (falling back to $10^{-6}\max(1,\abs{v})$ only when exact strings are absent), and check lifted rational objectives against reported solver values and non-strict cross-mode values within $10^{-5}\max(1,\abs{v})$ and stored catalogue optima within $10^{-4}\max(1,\abs{v})$; all four checks record zero discrepancies at those tolerances, which are coarser than the $5.6 \times 10^{-19}$ to $5.2 \times 10^{-16}$ binary64 variable-elimination gaps observed in the exact-rational census-overlap audit (\Cref{sec:dp-synergy}).
 
 \subsection{Four-Stage Dynamic Programming Solver}
 
 The solver runs the same four stages across Raw, Strong, and Weak under a shared \DPTimeLimitSec{}~s internal timer.
-All width, vertex-count, ordering-time, table-entry, memory, and state caps in Stages~2--4 are benchmark resource limits chosen for the six-worker, \DPTimeLimitSec{}~s setup (roughly 256~MiB per worker).
-The variable-elimination width, pruned-DP frontier width, mini-bucket width, and per-layer state limits are configurable solver parameters; all remaining Stage~2--4 width, size, time, and memory cutoffs are fixed per-worker guards so infeasible components exit or hand off to later stages early.
-Before component dispatch, the wrapper chooses one arithmetic mode for the entire model: it computes the exact least common multiple $S$ of the rational coefficient denominators and uses 64-bit scaled integers whenever $S \le 10^{11}$ and every scaled coefficient satisfies $\abs{Sc} \le 10^{11}$ (in the archived sweep, every integer-mode DP run has $S = 1$), and otherwise falls back to IEEE~754 binary64 arithmetic for the whole model.
+The resource limits below describe the original sweep, which allowed roughly 256~MiB per worker for the main DP tables.
+In the 108 reruns, all nonempty models used binary64 arithmetic and the same variable-elimination width setting of \DPVEMaxWidth{}.
+
+Before component dispatch, the wrapper chooses either 64-bit scaled integers or IEEE~754 binary64 for the whole model.
+The original sweep tried multipliers $S \in \{1,2,4,8,10,20,10^2,10^3,10^4,10^5,10^6\}$.
+It accepted the first multiplier for which every scaled coefficient lay within $10^{-9}\max(1,\abs{Sc})$ of an integer, where $c$ denotes the coefficient.
+The rerun used the least common multiple of the coefficient denominators as $S$ whenever it was at most $10^{11}$.
+Both versions required each scaled coefficient to satisfy $\abs{Sc} \le 10^{11}$ for integer arithmetic.
+Every retained integer-mode DP run used $S=1$.
 
 \paragraph{Stage 1: Zero-field hub symmetry breaking.}
 High-degree hubs link their neighbors into large elimination cliques.
 When global spin-flip symmetry holds, the solver fixes one maximum-degree hub vertex to zero before final isolated-vertex fixing and component sorting.
-This step applies to connected components of at least 10 vertices that satisfy the exact zero-field condition of \Cref{prop:gauge} and \eqref{eq:gauge-cond} (verified exactly as $2L_i + \sum_{j \ne i}\tilde{Q}_{ij} = 0$ via exact integer arithmetic or error-free compensated summation on binary64 inputs, with zero floating-point tolerance) and have maximum degree $d_{\max} \ge \max(8, 2\bar{d})$, where $\bar{d}$ is the component's average degree.
+The solver tests components of at least 10 vertices with maximum degree $d_{\max} \ge \max(8, 2\bar{d})$, where $\bar{d}$ is the component's average degree.
+The zero-field condition of \Cref{prop:gauge} and \eqref{eq:gauge-cond} requires $2L_i + \sum_{j \ne i}\tilde{Q}_{ij} = 0$ for every vertex.
+Integer arithmetic tests this condition exactly.
+For binary64 inputs, the original sweep allowed an absolute tolerance of $10^{-12}$ and the rerun used compensated summation with zero tolerance.
 Isolated vertices are then fixed directly, and remaining connected components enter Stages~2--4 in ascending order of size.
 
 \paragraph{Stage 2: Width screening and variable ordering.}
-To avoid expensive ordering searches on dense graphs, the solver first computes graph degeneracy and skips elimination ordering if degeneracy exceeds 50.
-Otherwise, it computes heuristic elimination widths~\cite{bodlaender2010treewidth} by minimum-degree ordering (1.5~s cap, aborting above width 52) and, unless minimum degree aborts on a component with more than 600 vertices, by minimum fill-in ordering (2.0~s cap, aborting above width 52 and falling back to minimum degree if minimum degree completed).
-Next, the solver tests for thin-level structure: a connected breadth-first layering seeded from one minimum-degree boundary side (vertices closer to a starting minimum-degree vertex than to its farthest minimum-degree counterpart) with no intra-level edges and at most two upward and two downward neighbors per vertex.
-It then computes the smallest active frontier width across four linear orderings: thin-level, minimum fill-in, reverse minimum fill-in, and (for components of at most 4,000 vertices) reverse Cuthill--McKee~\cite{cuthill1969reducing,george1981computer}.
+The solver computes graph degeneracy and tests for thin-level structure before searching for an elimination ordering.
+The thin-level test builds a breadth-first layering from one minimum-degree boundary side (vertices closer to a starting minimum-degree vertex than to its farthest minimum-degree counterpart).
+It requires no intra-level edges and at most two upward and two downward neighbors per vertex.
+For degeneracy at most 50, the solver tries minimum-degree ordering and then minimum fill-in~\cite{bodlaender2010treewidth}.
+Both searches stop above width 52, with time limits of 1.5~s and 2.0~s, respectively.
+The original sweep skips minimum fill-in only if minimum degree exceeds width 52 on a component with more than 600 vertices.
+A timeout at width 52 or less still permits minimum fill-in.
+The rerun caps the searches at 0.60~s and 0.675~s subject to the remaining time, and skips minimum fill-in after a width violation regardless of component size.
+The solver uses the minimum-degree order if it skips minimum fill-in or if minimum fill-in stops early and minimum degree completed.
+When a search stops early, it appends the remaining vertices in index order for frontier screening.
+For frontier DP, the solver selects the smallest frontier width among the available thin-level order, the selected elimination order and its reverse, and reverse Cuthill--McKee~\cite{cuthill1969reducing,george1981computer}.
+The original sweep restricts reverse Cuthill--McKee to components of at most 4,000 vertices.
 
 \paragraph{Stage 3: Variable elimination and exact dense frontier DP.}
-The solver runs variable elimination~\cite{dechter1999bucket} in the model's chosen arithmetic mode when a component's elimination plan fits within the configured width cap (\DPVEMaxWidth{}) and cumulative planned table-size guard ($3.2 \times 10^7$ entries, roughly 256~MiB of 8-byte values).
+In the original sweep, the solver runs variable elimination~\cite{dechter1999bucket} in the model's chosen arithmetic mode when a component's elimination plan fits within the configured width cap (\DPVEMaxWidth{}) and cumulative planned table-size guard ($3.2 \times 10^7$ entries, roughly 256~MiB of 8-byte values).
+The rerun derives the table limit from available memory and also checks live allocations.
 On scaled-integer models, any component left unsolved by variable elimination proceeds to exact dense frontier DP, which retains DP states only for the active frontier separating processed and unprocessed vertices.
 Dense frontier DP runs when the effective frontier width (reduced by one under zero-field spin-flip symmetry) is at most 21 and the packed traceback fits in 256~MiB.
 
@@ -52,7 +74,8 @@ Components exceeding all stage limits or the timer remain unsolved.
 \subsection{Runtime Trade-Offs and Targeted Guard Ablation}
 
 Across all \DPMutAllN{} jointly solved instances in \Cref{tab:dp-speedup}, Weak cuts shifted geometric mean DP time by \DPMutAllDPSpeedup{}$\times$ (counting zero-variable residuals as 0~s of DP) yet is roughly seven times slower in combined preparation and DP time (\DPMutAllETESpeedup{}$\times$ ratio) because most instances finish in milliseconds under Raw.
-Only the \DPMutOneSecN{} instances requiring at least 1.00~s under Raw DP achieve a combined ratio above $1\times$, and \DPMutOneSecWeakZero{} of those reduce to zero variables under Weak.
+Of the four nested subsets, only the one with Raw DP time of at least 1.00~s has a ratio of shifted geometric means above $1\times$ for combined time.
+Within this subset, Weak is faster on eight of the \DPMutOneSecN{} instances and reduces \DPMutOneSecWeakZero{} to zero variables.
 
 \input{\DPTableDir/table_dp_speedup.tex}
 

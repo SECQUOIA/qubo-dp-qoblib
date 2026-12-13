@@ -14,6 +14,7 @@ import json
 import lzma
 import os
 from pathlib import Path
+import tempfile
 import time
 import numpy as np
 import highspy
@@ -884,14 +885,26 @@ def load_mis_gurobi_baselines(qoblib_dir: str) -> dict[str, tuple[int | None, fl
     return out
 
 
+def _write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as staging:
+        pending = Path(staging) / path.name
+        pending.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        pending.replace(path)
+
+
 def main():
     ap = argparse.ArgumentParser(description="Run Certified Master LP on QOBLIB 07-independentset instances.")
     ap.add_argument("--qoblib-dir", default=os.environ.get("QOBLIB_DIR"), required=not bool(os.environ.get("QOBLIB_DIR")), help="Path to local QOBLIB checkout")
     ap.add_argument("--lib-path", default=os.environ.get("TWDP_LIB", str(REPO_ROOT / "build" / "libtwdp.so")), help="Path to compiled build/libtwdp.so")
-    ap.add_argument("--out-json", default=str(REPO_ROOT / "results" / "mis_open11_certified_lp.json"), help="Output JSON summary path")
+    ap.add_argument("--out-json", help="Output JSON summary path (defaults to build/)")
     ap.add_argument("--cert-dir", default=None, help="Optional directory to write replayable integer dual certificate JSON files")
-    ap.add_argument("--instances", nargs="*", default=None, help="Optional subset of instance names (without .qs.xz) to run")
+    ap.add_argument("--instances", nargs="+", choices=[r[0] for r in DEFAULT_HARD_CLOSED_6 + DEFAULT_OPEN_11],
+                    help="Optional subset of instance names (without .qs.xz) to run")
     args = ap.parse_args()
+    if args.out_json is None:
+        name = "mis_subset_certified_lp.json" if args.instances else "mis_open11_certified_lp.json"
+        args.out_json = REPO_ROOT / "build" / name
 
     qs_root = os.path.join(args.qoblib_dir, "07-independentset", "models", "binary_unconstrained", "qs_files")
     if os.path.isdir(qs_root):
@@ -902,8 +915,6 @@ def main():
             for p in glob.glob(os.path.join(args.qoblib_dir, "07-independentset", "**", "*.qs.xz"), recursive=True)
         }
     gur = load_mis_gurobi_baselines(args.qoblib_dir)
-    if args.cert_dir:
-        os.makedirs(args.cert_dir, exist_ok=True)
     filter_set = set(args.instances) if args.instances else None
 
     print("=== Certified Master LP: Cliques (Ch.50) + Odd Cycles (Ch.25) + Stabilized TW-DP CG (Ch.38) ===")
@@ -930,8 +941,7 @@ def main():
         }
         hard_closed_rows.append(row)
         if args.cert_dir:
-            with open(os.path.join(args.cert_dir, f"{inst}_dual_cert.json"), "w", encoding="utf-8") as cf:
-                json.dump(r["certificate"], cf, indent=2)
+            _write_json(Path(args.cert_dir) / f"{inst}_dual_cert.json", r["certificate"])
         print(f"  {inst:22s} (opt={opt:3d}) | n={r['n']:4d} | Clq={r['clq_ub']:7.2f} -> +Odd={r['odd_ub']:7.2f} -> +TWDP={r['best_lag']:7.2f} | CERT={r['cert_int']:4d} | {r['total_ms']/1000:.2f}s")
 
     for inst, bkv, lit_alpha, W, ntw, mv, tb in DEFAULT_OPEN_11:
@@ -955,8 +965,7 @@ def main():
         }
         open_11_rows.append(row)
         if args.cert_dir:
-            with open(os.path.join(args.cert_dir, f"{inst}_dual_cert.json"), "w", encoding="utf-8") as cf:
-                json.dump(r["certificate"], cf, indent=2)
+            _write_json(Path(args.cert_dir) / f"{inst}_dual_cert.json", r["certificate"])
         print(f"  {inst:22s} (OPEN bkv={bkv:3d}) | n={r['n']:4d} | Clq={r['clq_ub']:7.2f} -> +Odd={r['odd_ub']:7.2f} -> +TWDP={r['best_lag']:7.2f} | CERT={r['cert_int']:4d} | {r['total_ms']/1000:.2f}s")
 
     payload = {
@@ -966,10 +975,7 @@ def main():
         "open_11": open_11_rows,
     }
     if args.out_json:
-        os.makedirs(os.path.dirname(os.path.abspath(args.out_json)), exist_ok=True)
-        with open(args.out_json, "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=2)
-            f.write("\n")
+        _write_json(Path(args.out_json), payload)
         print(f"Saved certified MIS LP summary to {args.out_json}")
 
 
