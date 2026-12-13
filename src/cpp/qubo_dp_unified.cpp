@@ -14,6 +14,8 @@
 //     up to fw <= 126, g+R beam heuristic + 1-flip polish, exact traceback + certified anytime LB)
 
 #include <algorithm>
+#include <bit>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -23,6 +25,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <queue>
 #include <sstream>
@@ -56,6 +59,179 @@ static inline i128 div_floor_i128(i128 a, i128 b) {
 static inline i128 div_ceil_i128(i128 a, i128 b) {
     if (a >= 0) return (a + b - 1) / b;
     return -((-a) / b);
+}
+
+// Strict numeric token parsers rejecting trailing garbage (e.g. "-1.5" in integer mode).
+static bool parse_strict_i64(const string& tok, i64& out) {
+    if (tok.empty()) return false;
+    const char* s = tok.c_str();
+    if (s[0] == ' ' || s[0] == '\t') return false;
+    errno = 0;
+    char* end = nullptr;
+    long long v = strtoll(s, &end, 10);
+    if (errno == ERANGE || end == s || *end != '\0') return false;
+    out = static_cast<i64>(v);
+    return true;
+}
+
+static bool parse_strict_int(const string& tok, int& out) {
+    i64 v = 0;
+    if (!parse_strict_i64(tok, v)) return false;
+    if (v < numeric_limits<int>::min() || v > numeric_limits<int>::max()) return false;
+    out = static_cast<int>(v);
+    return true;
+}
+
+static bool parse_strict_double(const string& tok, double& out) {
+    if (tok.empty()) return false;
+    const char* s = tok.c_str();
+    if (s[0] == ' ' || s[0] == '\t') return false;
+    errno = 0;
+    char* end = nullptr;
+    double v = strtod(s, &end);
+    if (end == s || *end != '\0') return false;
+    out = v;
+    return true;
+}
+
+// VE combines disjoint sets of coefficients. Every intermediate sum is
+// exact if even the sum of magnitudes fits in 53 bits in the common unit.
+static bool binary64_sums_exact(const vector<double>& lin,
+                               const vector<tuple<int, int, double>>& edges) {
+    int unit = 1024;
+    auto consider = [&](double v) {
+        if (v == 0) return;
+        int exp;
+        uint64_t mantissa = ldexp(frexp(fabs(v), &exp), 53);
+        unit = min(unit, exp - 53 + countr_zero(mantissa));
+    };
+    for (double a : lin) consider(a);
+    for (const auto& [u, v, w] : edges) consider(w);
+
+    uint64_t remaining = 1ULL << 53;
+    auto fits = [&](double v) {
+        double units = ldexp(fabs(v), -unit);
+        if (units > remaining) return false;
+        remaining -= static_cast<uint64_t>(units);
+        return true;
+    };
+    for (double a : lin) if (!fits(a)) return false;
+    for (const auto& [u, v, w] : edges) if (!fits(w)) return false;
+    return true;
+}
+
+// Shewchuk adaptive exact floating-point summation (error-free TwoSum expansion).
+// Returns true iff every input and intermediate is finite and the exact mathematical sum is 0.
+static bool exact_double_sum_is_zero(const vector<double>& terms) {
+    vector<double> expn;
+    expn.reserve(terms.size());
+    for (double b : terms) {
+        if (!isfinite(b)) return false;
+        if (b == 0.0) continue;
+        double q = b;
+        size_t out = 0;
+        for (size_t i = 0; i < expn.size(); ++i) {
+            double a = expn[i];
+            double s = q + a;
+            if (!isfinite(s)) return false;
+            double bv = s - q;
+            double av = s - bv;
+            double br = a - bv;
+            double ar = q - av;
+            double err = ar + br;
+            if (!isfinite(bv) || !isfinite(err)) return false;
+            if (err != 0.0) expn[out++] = err;
+            q = s;
+        }
+        expn.resize(out);
+        if (q != 0.0) expn.push_back(q);
+    }
+    return expn.empty();
+}
+
+// Exact Shewchuk/Priest expansion summation + compression for parallel edges and self-loops:
+// recovers exact cancellation before rounding to binary64, sets `exact_double = false`
+// whenever the exact mathematical sum is not representable as a single binary64 value,
+// and sets `overflow = true` whenever any input, intermediate, or sum is non-finite.
+static double exact_expand_sum(const vector<double>& terms, bool& exact_double, bool& overflow) {
+    overflow = false;
+    if (terms.empty()) { exact_double = true; return 0.0; }
+    if (terms.size() == 1) {
+        if (!isfinite(terms[0])) { exact_double = false; overflow = true; return numeric_limits<double>::quiet_NaN(); }
+        exact_double = true;
+        return terms[0];
+    }
+    vector<double> e;
+    for (double x : terms) {
+        if (!isfinite(x)) { exact_double = false; overflow = true; return numeric_limits<double>::quiet_NaN(); }
+        if (x == 0.0) continue;
+        double q = x;
+        vector<double> nxt;
+        nxt.reserve(e.size() + 1);
+        for (double h : e) {
+            double s = q + h;
+            double bv = s - q;
+            double err = (q - (s - bv)) + (h - bv);
+            if (!isfinite(s) || !isfinite(bv) || !isfinite(err)) {
+                exact_double = false;
+                overflow = true;
+                return numeric_limits<double>::quiet_NaN();
+            }
+            if (err != 0.0) nxt.push_back(err);
+            q = s;
+        }
+        if (q != 0.0) nxt.push_back(q);
+        e.swap(nxt);
+    }
+    if (e.empty()) { exact_double = true; return 0.0; }
+    for (int pass = 0; pass < 64 && e.size() > 1; ++pass) {
+        vector<double> tmp;
+        tmp.reserve(e.size());
+        double q = e.back();
+        for (int idx = (int)e.size() - 2; idx >= 0; --idx) {
+            double h = e[idx];
+            double s = q + h;
+            double bv = s - q;
+            double err = (q - (s - bv)) + (h - bv);
+            if (!isfinite(s) || !isfinite(bv) || !isfinite(err)) {
+                exact_double = false;
+                overflow = true;
+                return numeric_limits<double>::quiet_NaN();
+            }
+            if (err != 0.0) { tmp.push_back(s); q = err; }
+            else { q = s; }
+        }
+        tmp.push_back(q);
+        reverse(tmp.begin(), tmp.end());
+        vector<double> tmp2;
+        tmp2.reserve(tmp.size());
+        q = tmp[0];
+        for (size_t idx = 1; idx < tmp.size(); ++idx) {
+            double h = tmp[idx];
+            double s = q + h;
+            double bv = s - q;
+            double err = (q - (s - bv)) + (h - bv);
+            if (!isfinite(s) || !isfinite(bv) || !isfinite(err)) {
+                exact_double = false;
+                overflow = true;
+                return numeric_limits<double>::quiet_NaN();
+            }
+            if (err != 0.0) tmp2.push_back(err);
+            q = s;
+        }
+        if (q != 0.0) tmp2.push_back(q);
+        bool unchanged = (tmp2 == e);
+        e.swap(tmp2);
+        if (e.empty()) { exact_double = true; return 0.0; }
+        if (unchanged) break;
+    }
+    double res = 0.0;
+    for (double h : e) {
+        res += h;
+        if (!isfinite(res)) { exact_double = false; overflow = true; return numeric_limits<double>::quiet_NaN(); }
+    }
+    exact_double = (e.size() == 1 && e[0] == res);
+    return res;
 }
 
 struct U128Hash {
@@ -1487,40 +1663,195 @@ int main() {
         int n = 0, m = 0, is_exact_int = 1, ve_max_w = 22, pruned_max_fw = 48, wmb_wb = 10;
         uint64_t max_states = 1000000;
         double time_limit_s = 5.0;
-        cin >> n >> m >> is_exact_int >> ve_max_w >> pruned_max_fw >> wmb_wb >> max_states >> time_limit_s;
+        if (!(cin >> n >> m >> is_exact_int >> ve_max_w >> pruned_max_fw >> wmb_wb >> max_states >> time_limit_s) ||
+            n < 0 || m < 0) {
+            cerr << "ERROR: Malformed PROBLEM header\n";
+            return 1;
+        }
 
         vector<i64> lin_i(n, 0);
         vector<double> lin_d(n, 0.0);
+        vector<vector<double>> vertex_terms;
+        bool inexact_merge = false;
+        bool input_error = false;
+        bool float_overflow = false;
         if (is_exact_int) {
-            for (int i = 0; i < n; ++i) cin >> lin_i[i];
+            for (int i = 0; i < n; ++i) {
+                string wtok;
+                if (!(cin >> wtok)) {
+                    cerr << "ERROR: Unexpected EOF reading linear term " << i << "\n";
+                    return 1;
+                }
+                if (!parse_strict_i64(wtok, lin_i[i])) {
+                    input_error = true;
+                }
+            }
         } else {
-            for (int i = 0; i < n; ++i) cin >> lin_d[i];
+            vertex_terms.resize(n);
+            for (int i = 0; i < n; ++i) {
+                string wtok;
+                if (!(cin >> wtok)) {
+                    cerr << "ERROR: Unexpected EOF reading linear term " << i << "\n";
+                    return 1;
+                }
+                if (!parse_strict_double(wtok, lin_d[i])) {
+                    input_error = true;
+                } else if (!isfinite(lin_d[i])) {
+                    float_overflow = true;
+                } else if (lin_d[i] != 0.0) {
+                    vertex_terms[i].push_back(lin_d[i]);
+                }
+            }
         }
 
         vector<tuple<int, int, i64>> edges_i;
         vector<tuple<int, int, double>> edges_d;
         vector<vector<int>> adj(n);
+        bool int_overflow = false;
         if (is_exact_int) {
-            edges_i.reserve(m);
+            vector<i128> lin128(n);
+            for (int i = 0; i < n; ++i) lin128[i] = lin_i[i];
+            map<pair<int, int>, i128> merged_i;
             for (int k = 0; k < m; ++k) {
-                int u, v; i64 w;
-                cin >> u >> v >> w;
-                if (w == 0 || u == v) continue;
+                string utok, vtok, wtok;
+                if (!(cin >> utok >> vtok >> wtok)) {
+                    cerr << "ERROR: Unexpected EOF reading edge " << k << "\n";
+                    return 1;
+                }
+                int u = 0, v = 0;
+                i64 w = 0;
+                if (!parse_strict_int(utok, u) || !parse_strict_int(vtok, v) || !parse_strict_i64(wtok, w) ||
+                    u < 0 || u >= n || v < 0 || v >= n) {
+                    input_error = true;
+                    continue;
+                }
+                if (input_error || w == 0) continue;
+                if (u == v) {
+                    lin128[u] += w;
+                    continue;
+                }
                 if (u > v) swap(u, v);
-                edges_i.emplace_back(u, v, w);
+                merged_i[{u, v}] += w;
+            }
+            if (input_error) {
+                cout << "{\"status\":\"ERROR_INPUT\",\"n\":" << n << ",\"m\":0"
+                     << ",\"n_comp\":0,\"n_iso\":0,\"max_comp_n\":0,"
+                     << "\"dg\":0,\"md_w\":0,\"mf_w\":0,\"fw\":0,\"is_thin\":false,\"any_thin\":false,\"zero_field\":false,"
+                     << "\"hub_fixed\":0,\"ve_comps\":0,\"dense_comps\":0,\"pruned_comps\":0,\"bound_comps\":0,\"skip_comps\":0,"
+                     << "\"peak_states\":0,\"dp_s\":0.0,\"wmb_s\":0.0,\"exact_int\":true"
+                     << ",\"obj\":null,\"lb\":null,\"x\":null}\n" << flush;
+                continue;
+            }
+            constexpr i128 SAFE_LIM = (i128)INF64 / 4;
+            i128 total_abs = 0;
+            for (int i = 0; i < n; ++i) {
+                i128 a = (lin128[i] < 0) ? -lin128[i] : lin128[i];
+                if (a > SAFE_LIM) int_overflow = true;
+                total_abs += a;
+                lin_i[i] = (i64)lin128[i];
+            }
+            edges_i.reserve(merged_i.size());
+            for (const auto& [uv, w128] : merged_i) {
+                if (w128 == 0) continue;
+                i128 a = (w128 < 0) ? -w128 : w128;
+                if (a > SAFE_LIM) int_overflow = true;
+                total_abs += a;
+                int u = uv.first, v = uv.second;
+                edges_i.emplace_back(u, v, (i64)w128);
                 adj[u].push_back(v);
                 adj[v].push_back(u);
             }
+            if (total_abs >= (i128)INF64 / 2) int_overflow = true;
+            if (int_overflow) {
+                cout << "{\"status\":\"ERROR_OVERFLOW\",\"n\":" << n << ",\"m\":" << edges_i.size()
+                     << ",\"n_comp\":0,\"n_iso\":0,\"max_comp_n\":0,"
+                     << "\"dg\":0,\"md_w\":0,\"mf_w\":0,\"fw\":0,\"is_thin\":false,\"any_thin\":false,\"zero_field\":false,"
+                     << "\"hub_fixed\":0,\"ve_comps\":0,\"dense_comps\":0,\"pruned_comps\":0,\"bound_comps\":0,\"skip_comps\":0,"
+                     << "\"peak_states\":0,\"dp_s\":0.0,\"wmb_s\":0.0,\"exact_int\":true"
+                     << ",\"obj\":null,\"lb\":null,\"x\":null}\n" << flush;
+                continue;
+            }
         } else {
-            edges_d.reserve(m);
+            map<pair<int, int>, vector<double>> merged_terms_d;
             for (int k = 0; k < m; ++k) {
-                int u, v; double w;
-                cin >> u >> v >> w;
-                if (w == 0.0 || u == v) continue;
+                string utok, vtok, wtok;
+                if (!(cin >> utok >> vtok >> wtok)) {
+                    cerr << "ERROR: Unexpected EOF reading edge " << k << "\n";
+                    return 1;
+                }
+                int u = 0, v = 0;
+                double w = 0.0;
+                if (!parse_strict_int(utok, u) || !parse_strict_int(vtok, v) || !parse_strict_double(wtok, w) ||
+                    u < 0 || u >= n || v < 0 || v >= n) {
+                    input_error = true;
+                    continue;
+                }
+                if (!isfinite(w)) {
+                    float_overflow = true;
+                    continue;
+                }
+                if (input_error || float_overflow || w == 0.0) continue;
+                if (u == v) {
+                    vertex_terms[u].push_back(w);
+                    continue;
+                }
                 if (u > v) swap(u, v);
+                merged_terms_d[{u, v}].push_back(w);
+            }
+            if (input_error) {
+                cout << "{\"status\":\"ERROR_INPUT\",\"n\":" << n << ",\"m\":0"
+                     << ",\"n_comp\":0,\"n_iso\":0,\"max_comp_n\":0,"
+                     << "\"dg\":0,\"md_w\":0,\"mf_w\":0,\"fw\":0,\"is_thin\":false,\"any_thin\":false,\"zero_field\":false,"
+                     << "\"hub_fixed\":0,\"ve_comps\":0,\"dense_comps\":0,\"pruned_comps\":0,\"bound_comps\":0,\"skip_comps\":0,"
+                     << "\"peak_states\":0,\"dp_s\":0.0,\"wmb_s\":0.0,\"exact_int\":false"
+                     << ",\"obj\":null,\"lb\":null,\"x\":null}\n" << flush;
+                continue;
+            }
+            long double total_abs_d = 0.0L;
+            for (int i = 0; i < n && !float_overflow; ++i) {
+                if (!vertex_terms[i].empty()) {
+                    bool ex = true, ov = false;
+                    lin_d[i] = exact_expand_sum(vertex_terms[i], ex, ov);
+                    if (ov || !isfinite(lin_d[i])) float_overflow = true;
+                    if (!ex) inexact_merge = true;
+                } else {
+                    lin_d[i] = 0.0;
+                }
+                total_abs_d += fabs(lin_d[i]);
+                if (total_abs_d > numeric_limits<double>::max()) float_overflow = true;
+            }
+            edges_d.reserve(merged_terms_d.size());
+            for (const auto& [uv, terms] : merged_terms_d) {
+                if (float_overflow) break;
+                bool ex = true, ov = false;
+                double w = exact_expand_sum(terms, ex, ov);
+                if (ov || !isfinite(w)) {
+                    float_overflow = true;
+                    break;
+                }
+                int u = uv.first, v = uv.second;
+                if (!ex) inexact_merge = true;
+                if (w == 0.0) continue;
+                total_abs_d += fabs(w);
+                if (total_abs_d > numeric_limits<double>::max()) {
+                    float_overflow = true;
+                    break;
+                }
                 edges_d.emplace_back(u, v, w);
                 adj[u].push_back(v);
                 adj[v].push_back(u);
+            }
+            // Every downstream stage uses one binary64 coefficient per pair.
+            // A rounded merge would change the problem before optimization.
+            if (float_overflow || inexact_merge) {
+                const char* error = float_overflow ? "ERROR_OVERFLOW" : "ERROR_INEXACT_MERGE";
+                cout << "{\"status\":\"" << error << "\",\"n\":" << n << ",\"m\":" << edges_d.size()
+                     << ",\"n_comp\":0,\"n_iso\":0,\"max_comp_n\":0,"
+                     << "\"dg\":0,\"md_w\":0,\"mf_w\":0,\"fw\":0,\"is_thin\":false,\"any_thin\":false,\"zero_field\":false,"
+                     << "\"hub_fixed\":0,\"ve_comps\":0,\"dense_comps\":0,\"pruned_comps\":0,\"bound_comps\":0,\"skip_comps\":0,"
+                     << "\"peak_states\":0,\"dp_s\":0.0,\"wmb_s\":0.0,\"exact_int\":false"
+                     << ",\"obj\":null,\"lb\":null,\"x\":null}\n" << flush;
+                continue;
             }
         }
 
@@ -1543,6 +1874,26 @@ int main() {
         vector<char> hub_fixed_v(n, 0);
         int hub_fixed_cnt = 0;
         {
+            // Compute fields once on the merged graph. Cancelled edges cannot
+            // introduce vertices outside the component being tested.
+            vector<i128> field_i;
+            if (is_exact_int) {
+                field_i.resize(n);
+                for (int u = 0; u < n; ++u) field_i[u] = (i128)2 * lin_i[u];
+                for (const auto& [u, v, w] : edges_i) {
+                    field_i[u] += w;
+                    field_i[v] += w;
+                }
+            } else {
+                for (int u = 0; u < n; ++u) {
+                    vertex_terms[u].clear();
+                    if (lin_d[u] != 0) vertex_terms[u].push_back(2 * lin_d[u]);
+                }
+                for (const auto& [u, v, w] : edges_d) {
+                    vertex_terms[u].push_back(w);
+                    vertex_terms[v].push_back(w);
+                }
+            }
             vector<int> init_cid(n, -1);
             for (int i = 0; i < n; ++i) {
                 if (adj[i].empty() || init_cid[i] != -1) continue;
@@ -1567,31 +1918,16 @@ int main() {
                 double avg_deg = (double)sum_deg / nc;
                 if (max_deg < 8 || (double)max_deg < 2.0 * avg_deg) continue;
 
-                // Check exact zero-field symmetry on this component
-                bool zf = true;
-                if (is_exact_int) {
-                    unordered_map<int, i128> h;
-                    h.reserve(nc * 2);
-                    for (int u : cv) h[u] = (i128)2 * lin_i[u];
-                    for (const auto& [u, v, w] : edges_i) {
-                        if (h.count(u)) { h[u] += w; h[v] += w; }
-                    }
-                    for (int u : cv) if (h[u] != 0) { zf = false; break; }
-                } else {
-                    unordered_map<int, double> h;
-                    h.reserve(nc * 2);
-                    for (int u : cv) h[u] = 2.0 * lin_d[u];
-                    for (const auto& [u, v, w] : edges_d) {
-                        if (h.count(u)) { h[u] += w; h[v] += w; }
-                    }
-                    for (int u : cv) if (fabs(h[u]) > 1e-12) { zf = false; break; }
-                }
-                if (zf) {
+                if (all_of(cv.begin(), cv.end(), [&](int u) {
+                    return is_exact_int ? field_i[u] == 0 : exact_double_sum_is_zero(vertex_terms[u]);
+                })) {
                     hub_fixed_v[v_star] = 1;
                     ++hub_fixed_cnt;
                 }
             }
         }
+
+        vertex_terms.clear();
 
         // Rebuild edges/adj excluding hub_fixed_v (since x[v*] = 0 zeroes all incident terms!)
         vector<tuple<int, int, i64>> rem_edges_i;
@@ -1836,7 +2172,14 @@ int main() {
 
         double dp_s = total_timer.elapsed();
         string status;
-        if (all_optimal) {
+        if (!is_exact_int && (!isfinite(total_obj_d) || !isfinite(total_lb_d))) {
+            all_optimal = all_have_lb = false;
+            status = "ERROR_OVERFLOW";
+        } else if (all_optimal && !is_exact_int && !binary64_sums_exact(lin_d, edges_d)) {
+            // A rounded comparison can change the minimizer. Return only a
+            // numerical candidate, never a certificate for the rounded value.
+            status = "NUMERICAL";
+        } else if (all_optimal) {
             if (C == 0) status = "OPTIMAL_TRIVIAL";
             else if (pruned_comps > 0) status = "OPTIMAL_PRUNED_DP";
             else if (dense_comps > 0) status = "OPTIMAL_DENSE_FDP";
@@ -1864,8 +2207,10 @@ int main() {
              << ",\"exact_int\":" << (is_exact_int ? "true" : "false");
 
         if (all_optimal || all_have_lb) {
-            if (is_exact_int) cout << ",\"obj\":" << (i64)total_obj_i << ",\"lb\":" << (i64)total_lb_i;
-            else cout << ",\"obj\":" << setprecision(15) << total_obj_d << ",\"lb\":" << setprecision(15) << total_lb_d;
+            if (status == "NUMERICAL") {
+                cout << defaultfloat << setprecision(17) << ",\"obj\":" << total_obj_d << ",\"lb\":null";
+            } else if (is_exact_int) cout << ",\"obj\":" << (i64)total_obj_i << ",\"lb\":" << (i64)total_lb_i;
+            else cout << defaultfloat << setprecision(17) << ",\"obj\":" << total_obj_d << ",\"lb\":" << total_lb_d;
             cout << ",\"x\":\"";
             for (int i = 0; i < n; ++i) cout << (x_sol[i] ? '1' : '0');
             cout << "\"";
