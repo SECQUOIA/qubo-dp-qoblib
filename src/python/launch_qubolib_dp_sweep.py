@@ -193,6 +193,8 @@ env["OPENBLAS_NUM_THREADS"] = "1"
 env["OMP_NUM_THREADS"] = "1"
 env["MKL_NUM_THREADS"] = "1"
 env["JULIA_NUM_THREADS"] = "1"
+env["QUBO_DP_WORKERS"] = str(NUM_SHARDS)
+env["QUBO_DP_THREADS"] = "1"
 
 t0 = time.time()
 for s in range(NUM_SHARDS):

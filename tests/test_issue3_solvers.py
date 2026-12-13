@@ -194,7 +194,7 @@ def build_synthetic_a010_qs(
         write_qs(path, n, lin, quad_pairs, offset=offset)
 
 
-def run_qubo_dp_unified(n, lin, edges, is_exact_int=1, ve_max_w=22, pruned_max_fw=48, wmb_wb=10, max_states=500000, time_limit=5.0):
+def run_qubo_dp_unified(n, lin, edges, is_exact_int=1, ve_max_w=22, pruned_max_fw=48, wmb_wb=10, max_states=500000, time_limit=5.0, cli_args=None):
     bin_path = BUILD_DIR / "qubo_dp_unified"
     lines = [
         f"PROBLEM {n} {len(edges)} {is_exact_int} {ve_max_w} {pruned_max_fw} {wmb_wb} {max_states} {time_limit}",
@@ -205,7 +205,7 @@ def run_qubo_dp_unified(n, lin, edges, is_exact_int=1, ve_max_w=22, pruned_max_f
         lines.append(f"{u} {v} {wstr}")
     lines.append("QUIT")
     proc = subprocess.run(
-        [str(bin_path)],
+        [str(bin_path), *(cli_args or [])],
         input="\n".join(lines) + "\n",
         text=True,
         capture_output=True,
@@ -573,7 +573,10 @@ class TestQuboDpUnified(unittest.TestCase):
         n_k = 24
         lin_k = [-200] * 12 + [200] * 12
         edges_k = [(i, j, 1) for i in range(n_k) for j in range(i + 1, n_k)]
-        res_pruned = run_qubo_dp_unified(n_k, lin_k, edges_k, is_exact_int=1, ve_max_w=0, pruned_max_fw=48, wmb_wb=4)
+        res_pruned = run_qubo_dp_unified(
+            n_k, lin_k, edges_k, is_exact_int=1, ve_max_w=0, pruned_max_fw=48, wmb_wb=4,
+            cli_args=["--dense-max-eff-w", "21"],
+        )
         self.assertEqual(res_pruned["status"], "OPTIMAL_PRUNED_DP")
         self.assertEqual(res_pruned["pruned_comps"], 1)
         self.assertEqual(res_pruned["obj"], -2334)

@@ -281,8 +281,15 @@ function run_dp_call(
     end
     m = length(edges_nz)
 
-    # Write PROBLEM header + data to C++ worker
-    println(dp_in, "PROBLEM $n $m $(send_as_int ? 1 : 0) $ve_max_w $pruned_max_fw $wmb_wb $max_states $time_limit_s")
+    # Four zeros request auto budgeting. In a mixed legacy header a zero
+    # VE or frontier width is an explicit ceiling. Negative widths mean auto.
+    if ve_max_w == 0 && pruned_max_fw == 0 && wmb_wb == 0 && max_states == 0
+        println(dp_in, "PROBLEM_BUDGET $n $m $(send_as_int ? 1 : 0) 0 $time_limit_s")
+    else
+        wb_arg = wmb_wb <= 0 ? -1 : wmb_wb
+        ms_arg = max_states <= 0 ? 0 : max_states
+        println(dp_in, "PROBLEM $n $m $(send_as_int ? 1 : 0) $ve_max_w $pruned_max_fw $wb_arg $ms_arg $time_limit_s")
+    end
     if is_exact_int
         for i in 1:n
             i > 1 && write(dp_in, ' ')
@@ -326,10 +333,19 @@ function run_dp_call(
     native_value(y) = Exact(scale) * (Exact(offset) + dir * Exact(y) / S)
     res["lb_dp"] = res["lb"] === nothing ? nothing : outward_float(native_value(res["lb"]), sense == :max)
     if res["obj"] !== nothing
-        res["obj_dp"] = outward_float(native_value(res["obj"]), sense == :min)
         xstr = String(res["x"])
         length(xstr) == n && all(c -> c == '0' || c == '1', xstr) || error("Invalid C++ witness")
         res["x_res"] = Int[xstr[i] == '1' ? 1 : 0 for i in 1:n]
+        # A partial binary64 primal is rounded outward. Cancellation against
+        # the offset can amplify that rounding in native objective units.
+        value = if !send_as_int && !startswith(res["status"], "OPTIMAL")
+            model = (; n, domain=:bool, L_exact=L_src, Q_exact=Q_src,
+                     scale_exact=Exact(scale), offset_exact=Exact(offset))
+            eval_native_exact(model, res["x_res"])
+        else
+            native_value(res["obj"])
+        end
+        res["obj_dp"] = outward_float(value, sense == :min)
     else
         res["obj_dp"] = nothing
         res["x_res"] = nothing
@@ -513,6 +529,10 @@ function main(args::Vector{String} = ARGS)
     max_states = parse(Int, args[9])
     dp_time_limit_s = parse(Float64, args[10])
     save_witness = length(args) >= 11 && args[11] == "1"
+    mem_limit_mib = length(args) >= 12 ? args[12] : get(ENV, "QUBO_DP_MEM_LIMIT_MIB", "")
+    dp_threads = length(args) >= 13 ? args[13] : get(ENV, "QUBO_DP_THREADS", "")
+    dp_workers = get(ENV, "QUBO_DP_WORKERS", "")
+    dp_ckpt_dir = get(ENV, "QUBO_DP_CKPT_DIR", "")
 
     ids = Int[]
     open(ids_file, "r") do io
@@ -528,8 +548,13 @@ function main(args::Vector{String} = ARGS)
 
     warm_preprocessing()
 
-    # Launch persistent C++ DP worker
-    proc = open(`$dp_bin`, "r+")
+    # Launch persistent C++ DP worker with optional resource-budget flags
+    dp_cmd_args = String[dp_bin, "--time-limit-s", string(dp_time_limit_s)]
+    !isempty(mem_limit_mib) && append!(dp_cmd_args, ["--mem-limit-mib", mem_limit_mib])
+    !isempty(dp_threads) && append!(dp_cmd_args, ["--threads", dp_threads])
+    !isempty(dp_workers) && append!(dp_cmd_args, ["--workers", dp_workers])
+    !isempty(dp_ckpt_dir) && append!(dp_cmd_args, ["--ckpt-dir", dp_ckpt_dir])
+    proc = open(Cmd(dp_cmd_args), "r+")
 
     open(out_jsonl, "a") do out_io
         h5open(h5_path, "r") do h5

@@ -46,6 +46,11 @@ include(joinpath(@__DIR__, "..", "src", "julia", "run_qubolib_dp_worker.jl"))
     end
 
     @testset "native bound conversion rounds outward" begin
+        partial = IOBuffer("""{"status":"MEM_LIMIT","obj":-9007199254740994,"lb":-9007199254740998,"x":"111"}""")
+        candidate = run_dp_call(IOBuffer(), partial, 3, [-2.0^53, -3.0, -1.0],
+                                Dict{Tuple{Int,Int},Float64}(), 1.0, 2.0^53 + 4, :min, 0, 0, 0, 0, 6.0)
+        @test candidate["obj_dp"] == 0
+        @test candidate["lb_dp"] <= 0
         for sense in (:min, :max)
             dir = sense == :min ? 1 : -1
             reply = IOBuffer("""{"status":"OPTIMAL_TRIVIAL","obj":-1,"lb":-1,"x":"1"}""")
@@ -144,6 +149,21 @@ include(joinpath(@__DIR__, "..", "src", "julia", "run_qubolib_dp_worker.jl"))
         @test m_ulp["status"] == "VERIFY_FAILED_PREPROCESSED"
         @test m_ulp["verify_diff_exact"] == 1.0
         @test m_ulp["exact_int"] == false
+    end
+
+    @testset "legacy width zero and nullable solver bounds" begin
+        function request_header(ve, fw, wb, states)
+            request = IOBuffer()
+            response = IOBuffer("""{"status":"TIME_LIMIT","obj":-1,"lb":null,"x":"11"}""")
+            result = run_dp_call(request, response, 2, [-1.0, -1.0], Dict((1,2)=>1.0),
+                                 1.0, 0.0, :min, ve, fw, wb, states, 6.0)
+            @test result["lb_dp"] === nothing
+            @test result["x_res"] == [1, 1]
+            return readline(seekstart(request))
+        end
+        @test request_header(0, 0, 10, 50) == "PROBLEM 2 1 1 0 0 10 50 6.0"
+        @test request_header(-1, 0, 0, 0) == "PROBLEM 2 1 1 -1 0 -1 0 6.0"
+        @test request_header(0, 0, 0, 0) == "PROBLEM_BUDGET 2 1 1 0 6.0"
     end
 
     @testset "resume retries failures and repairs interrupted appends" begin
