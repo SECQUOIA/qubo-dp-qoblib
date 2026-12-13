@@ -177,6 +177,10 @@ def _write_packages(out_root, sweep_input, qplib11_path, index_db, cohort_tsv, c
     recs = load_sweep_records(sweep_input)
     if len(recs) != 3975:
         raise ValueError(f"Expected 3975 sweep recs, got {len(recs)}")
+    for iid, q in qplib11.items():
+        if (iid not in recs or recs[iid]["sense"] != "max" or sol_info[iid]["proven_opt"]
+                or q["qubolib_best"] != sol_info[iid]["best_val"]):
+            raise ValueError(f"QPLIB open11 baseline disagrees with catalogue on {iid}")
 
     qubo_dir = os.path.join(out_root, "qubolib")
     os.makedirs(qubo_dir, exist_ok=True)
@@ -244,7 +248,7 @@ def _write_packages(out_root, sweep_input, qplib11_path, index_db, cohort_tsv, c
                 "dp_s": float(md.get("dp_s", 0.0)),
                 "x_orig": x_orig,
             }
-            if in_q11 and abs(chosen["obj_verified"] - float(qplib11[iid]["exact_opt"])) >= 1e-6:
+            if in_q11 and parse_exact_rational(chosen["obj_verified_str"]) != parse_exact_rational(qplib11[iid]["exact_opt_str"]):
                 raise ValueError(f"QPLIB open11 mismatch on {iid}")
 
         cert_tier = classify_certification_tier(chosen["status"], chosen["exact_int"], chosen["residual_exact"])

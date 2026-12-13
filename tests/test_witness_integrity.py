@@ -85,6 +85,18 @@ class TestWitnessIntegrity(unittest.TestCase):
                 )
         self.assertEqual(previous.read_text(), "previous result")
 
+    def test_rebuild_checks_double_pass_baselines_before_publication(self):
+        source = ROOT / "results/qplib_open11_exact_openmp.jsonl"
+        rows = [json.loads(line) for line in source.read_text().splitlines()]
+        info = {r["instance_id"]: dict(best_val=r["qubolib_best"], proven_opt=False) for r in rows}
+        info[5811]["best_val"] = 923
+        with patch.object(builder, "load_metadata", return_value=({}, {}, info)), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "baseline disagrees with catalogue on 5811"):
+                builder.build_packages(
+                    sweep_input=ROOT / "results/qubolib_dp_sweep_raw.jsonl.gz", qplib11_path=source,
+                    index_db="", out_root=self.archive,
+                )
+
     def test_filtered_mis_run_keeps_full_summary(self):
         import cg_tw_dp_mis_v2 as mis
 
