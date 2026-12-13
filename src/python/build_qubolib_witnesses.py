@@ -7,56 +7,21 @@ and OpenMP double-pass outputs.
 """
 import argparse
 import csv
-import glob
 import gzip
 import json
 import os
 from pathlib import Path
 import sqlite3
+import tempfile
 from collections import Counter
 
+from analyze_qubolib_dp_study import is_opt, load_sweep_records
+from verify_witnesses import (
+    classify_certification_tier, improvement_row, is_strict_improvement,
+    parse_exact_rational, validate_bitstring,
+)
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
-
-
-def is_opt(m: dict) -> bool:
-    return bool(m and str(m.get("status", "")).startswith("OPTIMAL"))
-
-
-def classify_certification_tier(status: str, exact_int: bool, residual_exact: bool) -> str:
-    """Distinguish exact-integer proofs from binary64 VE and rounded empty-residual statuses."""
-    if exact_int and residual_exact:
-        return "exact_integer_proof"
-    if status == "OPTIMAL_PREPROCESSED" and not residual_exact:
-        return "rounded_empty_residual"
-    if not residual_exact:
-        return "binary64_ve_rounded_residual"
-    return "binary64_ve_solver_status"
-
-
-def load_sweep_records(sweep_input: str) -> dict[int, dict]:
-    """Load deduplicated sweep records from a .jsonl.gz file, a single .jsonl file, or a directory."""
-    p = Path(sweep_input)
-    recs: dict[int, dict] = {}
-    if p.is_file():
-        files = [p]
-    elif p.is_dir():
-        gz_files = sorted(p.glob("*.jsonl.gz"))
-        jl_files = sorted(p.glob("*.jsonl"))
-        files = jl_files if jl_files else gz_files
-    else:
-        raise FileNotFoundError(f"Sweep input path not found: {sweep_input}")
-
-    for fp in files:
-        opener = gzip.open if fp.name.endswith(".gz") else open
-        with opener(fp, "rt", encoding="utf-8") as f:
-            for line in f:
-                s = line.strip()
-                if not s:
-                    continue
-                r = json.loads(s)
-                if "instance_id" in r and "raw" in r:
-                    recs[int(r["instance_id"])] = r
-    return recs
 
 
 def load_metadata(index_db: str, cohort_tsv: str | None = None, census_tsv: str | None = None):
@@ -74,7 +39,7 @@ def load_metadata(index_db: str, cohort_tsv: str | None = None, census_tsv: str 
                     int(row.get("m_orig", 0)),
                 )
 
-    con = sqlite3.connect(index_db)
+    con = sqlite3.connect(Path(index_db).resolve().as_uri() + "?mode=ro", uri=True)
     try:
         inst_meta = {}
         for iid, col, nm, dim, sense, dom in con.execute(
@@ -136,6 +101,20 @@ def build_packages(
     cohort_tsv: str | None = None,
     census_tsv: str | None = None,
 ) -> dict:
+    # Validate the entire rebuild before replacing any previously published files.
+    output = Path(out_root)
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output) as staging:
+        summary = _write_packages(staging, sweep_input, qplib11_path, index_db, cohort_tsv, census_tsv)
+        for package in Path(staging).iterdir():
+            dest = output / package.name
+            dest.mkdir(exist_ok=True)
+            for artifact in package.iterdir():
+                artifact.replace(dest / artifact.name)
+        return summary
+
+
+def _write_packages(out_root, sweep_input, qplib11_path, index_db, cohort_tsv, census_tsv):
     fam_map, inst_meta, sol_info = load_metadata(index_db, cohort_tsv=cohort_tsv, census_tsv=census_tsv)
 
     # 1. QPLIB open 11 double-pass witnesses
@@ -152,13 +131,18 @@ def build_packages(
             if r.get("double_pass_verified") is not True:
                 raise ValueError(f"QPLIB open11 record {r.get('name')} not double_pass_verified")
             x = r["x_orig"]
-            if len(x) != r["n"] or not set(x).issubset({"0", "1"}):
-                raise ValueError(f"Invalid bitstring in QPLIB open11 record {r.get('name')}")
             iid = int(r["instance_id"])
+            validate_bitstring(x, r["n"], f"QPLIB id={iid}")
+            if iid in qplib11:
+                raise ValueError(f"Duplicate QPLIB open11 instance {iid}")
+            optimum = parse_exact_rational(r.get("exact_opt_str"))
+            if (optimum is None or float(optimum) != r["exact_opt"] or
+                    any(parse_exact_rational(r.get(k)) != optimum for k in ("opt_p1_str", "opt_p2_str"))):
+                raise ValueError(f"Inconsistent QPLIB open11 double-pass objectives on {iid}")
             qplib11[iid] = r
-            stem = r["name"].replace(".qplib", "")
+            stem = Path(r["name"]).name.removesuffix(".qplib")
             sol_path = os.path.join(qplib11_dir, f"{stem}_solution.sol")
-            with open(sol_path, "w", encoding="utf-8") as sf:
+            with open(sol_path, "x", encoding="utf-8") as sf:
                 sf.write(f"# {r['name']} ({r['alias']})\n")
                 sf.write(f"# Double-pass verified exact optimum = {r['exact_opt']}\n")
                 for i, ch in enumerate(x):
@@ -235,9 +219,10 @@ def build_packages(
             for mname, md in (("raw", rr), ("weak", rw), ("strong", rs)):
                 if not is_opt(md):
                     continue
-                is_zero = md["status"] == "OPTIMAL_PREPROCESSED"
-                is_ex_int = bool(md.get("exact_int")) or is_zero
-                is_res_ex = (mname == "raw") or bool(md.get("residual_exact", True))
+                if not all(isinstance(md.get(k), bool) for k in ("exact_int", "residual_exact")):
+                    raise ValueError(f"Missing or invalid certification flags on {iid} ({mname})")
+                is_ex_int = md["exact_int"]
+                is_res_ex = md["residual_exact"]
                 prio = (
                     1 if (is_ex_int and is_res_ex) else 0,
                     1 if is_res_ex else 0,
@@ -247,15 +232,14 @@ def build_packages(
             candidates.sort(key=lambda t: t[0], reverse=True)
             _, mname, md, strict_ex = candidates[0]
             x_orig = md.get("x_orig")
-            if x_orig is None or len(x_orig) != r["n_orig"]:
-                raise ValueError(f"Missing/invalid x_orig on {iid} ({mname})")
+            validate_bitstring(x_orig, r["n_orig"], f"QUBOLib id={iid} ({mname})")
             chosen = {
                 "mode": mname,
                 "status": md["status"],
-                "exact_int": bool(strict_ex),
-                "residual_exact": bool((mname == "raw") or md.get("residual_exact", True)),
+                "exact_int": strict_ex,
+                "residual_exact": md["residual_exact"],
                 "obj_verified": float(md["obj_verified"]),
-                "obj_verified_str": str(md.get("obj_verified_str", md["obj_verified"])),
+                "obj_verified_str": md["obj_verified_str"],
                 "prep_s": float(md.get("prep_s", 0.0)),
                 "dp_s": float(md.get("dp_s", 0.0)),
                 "x_orig": x_orig,
@@ -265,35 +249,13 @@ def build_packages(
 
         cert_tier = classify_certification_tier(chosen["status"], chosen["exact_int"], chosen["residual_exact"])
 
+        objective = parse_exact_rational(chosen["obj_verified_str"])
+        if objective is None or float(objective) != chosen["obj_verified"]:
+            raise ValueError(f"Inconsistent verified objective on {iid}")
         cat_best = si["best_val"]
-        is_imp = False
-        if cat_best is not None:
-            eps = 1e-5 * max(1.0, abs(cat_best))
-            is_imp = (
-                (chosen["obj_verified"] < cat_best - eps)
-                if sense == "min"
-                else (chosen["obj_verified"] > cat_best + eps)
-            )
-
-        if is_imp:
-            if si["proven_opt"]:
-                raise ValueError(f"Conflict with proven_opt on {iid}!")
-            improvements.append({
-                "instance_id": iid,
-                "collection": col,
-                "family": fam,
-                "name": name,
-                "n": r["n_orig"],
-                "sense": sense,
-                "qubolib_prev_best": cat_best,
-                "verified_obj": chosen["obj_verified"],
-                "verified_obj_str": chosen["obj_verified_str"],
-                "mode": chosen["mode"],
-                "status": chosen["status"],
-                "exact_int_cert": (cert_tier == "exact_integer_proof"),
-                "certification_tier": cert_tier,
-            })
-            imp_fam_counts[(col, fam)] += 1
+        is_imp = is_strict_improvement(sense, chosen["obj_verified"], cat_best)
+        if is_imp and si["proven_opt"]:
+            raise ValueError(f"Conflict with proven_opt on {iid}!")
 
         if not si["proven_opt"]:
             beyond_zero = (rs["status"] != "OPTIMAL_PREPROCESSED") and (rw["status"] != "OPTIMAL_PREPROCESSED")
@@ -314,6 +276,14 @@ def build_packages(
             }
             new_proofs.append(rec_out)
             col_counts[col] += 1
+            if is_imp:
+                improvements.append(improvement_row(rec_out))
+                imp_fam_counts[(col, fam)] += 1
+
+    if len(new_proofs) != 1619:
+        raise ValueError(f"Expected 1619, got {len(new_proofs)}")
+    if len(improvements) != 219:
+        raise ValueError(f"Expected 219, got {len(improvements)}")
 
     proofs_gz = os.path.join(qubo_dir, "qubolib_1619_new_proofs.jsonl.gz")
     with open(proofs_gz, "wb") as raw_f:
@@ -360,10 +330,6 @@ def build_packages(
         json.dump(summary, f, indent=2)
         f.write("\n")
 
-    if len(new_proofs) != 1619:
-        raise ValueError(f"Expected 1619, got {len(new_proofs)}")
-    if len(improvements) != 219:
-        raise ValueError(f"Expected 219, got {len(improvements)}")
     print("QUBOLib SUMMARY:", json.dumps(summary, indent=2))
     print(
         "EXACT COUNT CHECK PASSED: 1619 solver-reported optimal statuses "
@@ -404,8 +370,8 @@ def main():
     )
     ap.add_argument(
         "--out-root",
-        default=str(REPO_ROOT / "witnesses"),
-        help="Output witness root directory (default: witnesses/)",
+        default=str(REPO_ROOT / "build" / "witnesses"),
+        help="Output witness root directory (default: build/witnesses/)",
     )
     args = ap.parse_args()
     build_packages(

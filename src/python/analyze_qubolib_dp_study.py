@@ -17,6 +17,11 @@ import sys
 from collections import Counter, defaultdict
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+OPTIMAL_STATUSES = frozenset({
+    "OPTIMAL_EMPTY", "OPTIMAL_TRIVIAL", "OPTIMAL_PREPROCESSED", "OPTIMAL_EXACT_VE",
+    "OPTIMAL_DENSE_FDP", "OPTIMAL_PRUNED_DP",
+})
+COMPLETED_STATUSES = OPTIMAL_STATUSES | {"SKIPPED_WIDTH", "BOUND_ONLY", "TIME_LIMIT", "MEM_LIMIT", "NUMERICAL"}
 
 def sgm(vals, shift=0.01):
     if not vals:
@@ -24,10 +29,10 @@ def sgm(vals, shift=0.01):
     return math.exp(sum(math.log(max(0.0, v) + shift) for v in vals) / len(vals)) - shift
 
 def _has_opt_status(m):
-    return str(m.get("status", "")).startswith("OPTIMAL")
+    return m.get("status") in OPTIMAL_STATUSES
 
 def _is_strict_exact_flags(m):
-    return _has_opt_status(m) and bool(m.get("residual_exact", True)) and bool(m.get("exact_int", True))
+    return _has_opt_status(m) and m.get("residual_exact") is True and m.get("exact_int") is True
 
 def parse_exact_rational(val_str):
     if val_str is None:
@@ -49,7 +54,12 @@ def is_worker_error_record(r):
         return True
     if str(r.get("status", "")).startswith("ERROR"):
         return True
-    return not all(k in r and isinstance(r[k], dict) for k in ("raw", "strong", "weak"))
+    for k in ("raw", "strong", "weak"):
+        mode = r.get(k)
+        status = mode.get("status") if isinstance(mode, dict) else None
+        if not isinstance(status, str) or (status not in COMPLETED_STATUSES and not status.startswith("VERIFY_FAILED")):
+            return True
+    return False
 
 
 def ingest_sweep_records(records_iter):
@@ -61,9 +71,9 @@ def ingest_sweep_records(records_iter):
     completed = {}
     worker_errors = {}
     for o in records_iter:
-        if not isinstance(o, dict) or "instance_id" not in o:
+        if not isinstance(o, dict) or type(o.get("instance_id")) is not int:
             continue
-        iid = int(o["instance_id"])
+        iid = o["instance_id"]
         if is_worker_error_record(o):
             if iid not in completed:
                 worker_errors[iid] = o
@@ -76,23 +86,43 @@ def ingest_sweep_records(records_iter):
 def is_mode_verify_failed(m):
     if str(m.get("status", "")).startswith("VERIFY_FAILED"):
         return True
+    for key in ("obj_verified", "obj_dp", "verify_diff", "verify_diff_exact"):
+        value = m.get(key)
+        if value is not None and (type(value) not in (int, float) or not -sys.float_info.max <= value <= sys.float_info.max):
+            return True
+    if any(key in m and type(m[key]) is not bool for key in ("exact_int", "residual_exact")):
+        return True
     v_exact_str = m.get("verify_diff_exact_str")
-    if v_exact_str is not None and _is_strict_exact_flags(m):
+    if v_exact_str is not None:
         frac = parse_exact_rational(v_exact_str)
-        if frac is None or frac != 0:
+        if frac is None or frac < 0 or (_is_strict_exact_flags(m) and frac != 0):
             return True
     obj_exact_str = m.get("obj_verified_str")
-    if obj_exact_str is not None and _is_strict_exact_flags(m):
-        if parse_exact_rational(obj_exact_str) is None:
-            return True
-    v_exact = m.get("verify_diff_exact")
-    if v_exact is not None and _is_strict_exact_flags(m) and abs(float(v_exact)) > 0.0:
+    if obj_exact_str is not None and parse_exact_rational(obj_exact_str) is None:
         return True
-    if m.get("obj_verified") is not None and m.get("verify_diff") is not None:
-        tol = 1e-5 * max(1.0, abs(float(m["obj_verified"])))
-        if float(m["verify_diff"]) > tol:
-            return True
+    v_exact = m.get("verify_diff_exact")
+    if v_exact is not None and (v_exact < 0 or (_is_strict_exact_flags(m) and v_exact != 0)):
+        return True
+    obj = m.get("obj_verified")
+    if obj is None:
+        return m.get("verify_diff") is not None or m.get("obj_dp") is not None
+    tol = 1e-5 * max(1.0, abs(obj))
+    if m.get("verify_diff") is not None and not 0 <= m["verify_diff"] <= tol:
+        return True
+    if m.get("obj_dp") is not None and abs(obj - m["obj_dp"]) > tol:
+        return True
     return False
+
+
+def is_complete_mode(m):
+    """Only verified candidates and genuine width skips may be reused on resume."""
+    if m["status"] not in COMPLETED_STATUSES or is_mode_verify_failed(m):
+        return False
+    if m["status"] == "SKIPPED_WIDTH" and m.get("obj_verified") is None:
+        return True
+    if m["status"] == "NUMERICAL" and (m.get("lb") is not None or m.get("lb_dp") is not None):
+        return False
+    return all(m.get(k) is not None for k in ("obj_verified", "obj_dp", "verify_diff"))
 
 
 def is_opt(m):
@@ -100,7 +130,7 @@ def is_opt(m):
 
 
 def is_strict_exact_opt(m):
-    return is_opt(m) and bool(m.get("residual_exact", True)) and bool(m.get("exact_int", True))
+    return _is_strict_exact_flags(m) and not is_mode_verify_failed(m)
 
 def check_record_cross_mode_consistency(r):
     """Return (exact_mismatch_vals_or_None, non_exact_diff_tuple_or_None).
@@ -136,7 +166,7 @@ def check_record_cross_mode_consistency(r):
         if max(vs) - min(vs) > 1e-5 * max(1.0, max(abs(x) for x in vs)):
             rounded_diff = (
                 all_vals,
-                {k: (r[k]["exact_int"], r[k]["residual_exact"]) for k in all_vals},
+                {k: (r[k].get("exact_int"), r[k].get("residual_exact")) for k in all_vals},
             )
     return exact_mismatch, rounded_diff
 
@@ -149,7 +179,9 @@ def load_raw_sweep_records(sweep_input: str) -> list[dict]:
     elif p.is_dir():
         jl_files = sorted(p.glob("*.jsonl"))
         gz_files = sorted(p.glob("*.jsonl.gz"))
-        files = jl_files if jl_files else gz_files
+        if gz_files and (jl_files or len(gz_files) > 1):
+            raise ValueError("Ambiguous sweep directory. Select one .jsonl.gz archive explicitly.")
+        files = jl_files or gz_files
     else:
         raise FileNotFoundError(f"Sweep input path not found: {sweep_input}")
     for fp in files:
@@ -231,6 +263,9 @@ def main():
             for r in csv.DictReader(f, delimiter="\t"):
                 fam_map[int(r["instance_id"])] = (r["collection"], r["family"], r["name"], int(r["n_orig"]), int(r["m_orig"]))
 
+    unexpected = (recs.keys() | worker_errors.keys()).difference(cohort_ids)
+    if unexpected:
+        raise ValueError(f"Sweep contains IDs outside the selected cohort: {sorted(unexpected)[:10]}")
     missing = [iid for iid in cohort_ids if iid not in recs]
     print(
         f"Loaded {len(recs)} / {len(cohort_ids)} completed sweep records "
@@ -275,7 +310,7 @@ def main():
             all_vals, flags = rounded_diff
             cross_mode_rounded_diffs.append((iid, col, fam, name, all_vals, flags))
 
-        # Compare best proved optimum against QUBOLib stored proven_opt / best_val
+        # Compare a verified objective with the catalogue, preferring exact solves.
         best_our = None
         best_mode = None
         for mode in ("raw", "strong", "weak"):
@@ -333,6 +368,7 @@ def main():
             "raw_only_vs_wk": 0, "raw_only_vs_str": 0,
             "new_cat_proofs_any": 0, "new_cat_proofs_raw": 0, "new_cat_proofs_str": 0, "new_cat_proofs_wk": 0,
             "new_cat_proofs_beyond_zero": 0,
+            "new_cat_strict_exact": 0,
             "hub_fixed_raw": 0, "hub_fixed_wk": 0,
             "w_drop_str": 0, "w_drop_wk": 0,
             "comp_split_str": 0, "comp_split_wk": 0,
@@ -398,8 +434,11 @@ def main():
         if rs["n_comp"] > rr["n_comp"] and rs["n"] > 0: b["comp_split_str"] += 1
         if rw["n_comp"] > rr["n_comp"] and rw["n"] > 0: b["comp_split_wk"] += 1
 
-        # New catalogue optimality proofs (QUBOLib had proven_opt == False)
+        # Legacy new_cat_proofs_* fields count optimal statuses, including
+        # numerical ones. Keep them stable for the frozen tables.
         if not si["proven_opt"]:
+            if any(is_strict_exact_opt(m) for m in (rr, rs, rw)):
+                b["new_cat_strict_exact"] += 1
             if ro or so or wo: b["new_cat_proofs_any"] += 1
             if ro: b["new_cat_proofs_raw"] += 1
             if so: b["new_cat_proofs_str"] += 1
@@ -473,6 +512,8 @@ def main():
             mf_pairs_wk.append((rr["mf_w"], rw["mf_w"]))
 
     print("\n=== SUMMARY BY COLLECTION ===")
+    print(f"  NewCat counts unflagged optimal statuses. "
+          f"{all_bucket['new_cat_strict_exact']} have strict exact-integer results.")
     hdr = f"{'Collection':24s} {'N':>5s} {'RawOpt':>6s} {'StrOpt':>6s} {'(0+DP)':>9s} {'WkOpt':>6s} {'(0+DP)':>9s} {'WkUnlk':>6s} {'(viaDP)':>7s} {'RawOnly':>7s} {'NewCat':>6s} {'(>Zero)':>7s}"
     print(hdr)
     print("-" * len(hdr))
@@ -496,8 +537,16 @@ def main():
         print(f"  {col:22s} n={n:3d}: N={b['N']:3d} raw_opt={b['raw_opt']:3d} wk_opt={b['wk_opt']:3d} (raw_ve={b['raw_ve']}, raw_dense={b['raw_dense']}, raw_pruned={b['raw_pruned']})")
 
     print("\n=== SPEEDUP & STATE REDUCTION ON MUTUALLY SOLVED INSTANCES ===")
-    print(f"  All mutually solved Raw & Strong ({len(mut_str_raw_dp)}): SGM raw_dp={sgm(mut_str_raw_dp):.5f}s, str_dp={sgm(mut_str_dp):.5f}s (DP speedup={sgm(mut_str_raw_dp)/max(1e-9,sgm(mut_str_dp)):.2f}x), str_tot={sgm(mut_str_tot):.5f}s")
-    print(f"  All mutually solved Raw & Weak   ({len(mut_wk_raw_dp)}): SGM raw_dp={sgm(mut_wk_raw_dp):.5f}s, wk_dp={sgm(mut_wk_dp):.5f}s (DP speedup={sgm(mut_wk_raw_dp)/max(1e-9,sgm(mut_wk_dp)):.2f}x), wk_tot={sgm(mut_wk_tot):.5f}s")
+    for label, raw_times, dp_times, total_times in (
+        ("Strong", mut_str_raw_dp, mut_str_dp, mut_str_tot),
+        ("Weak", mut_wk_raw_dp, mut_wk_dp, mut_wk_tot),
+    ):
+        if not raw_times:
+            print(f"  No mutually solved Raw & {label} instances")
+            continue
+        raw_s, dp_s = sgm(raw_times), sgm(dp_times)
+        print(f"  All mutually solved Raw & {label} ({len(raw_times)}): SGM raw_dp={raw_s:.5f}s, "
+              f"dp={dp_s:.5f}s (DP speedup={raw_s/max(1e-9,dp_s):.2f}x), total={sgm(total_times):.5f}s")
     if hard_str_raw_dp:
         print(f"  Non-trivial (raw_dp >= 10ms) Raw & Strong ({len(hard_str_raw_dp)}): SGM raw_dp={sgm(hard_str_raw_dp):.4f}s, str_dp={sgm(hard_str_dp):.4f}s (DP speedup={sgm(hard_str_raw_dp)/max(1e-9,sgm(hard_str_dp)):.2f}x), str_tot={sgm(hard_str_tot):.4f}s (e2e={sgm(hard_str_raw_dp)/max(1e-9,sgm(hard_str_tot)):.2f}x)")
     if hard_wk_raw_dp:

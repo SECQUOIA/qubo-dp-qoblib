@@ -66,20 +66,20 @@ function main(args::Vector{String} = ARGS)
     h5_path = length(args) >= 1 ? args[1] : get(ENV, "QUBOLIB_H5_PATH", "")
     isempty(h5_path) && error("Provide QUBOLib archive.h5 as ARGS[1] or via ENV[\"QUBOLIB_H5_PATH\"]")
     solver_bin = length(args) >= 2 ? args[2] : get(ENV, "SOLVER_BIN", joinpath(REPO_ROOT, "build", "solve_thin_level_openmp"))
-    out_jsonl = length(args) >= 3 ? args[3] : get(ENV, "OUT_JSONL", joinpath(REPO_ROOT, "results", "qplib_open11_exact_openmp.jsonl"))
+    out_jsonl = length(args) >= 3 ? args[3] : get(ENV, "OUT_JSONL", joinpath(REPO_ROOT, "build", "qplib_open11_exact_openmp.jsonl"))
     n_threads = length(args) >= 4 ? parse(Int, args[4]) : parse(Int, get(ENV, "N_THREADS", "12"))
-    ckpt_dir = length(args) >= 5 ? args[5] : get(ENV, "CKPT_DIR", mktempdir(; prefix = "qplib_ckpt_"))
-    owns_ckpt = length(args) < 5 && !haskey(ENV, "CKPT_DIR")
+    ckpt_root = length(args) >= 5 ? args[5] : get(ENV, "CKPT_DIR", tempdir())
 
     isfile(solver_bin) || error("Missing solver binary $solver_bin. Build it first with `make build/solve_thin_level_openmp`.")
-    mkpath(ckpt_dir)
+    mkpath(ckpt_root)
     mkpath(dirname(abspath(out_jsonl)))
 
-    try
-        open(out_jsonl, "w") do out_io
+    mktempdir(ckpt_root; prefix = "qplib_ckpt_") do ckpt_dir
+        mktemp(dirname(abspath(out_jsonl))) do pending, out_io
             h5open(h5_path, "r") do h5
                 for (iid, qname, alias, qbest) in TARGETS
                     nat = read_native(h5, iid)
+                    nat.domain == :bool || error("Expected a Boolean QPLIB model for $qname")
                     sgn = (nat.sense == :min ? 1 : -1)
                     dir = (sgn * nat.scale >= 0 ? 1 : -1)
 
@@ -110,6 +110,7 @@ function main(args::Vector{String} = ARGS)
                     res = JSON.parse(strip(raw_out))
 
                     xstr = String(res["x"])
+                    length(xstr) == nat.n && all(c -> c in ('0', '1'), xstr) || error("Invalid witness for $qname")
                     x = Int[xstr[i] == '1' ? 1 : 0 for i in 1:nat.n]
                     val_exact = eval_exact(nat, x)
                     opt_from_p1 = nat.scale * (nat.offset + dir * Exact(Int64(res["opt1"]), S))
@@ -120,6 +121,7 @@ function main(args::Vector{String} = ARGS)
                         qname, alias, nat.n, res["fw1"], Float64(val_exact), qbest,
                         res["p1_s"], res["tb_s"], res["p2_s"], res["total_s"], string(all_ok))
                     flush(stdout)
+                    all_ok || error("Double-pass verification failed for $qname")
 
                     rec = Dict{String, Any}(
                         "instance_id" => iid,
@@ -147,9 +149,9 @@ function main(args::Vector{String} = ARGS)
                     flush(out_io)
                 end
             end
+            close(out_io)
+            Base.Filesystem.rename(pending, out_jsonl)
         end
-    finally
-        owns_ckpt && rm(ckpt_dir; recursive = true, force = true)
     end
     println("DONE ALL 11 OPEN QPLIB INSTANCES!")
 end

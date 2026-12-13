@@ -20,7 +20,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 from portfolio_a050_common import (  # noqa: E402
     VALID_MIP_DUAL_STATUSES,
-    compute_global_qubo_lb,
+    checked_oa_bounds,
     floor_bound,
     floor_bound_decimal,
     parse_and_verify_a050_qubo,
@@ -107,6 +107,36 @@ def load_portfolio_baselines(qoblib_root: str):
     return bqp, uqo, gur
 
 
+def open_a050_jobs(qoblib_root, threads):
+    bqp, uqo, gur = load_portfolio_baselines(qoblib_root)
+    qs_root = os.path.join(qoblib_root, "06-portfolio/models/unconstrained_quadratic_optimization/qs_files")
+    files = sorted(glob.glob(os.path.join(qs_root, "a050_*/*.qs.xz")))
+    jobs = []
+    seen = set()
+    for full in files:
+        rel = os.path.relpath(full, qs_root)
+        ps = os.path.basename(full).replace(".qs.xz", "").split("_")
+        t = int(ps[2][1:])
+        s = "orig" if ps[3] == "orig" else f"{int(ps[3][1:])}.0"
+        lam = float(ps[5][1:])
+        key = (50, t, s, int(ps[4][1:]), lam)
+        if key in seen:
+            raise ValueError(f"Duplicate a050 model for {rel}")
+        seen.add(key)
+        if key not in bqp:
+            raise ValueError(f"Missing portfolio baseline for {rel}")
+        b_obj, b_st = bqp[key]
+        if b_st == "OPTIMAL":
+            continue  # Only sweep the 48 OPEN instances!
+        tlim = 55.0 if lam <= 0.0001 else 25.0
+        jobs.append((rel, b_obj, b_st, gur.get(key), uqo.get(key), tlim, threads, qoblib_root))
+
+    if len(seen) != 64 or len(jobs) != 48:
+        raise ValueError(f"Expected 64 a050 models and 48 open instances, found {len(seen)} and {len(jobs)}")
+    jobs.sort(key=lambda x: (float(x[0].split("_l")[1].replace(".qs.xz", "")), x[0]))
+    return jobs
+
+
 def solve_one(args):
     if len(args) == 8:
         rel, bqp_obj, bqp_st, gur_lb, uqo_best, tlim_total, threads, qoblib_root = args
@@ -160,7 +190,7 @@ def solve_one(args):
     r_idx = []
     r_val = []
     for t in range(T):
-        row_lo.append(0.0)
+        row_lo.append(float(inst.min_holdings))
         row_hi.append(float(B_MAX))
         for g in range(G):
             r_idx.append(t * G + g)
@@ -276,6 +306,8 @@ def solve_one(args):
 
     best_k = np.zeros((T, G), dtype=int)
     best_int_ub = inst.eval_raw_from_k(best_k, raise_on_infeasible=False)
+    if best_int_ub is None:
+        best_k = None
     best_milp_lb = lp_lb
     rounds = 0
     schedule = [(0.002, 3.5), (0.001, 4.5), (0.0005, 6.0)]
@@ -303,11 +335,11 @@ def solve_one(args):
             k_int = np.rint(sol[:num_k]).astype(int).reshape(T, G)
             th_vec = sol[num_k + num_d : num_k + num_d + T]
             raw_val = inst.eval_raw_from_k(k_int, raise_on_infeasible=False)
-            if raw_val < best_int_ub:
+            if raw_val is not None and (best_int_ub is None or raw_val < best_int_ub):
                 best_int_ub = raw_val
                 best_k = k_int.copy()
-            if np.isfinite(best_milp_lb) and best_milp_lb > -1e29:
-                cur_global_dec = floor_bound_decimal(compute_global_qubo_lb(best_milp_lb, infeas_lb), 2)
+            if best_int_ub is not None and np.isfinite(best_milp_lb) and best_milp_lb > -1e29:
+                cur_global_dec = floor_bound_decimal(min(best_milp_lb, infeas_lb), 2)
                 if (cur_global_dec - Decimal(int(best_int_ub) - 1)) >= Decimal("0.75") and (infeas_lb > best_int_ub):
                     break
             added = 0
@@ -327,22 +359,19 @@ def solve_one(args):
             break
 
     sec = time.perf_counter() - t0
-    has_lb = np.isfinite(best_milp_lb) and best_milp_lb > -1e29
-    oa_lb_dec = floor_bound_decimal(best_milp_lb, 2) if has_lb else None
-    cert_lb_dec = (
-        floor_bound_decimal(compute_global_qubo_lb(best_milp_lb, infeas_lb), 2)
-        if has_lb
-        else None
+    qob_best = min((v for v in (bqp_obj, -uqo_best if uqo_best is not None else None) if v is not None), default=None)
+    oa_lb_dec, cert_lb_dec = checked_oa_bounds(
+        best_milp_lb, infeas_lb, best_int_ub, digits=2, known_ub=qob_best
     )
     cert_lb_floored = float(cert_lb_dec) if cert_lb_dec is not None else None
     lp_lb_floored = floor_bound(lp_lb, 2) if (np.isfinite(lp_lb) and lp_lb > -1e29) else None
     ceil_lb = int(math.ceil(cert_lb_dec)) if cert_lb_dec is not None else None
     closed = (
-        cert_lb_dec is not None
+        best_int_ub is not None
+        and cert_lb_dec is not None
         and (cert_lb_dec - Decimal(int(best_int_ub) - 1) >= Decimal("0.75"))
         and (infeas_lb > best_int_ub)
     )
-    qob_best = min(bqp_obj, -uqo_best) if (bqp_obj is not None and uqo_best is not None) else bqp_obj
     closed_with_qob = (
         qob_best is not None
         and cert_lb_dec is not None
@@ -362,12 +391,12 @@ def solve_one(args):
         "oa_lb": float(oa_lb_dec) if oa_lb_dec is not None else None,
         "cert_lb": cert_lb_floored,
         "ceil_lb": ceil_lb,
-        "raw_ub": int(best_int_ub) if best_int_ub < 10**17 else None,
+        "raw_ub": best_int_ub,
         "infeas_lb": floor_bound(infeas_lb, 1),
         "closed": bool(closed),
         "closed_with_qob": bool(closed_with_qob),
         "bound_is_floored": True,
-        "beats_qob_primal": bool(best_int_ub < qob_best) if qob_best is not None else False,
+        "beats_qob_primal": best_int_ub is not None and qob_best is not None and best_int_ub < qob_best,
         "beats_gur_lb": bool(cert_lb_floored is not None and cert_lb_floored > gur_lb + 1e-3)
         if gur_lb is not None
         else False,
@@ -385,24 +414,7 @@ if __name__ == "__main__":
     cli_args = ap.parse_args()
     QOBLIB = cli_args.qoblib_dir
 
-    bqp, uqo, gur = load_portfolio_baselines(QOBLIB)
-    qs_root = os.path.join(QOBLIB, "06-portfolio/models/unconstrained_quadratic_optimization/qs_files")
-    files = sorted(glob.glob(os.path.join(qs_root, "a050_*/*.qs.xz")))
-    jobs = []
-    for full in files:
-        rel = os.path.relpath(full, qs_root)
-        ps = os.path.basename(full).replace(".qs.xz", "").split("_")
-        t = int(ps[2][1:])
-        s = "orig" if ps[3] == "orig" else f"{int(ps[3][1:])}.0"
-        lam = float(ps[5][1:])
-        key = (50, t, s, 20, lam)
-        b_obj, b_st = bqp.get(key, (None, "UNKNOWN"))
-        if b_st == "OPTIMAL":
-            continue  # Only sweep the 48 OPEN instances!
-        tlim = 55.0 if lam <= 0.0001 else 25.0
-        jobs.append((rel, b_obj, b_st, gur.get(key), uqo.get(key), tlim, cli_args.threads, QOBLIB))
-
-    jobs.sort(key=lambda x: (float(x[0].split("_l")[1].replace(".qs.xz", "")), x[0]))
+    jobs = open_a050_jobs(QOBLIB, cli_args.threads)
     print(f"Launching parallel Exact-Spectral OA-MILP sweep on ALL {len(jobs)} OPEN a050_b020 instances ({cli_args.workers} workers x {cli_args.threads} threads)...", flush=True)
     results = []
     t_start = time.perf_counter()

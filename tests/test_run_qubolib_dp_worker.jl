@@ -17,6 +17,34 @@ include(joinpath(@__DIR__, "..", "src", "julia", "run_qubolib_dp_worker.jl"))
         @test_throws ErrorException exact_float(NaN)
     end
 
+    @testset "rounded spin conversions keep the original objective" begin
+        native = model_tuple(Exact[2^53, 1], Dict{Tuple{Int,Int},Exact}(), 1.0, Exact(0), :min, :spin)
+        @test native.input_exact
+        braw = exact_bool_tuple(native)
+        @test !braw.input_exact
+        @test braw.offset_exact == -2^53 - 1
+        prep = (scale = 1.0, offset = braw.offset, residual_exact = braw.input_exact, t_prep = 0.0)
+        record = build_empty_residual_record(native, prep, [0, 0], true)
+        @test record["obj_verified_str"] == string(braw.offset_exact)
+        @test !record["exact_int"] && !record["residual_exact"]
+        @test record["status"] == "NUMERICAL"
+        @test record["lb"] === nothing && record["lb_dp"] === nothing
+        @test is_complete_mode(record)
+    end
+
+    @testset "rounded DP and numerical VE retain candidates without bounds" begin
+        for (status, exact, expected) in (("OPTIMAL_EXACT_VE", false, "NUMERICAL"),
+                                          ("NUMERICAL", true, "NUMERICAL"),
+                                          ("TIME_LIMIT", false, "TIME_LIMIT"))
+            response = IOBuffer("""{"status":"$status","obj":-1,"lb":-1,"x":"11"}""")
+            result = run_dp_call(IOBuffer(), response, 2, [-1.0, -1.0], Dict((1,2)=>1.0),
+                                 1.0, 0.0, :min, 8, 8, 8, 100, 6.0; residual_exact = exact)
+            @test result["status"] == expected
+            @test result["lb"] === nothing && result["lb_dp"] === nothing
+            @test result["x_res"] == [1, 1] && result["obj_dp"] == -1.0
+        end
+    end
+
     @testset "find_exact_int_scale uses exact Rational{BigInt} arithmetic" begin
         # Exact integer coefficients
         r1 = find_exact_int_scale([1.0, -3.0, 0.0], Dict((1, 2) => 4.0))
@@ -107,19 +135,51 @@ include(joinpath(@__DIR__, "..", "src", "julia", "run_qubolib_dp_worker.jl"))
         @test m_ulp["exact_int"] == false
     end
 
-    @testset "load_completed_instance_ids skips ERROR_WORKER rows so they retry on resume" begin
+    @testset "legacy width zero and nullable solver bounds" begin
+        function request_header(ve, fw, wb, states)
+            request = IOBuffer()
+            response = IOBuffer("""{"status":"TIME_LIMIT","obj":-1,"lb":null,"x":"11"}""")
+            result = run_dp_call(request, response, 2, [-1.0, -1.0], Dict((1,2)=>1.0),
+                                 1.0, 0.0, :min, ve, fw, wb, states, 6.0)
+            @test result["lb_dp"] === nothing
+            @test result["x_res"] == [1, 1]
+            return readline(seekstart(request))
+        end
+        @test request_header(0, 0, 10, 50) == "PROBLEM 2 1 1 0 0 10 50 6.0"
+        @test request_header(-1, 0, 0, 0) == "PROBLEM 2 1 1 -1 0 -1 0 6.0"
+        @test request_header(0, 0, 0, 0) == "PROBLEM_BUDGET 2 1 1 0 6.0"
+    end
+
+    @testset "resume retries failures and repairs interrupted appends" begin
         mktempdir() do td
             p = joinpath(td, "resume.jsonl")
+            modes = Dict(k => Dict{String, Any}("status" => "NUMERICAL", "obj_verified" => 1.0,
+                                                "obj_dp" => 1.0, "verify_diff" => 0.0)
+                         for k in ("raw", "strong", "weak"))
+            record(id) = JSON.json(Dict{String,Any}("instance_id" => id, modes...))
             open(p, "w") do io
-                println(io, """{"instance_id":10,"sense":"min","raw":{"status":"OPTIMAL_TRIVIAL"}}""")
+                println(io, record(10))
                 println(io, """{"instance_id":20,"status":"ERROR_WORKER","error":"timeout"}""")
                 println(io, """{"instance_id":30,"status":"ERROR_WORKER","error":"first_fail"}""")
-                println(io, """{"instance_id":30,"sense":"min","raw":{"status":"OPTIMAL_EXACT_VE"}}""")
+                println(io, """{"instance_id":40,"raw":{"status":"OPTIMAL_EXACT_VE"}}""")
+                println(io, """{"instance_id":50,"raw":{},"weak":{},"strong":{}}""")
+                for bad in (1.0, -1.0, "bad", nothing)
+                    modes["weak"]["verify_diff"] = bad
+                    println(io, record(60))
+                end
+                modes["weak"]["verify_diff"] = 0.0
+                modes["weak"]["obj_dp"] = 2.0
+                println(io, record(70))
+                modes["weak"]["obj_dp"] = 1.0
+                print(io, record(30))
             end
-            done_ids = load_completed_instance_ids(p)
-            @test 10 in done_ids
-            @test !(20 in done_ids)
-            @test 30 in done_ids
+            @test load_completed_instance_ids(p) == Set([10, 30])
+            @test endswith(read(p, String), '\n')
+            open(io -> print(io, "{\"instance_id\":"), p, "a")
+            @test load_completed_instance_ids(p) == Set([10, 30])
+            open(io -> println(io, record(20)), p, "a")
+            @test load_completed_instance_ids(p) == Set([10, 20, 30])
+            @test all(line -> JSON.parse(line) isa AbstractDict, readlines(p))
         end
     end
 

@@ -5,7 +5,7 @@ This repository contains the C++20, Python, and Julia implementations, verified 
 ## Summary of Verified Results
 
 - **QOBLIB `06-portfolio`:** Proves global optimality on all 64/64 `a010_*_b004` QUBOs in 1.97 s total via exact twin-count layered DP with an $O(20|S|)$ $L_1$ distance transform (closing 38 open instances relative to the archived 1-hour Gurobi baseline `20250819_MIP_Schicker`) and certifies global optimality on 24/64 `a050_*_b020` QUBOs via exact twin-symmetry spectral-shift outer-approximation MILP with HiGHS 1.14.0 (closing all 8 open `l1e-05` instances with a certification margin of at least 0.858 units above the next integer objective), while strictly tightening the optimality bound over the archived 1-hour Gurobi baseline on all 48/48 open `a050_*_b020` instances. Combined, this closes 46 instances left open by `20250819_MIP_Schicker` (reducing open instances from 86 to 40) and proves 66 instances currently labeled `best known` in `06-portfolio/solutions/`.
-- **QOBLIB `07-independentset`:** Proves exact optimality on 30/50 instances without branch-and-bound search via pruned bitset suffix-merging DP (verified against raw DIMACS `.gph` graphs and `check_stableset`) and computes exact `int64`-certified master LP upper bounds across 11 open instances (`results/mis_open11_certified_lp.json`).
+- **QOBLIB `07-independentset`:** Proves exact optimality on 30/50 instances via pruned bitset suffix-merging DP (state-merged search with clique-cover bounding, not tree-based branch-and-bound; verified against raw DIMACS `.gph` graphs and `check_stableset`) and computes exact `int64`-certified master LP upper bounds across 11 open instances (`results/mis_open11_certified_lp.json`).
 - **QPLIB open `sporttournament30–50`:** Proves exact optimality on all 11/11 open QPLIB maximization instances in 332.0 s total wall time and under 750 MiB RAM across 12 OpenMP threads using checkpointed-traceback spin-symmetric frontier DP, with independent forward and reversed double-pass certification and exact `Rational{BigInt}` native verification. Improves stored `QUBOLib.jl` best-known values on `QPLIB_3650` (920 to 922), `QPLIB_3693` (1,148 to 1,154), and `QPLIB_3850` (1,190 to 1,198).
 - **QUBOLib + QOBLIB Raw vs. Strong vs. Weak DP Study (3,975 instances, 11,925 runs):** Evaluates the interaction between `QUBOPreprocessing.jl` v0.2.0 (`schedule_budgeted!`, 5.0 s soft target, `integerize_scale=false`) and exact/pruned DP (6.0 s cap). Across the 3,095 non-arXiv instances, Weak + DP closes 1,115 instances (net +212 over Raw's 903, comprising 222 unlocks, 66 via nontrivial width reduction into DP, minus 10 Raw-only regressions, and net +36 over Strong's 1,079). Across the full 3,975-instance cohort, mutually solved instances with Raw DP runtime of at least 1.00 s ($N = 11$) achieve a 21.41x shifted geometric mean DP speedup, a 2.98x end-to-end speedup, and an 810.65x geometric-mean peak state compression (whereas end-to-end runtime is slower on faster strata). Combined with the 6 additional OpenMP QPLIB proofs, the campaign supplies 1,619 solver-reported optimal statuses on previously unproven `QUBOLib.jl` `index.db` entries (1,478 exact-integer proofs: 604 non-arXiv + 874 `arXiv`; plus 141 continuous-weight non-arXiv statuses: 135 binary64 VE and 6 rounded empty-residual; 1,339 beyond empty residuals) and 219 independently verified strict incumbent improvements (104 exact-integer proofs and 115 continuous-weight verified incumbents) with 0 primal verification errors. Raw per-instance sweep records are archived in `results/qubolib_dp_sweep_raw.jsonl.gz` alongside `results/qubolib_dp_sweep_cohort_ids.tsv`.
 - **Constructive Preprocessing Guards (55-instance single-process ablation):** An $O(n + |E|)$ thin-level graph guard eliminates all 8/8 vanilla Weak regressions on `QPLIB` (raising closures from 3/23 to 11/23 with 0 regressions; single-process Raw closes 10/23 because `QPLIB_3838` finishes in 4.90 s without six-shard contention), and pre-preprocessing exact zero-field hub gauge fixing raises `MINLPLib` closures from 11/29 to 13/29, while 3 `MQLib` fill-in regressions remain open.
@@ -41,7 +41,7 @@ The repository intentionally retains several standalone solver prototypes and ba
 make -j4 all
 ```
 
-### 2. Independently Verify All Retained Witnesses
+### 2. Check the retained witnesses
 
 ```bash
 python3 src/python/verify_witnesses.py --qoblib-dir /path/to/QOBLIB
@@ -49,6 +49,12 @@ python3 src/python/verify_witnesses.py --qoblib-dir /path/to/QOBLIB
 # (requires h5py: pip install '.[h5]' or uv run --with h5py)
 python3 src/python/verify_witnesses.py --qoblib-dir /path/to/QOBLIB --h5-path /path/to/QUBOLib/archive.h5
 ```
+
+The default checks cover archive consistency and the supplied QOBLIB models. Pass `--h5-path` to evaluate the native QPLIB and QUBOLib objectives. The 1,619 historical statuses include 141 numerical results. See [the verification limits and rerun history](REPORT.md#6-preprocessing-synergy-with-qubopreprocessingjl-3975-instances-and-constructive-guards).
+
+New runs write QPLIB results, MIS summaries and regenerated QUBOLib witnesses under `build/`. Filtered MIS runs use a separate subset file. Use a new sweep directory when the cohort, worker, binary or resource settings change. The launcher pins each worker to one thread and records the cohort and configuration. Older manifests may lack these fields. Use `--force-resume` only if combining runs is intentional. The launcher retains the previous configuration.
+
+For the test suite install `python3 -m pip install '.[test]'` and run `python3 -m unittest discover -s tests` after the build. Run `julia --project=. -e 'using Pkg; Pkg.instantiate()'` before `julia --project=. tests/test_run_qubolib_dp_worker.jl`.
 
 ### 3. Regenerate LaTeX Macros and Tables from Frozen Results
 

@@ -12,8 +12,12 @@ import re
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_PY = REPO_ROOT / "src" / "python"
@@ -119,6 +123,7 @@ class TestIssue5PortabilityAndHygiene(unittest.TestCase):
         jl_cfg = tomllib.loads((REPO_ROOT / "Project.toml").read_text(encoding="utf-8"))
         for pkg in ("HDF5", "JSON", "Printf", "QUBOTools", "QUBOPreprocessing"):
             self.assertIn(pkg, jl_cfg["deps"], f"Missing {pkg} in Project.toml")
+        self.assertEqual(jl_cfg["deps"]["HDF5"], "f67ccb44-e63f-5c2f-98bd-6dc0ccc4ba2f")
         self.assertEqual(jl_cfg["compat"]["QUBOPreprocessing"], "0.2.0")
         self.assertEqual(jl_cfg["compat"]["QUBOTools"], "0.16.4")
 
