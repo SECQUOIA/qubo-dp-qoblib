@@ -22,8 +22,7 @@ end
 
 # Keep rational coefficients for objective verification and integer scaling.
 # The Float64 preprocessing copy may round a sum of native or spin terms.
-function model_tuple(linear, quad, scale, offset, sense, domain)
-    input_exact = true
+function model_tuple(linear, quad, scale, offset, sense, domain; input_exact = true)
     function to_float(q)
         v = Float64(q)
         isfinite(v) || error("Non-finite model coefficient: $q")
@@ -86,7 +85,7 @@ function exact_bool_tuple(raw)
         offset += q
         quad[(u, v)] = 4 * q
     end
-    return model_tuple(linear, quad, raw.scale, offset, raw.sense, :bool)
+    return model_tuple(linear, quad, raw.scale, offset, raw.sense, :bool; input_exact = raw.input_exact)
 end
 
 function eval_native_exact(native, x_bool::Vector{Int})
@@ -205,6 +204,17 @@ function find_exact_int_scale(
     return (exact_int = false, approx_decimal_rounded = false, scale = Int64(1))
 end
 
+function mark_precision!(result, residual_exact)
+    result["residual_exact"] = residual_exact
+    if !residual_exact || result["status"] == "NUMERICAL" || startswith(result["status"], "VERIFY_FAILED")
+        # A bound or optimum on rounded coefficients need not hold on the native model.
+        startswith(result["status"], "OPTIMAL") && (result["status"] = "NUMERICAL")
+        result["lb"] = nothing
+        result["lb_dp"] = nothing
+    end
+    return result
+end
+
 function run_dp_call(
     dp_in, dp_out,
     n::Int,
@@ -220,13 +230,14 @@ function run_dp_call(
     time_limit_s::Float64;
     L_exact::Union{Nothing, Vector{Exact}} = nothing,
     Q_exact::Union{Nothing, Dict{Tuple{Int, Int}, Exact}} = nothing,
+    residual_exact::Bool = true,
     allow_approx_decimal::Bool = false,
 )
     sgn = (sense == :min ? 1 : -1)
     dir = (sgn * scale >= 0.0 ? 1 : -1)
     if scale == 0.0 || n == 0
         val = scale * offset
-        return Dict{String, Any}(
+        return mark_precision!(Dict{String, Any}(
             "status" => (n == 0 ? "OPTIMAL_EMPTY" : "OPTIMAL_TRIVIAL"),
             "n" => n, "m" => 0, "n_comp" => 0, "n_iso" => n, "max_comp_n" => 0,
             "dg" => 0, "md_w" => 0, "mf_w" => 0, "fw" => 0, "is_thin" => false,
@@ -238,7 +249,7 @@ function run_dp_call(
             "time_limit_s" => time_limit_s,
             "approx_decimal_rounded" => false,
             "obj_dp" => val, "lb_dp" => val, "x_res" => zeros(Int, n),
-        )
+        ), residual_exact)
     end
 
     L_src = L_exact === nothing ? Exact[Exact(v) for v in L] : L_exact
@@ -316,7 +327,7 @@ function run_dp_call(
     res["approx_decimal_rounded"] = approx_decimal_rounded
     res["int_scale"] = S
     delete!(res, "x")
-    return res
+    return mark_precision!(res, residual_exact && !approx_decimal_rounded)
 end
 
 function build_empty_residual_record(native, prep, x_orig::Vector{Int}, save_witness::Bool; time_limit_s::Float64 = 0.0)
@@ -344,7 +355,6 @@ function build_empty_residual_record(native, prep, x_orig::Vector{Int}, save_wit
         "time_limit_s" => time_limit_s,
         "exact_int" => (verified_ok && prep.residual_exact),
         "approx_decimal_rounded" => false,
-        "residual_exact" => prep.residual_exact,
         "prep_s" => prep.t_prep, "total_s" => prep.t_prep,
         "obj_dp" => obj_dp_f, "lb_dp" => obj_dp_f,
         "obj_verified" => Float64(v_exact),
@@ -356,7 +366,7 @@ function build_empty_residual_record(native, prep, x_orig::Vector{Int}, save_wit
     if save_witness
         mres["x_orig"] = join(x_orig)
     end
-    return mres
+    return mark_precision!(mres, prep.residual_exact)
 end
 
 function run_preprocess_budgeted(braw, mode::Symbol, prep_budget_s::Float64)
@@ -405,20 +415,51 @@ function warm_preprocessing()
     end
 end
 
+function is_complete_mode(result)
+    result isa AbstractDict || return false
+    status = get(result, "status", nothing)
+    status in (
+        "OPTIMAL_EMPTY", "OPTIMAL_TRIVIAL", "OPTIMAL_PREPROCESSED", "OPTIMAL_EXACT_VE",
+        "OPTIMAL_DENSE_FDP", "OPTIMAL_PRUNED_DP", "SKIPPED_WIDTH", "BOUND_ONLY",
+        "TIME_LIMIT", "MEM_LIMIT", "NUMERICAL",
+    ) || return false
+    for k in ("exact_int", "residual_exact")
+        haskey(result, k) && !(result[k] isa Bool) && return false
+    end
+    strict = startswith(status, "OPTIMAL") && get(result, "exact_int", false) && get(result, "residual_exact", false)
+    exact_diff = get(result, "verify_diff_exact", nothing)
+    if exact_diff !== nothing
+        exact_diff isa Real && !(exact_diff isa Bool) && isfinite(exact_diff) && exact_diff >= 0 || return false
+        strict && exact_diff != 0 && return false
+    end
+    for k in ("obj_verified_str", "verify_diff_exact_str")
+        value = get(result, k, nothing)
+        value === nothing && continue
+        value isa AbstractString && occursin(r"^-?[0-9]+(?://[1-9][0-9]*)?$", value) || return false
+        if k == "verify_diff_exact_str"
+            startswith(value, "-") && return false
+            strict && !occursin(r"^0(?://|$)", value) && return false
+        end
+    end
+    if status == "NUMERICAL"
+        get(result, "lb", nothing) === nothing && get(result, "lb_dp", nothing) === nothing || return false
+    end
+    obj = get(result, "obj_verified", nothing)
+    dp = get(result, "obj_dp", nothing)
+    diff = get(result, "verify_diff", nothing)
+    if status == "SKIPPED_WIDTH" && obj === nothing
+        return dp === nothing && diff === nothing
+    end
+    all(v -> v isa Real && !(v isa Bool) && isfinite(v), (obj, dp, diff)) || return false
+    tol = 1e-5 * max(1.0, abs(obj))
+    return 0 <= diff <= tol && abs(obj - dp) <= tol
+end
+
 function is_complete_record(obj)
     obj isa AbstractDict || return false
     get(obj, "instance_id", nothing) isa Int || return false
     startswith(string(get(obj, "status", "")), "ERROR") && return false
-    for mode in ("raw", "strong", "weak")
-        result = get(obj, mode, nothing)
-        result isa AbstractDict || return false
-        get(result, "status", nothing) in (
-            "OPTIMAL_EMPTY", "OPTIMAL_TRIVIAL", "OPTIMAL_PREPROCESSED", "OPTIMAL_EXACT_VE",
-            "OPTIMAL_DENSE_FDP", "OPTIMAL_PRUNED_DP", "SKIPPED_WIDTH", "BOUND_ONLY",
-            "TIME_LIMIT", "MEM_LIMIT",
-        ) || return false
-    end
-    return true
+    return all(k -> is_complete_mode(get(obj, k, nothing)), ("raw", "strong", "weak"))
 end
 
 function load_completed_instance_ids(out_jsonl::AbstractString)
@@ -501,7 +542,7 @@ function main(args::Vector{String} = ARGS)
                     raw_dp = run_dp_call(
                         proc, proc, braw.n, braw.L, braw.Q, braw.scale, braw.offset, braw.sense,
                         ve_max_w, pruned_max_fw, wmb_wb, max_states, dp_time_limit_s;
-                        L_exact = braw.L_exact, Q_exact = braw.Q_exact,
+                        L_exact = braw.L_exact, Q_exact = braw.Q_exact, residual_exact = braw.input_exact,
                     )
                     raw_x = pop!(raw_dp, "x_res")
                     if raw_x !== nothing
@@ -518,7 +559,6 @@ function main(args::Vector{String} = ARGS)
                     end
                     raw_dp["prep_s"] = 0.0
                     raw_dp["total_s"] = Float64(raw_dp["dp_s"])
-                    raw_dp["residual_exact"] = braw.input_exact
                     rec["raw"] = raw_dp
 
                     # --- STRONG & WEAK ---
@@ -531,7 +571,8 @@ function main(args::Vector{String} = ARGS)
                         else
                             mdp = run_dp_call(
                                 proc, proc, prep.n_res, prep.L_res, prep.Q_res, prep.scale, prep.offset, braw.sense,
-                                ve_max_w, pruned_max_fw, wmb_wb, max_states, dp_time_limit_s
+                                ve_max_w, pruned_max_fw, wmb_wb, max_states, dp_time_limit_s;
+                                residual_exact = prep.residual_exact,
                             )
                             x_res = pop!(mdp, "x_res")
                             if x_res !== nothing
@@ -549,7 +590,6 @@ function main(args::Vector{String} = ARGS)
                             end
                             mdp["prep_s"] = prep.t_prep
                             mdp["total_s"] = prep.t_prep + Float64(mdp["dp_s"])
-                            mdp["residual_exact"] = prep.residual_exact
                             rec[mkey] = mdp
                         end
                     end

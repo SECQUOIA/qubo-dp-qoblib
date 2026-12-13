@@ -14,6 +14,7 @@
 //     up to fw <= 126, g+R beam heuristic + 1-flip polish, exact traceback + certified anytime LB)
 
 #include <algorithm>
+#include <bit>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -90,6 +91,32 @@ static bool parse_strict_double(const string& tok, double& out) {
     double v = strtod(s, &end);
     if (end == s || *end != '\0') return false;
     out = v;
+    return true;
+}
+
+// VE combines disjoint sets of coefficients. Every intermediate sum is
+// exact if even the sum of magnitudes fits in 53 bits in the common unit.
+static bool binary64_sums_exact(const vector<double>& lin,
+                               const vector<tuple<int, int, double>>& edges) {
+    int unit = 1024;
+    auto consider = [&](double v) {
+        if (v == 0) return;
+        int exp;
+        uint64_t mantissa = ldexp(frexp(fabs(v), &exp), 53);
+        unit = min(unit, exp - 53 + countr_zero(mantissa));
+    };
+    for (double a : lin) consider(a);
+    for (const auto& [u, v, w] : edges) consider(w);
+
+    uint64_t remaining = 1ULL << 53;
+    auto fits = [&](double v) {
+        double units = ldexp(fabs(v), -unit);
+        if (units > remaining) return false;
+        remaining -= static_cast<uint64_t>(units);
+        return true;
+    };
+    for (double a : lin) if (!fits(a)) return false;
+    for (const auto& [u, v, w] : edges) if (!fits(w)) return false;
     return true;
 }
 
@@ -2148,6 +2175,10 @@ int main() {
         if (!is_exact_int && (!isfinite(total_obj_d) || !isfinite(total_lb_d))) {
             all_optimal = all_have_lb = false;
             status = "ERROR_OVERFLOW";
+        } else if (all_optimal && !is_exact_int && !binary64_sums_exact(lin_d, edges_d)) {
+            // A rounded comparison can change the minimizer. Return only a
+            // numerical candidate, never a certificate for the rounded value.
+            status = "NUMERICAL";
         } else if (all_optimal) {
             if (C == 0) status = "OPTIMAL_TRIVIAL";
             else if (pruned_comps > 0) status = "OPTIMAL_PRUNED_DP";
@@ -2176,7 +2207,9 @@ int main() {
              << ",\"exact_int\":" << (is_exact_int ? "true" : "false");
 
         if (all_optimal || all_have_lb) {
-            if (is_exact_int) cout << ",\"obj\":" << (i64)total_obj_i << ",\"lb\":" << (i64)total_lb_i;
+            if (status == "NUMERICAL") {
+                cout << defaultfloat << setprecision(17) << ",\"obj\":" << total_obj_d << ",\"lb\":null";
+            } else if (is_exact_int) cout << ",\"obj\":" << (i64)total_obj_i << ",\"lb\":" << (i64)total_lb_i;
             else cout << defaultfloat << setprecision(17) << ",\"obj\":" << total_obj_d << ",\"lb\":" << total_lb_d;
             cout << ",\"x\":\"";
             for (int i = 0; i < n; ++i) cout << (x_sol[i] ? '1' : '0');

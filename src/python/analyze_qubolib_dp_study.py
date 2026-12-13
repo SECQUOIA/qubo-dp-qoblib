@@ -24,7 +24,7 @@ OPTIMAL_STATUSES = frozenset({
     "OPTIMAL_EMPTY", "OPTIMAL_TRIVIAL", "OPTIMAL_PREPROCESSED", "OPTIMAL_EXACT_VE",
     "OPTIMAL_DENSE_FDP", "OPTIMAL_PRUNED_DP",
 })
-COMPLETED_STATUSES = OPTIMAL_STATUSES | {"SKIPPED_WIDTH", "BOUND_ONLY", "TIME_LIMIT", "MEM_LIMIT"}
+COMPLETED_STATUSES = OPTIMAL_STATUSES | {"SKIPPED_WIDTH", "BOUND_ONLY", "TIME_LIMIT", "MEM_LIMIT", "NUMERICAL"}
 
 def sgm(vals, shift=0.01):
     if not vals:
@@ -89,23 +89,43 @@ def ingest_sweep_records(records_iter):
 def is_mode_verify_failed(m):
     if str(m.get("status", "")).startswith("VERIFY_FAILED"):
         return True
+    for key in ("obj_verified", "obj_dp", "verify_diff", "verify_diff_exact"):
+        value = m.get(key)
+        if value is not None and (type(value) not in (int, float) or not -sys.float_info.max <= value <= sys.float_info.max):
+            return True
+    if any(key in m and type(m[key]) is not bool for key in ("exact_int", "residual_exact")):
+        return True
     v_exact_str = m.get("verify_diff_exact_str")
-    if v_exact_str is not None and _is_strict_exact_flags(m):
+    if v_exact_str is not None:
         frac = parse_exact_rational(v_exact_str)
-        if frac is None or frac != 0:
+        if frac is None or frac < 0 or (_is_strict_exact_flags(m) and frac != 0):
             return True
     obj_exact_str = m.get("obj_verified_str")
-    if obj_exact_str is not None and _is_strict_exact_flags(m):
-        if parse_exact_rational(obj_exact_str) is None:
-            return True
-    v_exact = m.get("verify_diff_exact")
-    if v_exact is not None and _is_strict_exact_flags(m) and abs(float(v_exact)) > 0.0:
+    if obj_exact_str is not None and parse_exact_rational(obj_exact_str) is None:
         return True
-    if m.get("obj_verified") is not None and m.get("verify_diff") is not None:
-        tol = 1e-5 * max(1.0, abs(float(m["obj_verified"])))
-        if float(m["verify_diff"]) > tol:
-            return True
+    v_exact = m.get("verify_diff_exact")
+    if v_exact is not None and (v_exact < 0 or (_is_strict_exact_flags(m) and v_exact != 0)):
+        return True
+    obj = m.get("obj_verified")
+    if obj is None:
+        return m.get("verify_diff") is not None or m.get("obj_dp") is not None
+    tol = 1e-5 * max(1.0, abs(obj))
+    if m.get("verify_diff") is not None and not 0 <= m["verify_diff"] <= tol:
+        return True
+    if m.get("obj_dp") is not None and abs(obj - m["obj_dp"]) > tol:
+        return True
     return False
+
+
+def is_complete_mode(m):
+    """Only verified candidates and genuine width skips may be reused on resume."""
+    if m["status"] not in COMPLETED_STATUSES or is_mode_verify_failed(m):
+        return False
+    if m["status"] == "SKIPPED_WIDTH" and m.get("obj_verified") is None:
+        return True
+    if m["status"] == "NUMERICAL" and (m.get("lb") is not None or m.get("lb_dp") is not None):
+        return False
+    return all(m.get(k) is not None for k in ("obj_verified", "obj_dp", "verify_diff"))
 
 
 def is_opt(m):
@@ -113,8 +133,7 @@ def is_opt(m):
 
 
 def is_strict_exact_opt(m):
-    return is_opt(m) and m.get("residual_exact") is True and m.get("exact_int") is True
-
+    return _is_strict_exact_flags(m) and not is_mode_verify_failed(m)
 
 def check_record_cross_mode_consistency(r):
     """Return (exact_mismatch_vals_or_None, non_exact_diff_tuple_or_None).

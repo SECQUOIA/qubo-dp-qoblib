@@ -22,7 +22,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from analyze_qubolib_dp_study import is_worker_error_record
+from analyze_qubolib_dp_study import is_complete_mode, is_worker_error_record
 
 
 def completed_rows(path: Path):
@@ -37,7 +37,7 @@ def completed_rows(path: Path):
                 continue
             if is_worker_error_record(row) or type(row.get("instance_id")) is not int:
                 continue
-            if any(row[k]["status"].startswith("VERIFY_FAILED") for k in ("raw", "strong", "weak")):
+            if not all(is_complete_mode(row[k]) for k in ("raw", "strong", "weak")):
                 continue
             yield row["instance_id"], line.rstrip()
 

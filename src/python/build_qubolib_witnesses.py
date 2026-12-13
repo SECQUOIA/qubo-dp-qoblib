@@ -12,16 +12,14 @@ import os
 import sqlite3
 from collections import Counter
 
+from analyze_qubolib_dp_study import is_complete_mode, is_opt, is_worker_error_record
+
 SCRATCH = "/home/bernalde/.gemini/antigravity/brain/d0e3815c-3791-4c5f-8bb4-654ab12b2349/scratch"
 SWEEP_DIR = os.path.join(SCRATCH, "qubolib_dp_sweep")
 QPLIB11_PATH = os.path.join(SCRATCH, "qplib_open11_exact_openmp.jsonl")
 INDEX_DB = "/home/bernalde/.julia/artifacts/db23630c10bf992c60033093eb46067fad78ccaa/index.db"
 CENSUS_TSV = "/home/bernalde/repos/qubo-preprocessing-benchmarks/paper/data/followup_census_20261104/frozen_inputs/census_all_9294.tsv"
 OUT_ROOT = os.path.join(SCRATCH, "witness_staging")
-
-
-def is_opt(m: dict) -> bool:
-    return bool(m and str(m.get("status", "")).startswith("OPTIMAL"))
 
 
 def load_metadata():
@@ -138,7 +136,6 @@ def main():
     print(f"QPLIB open11: 11/11 exported, improvements={sum(r['strict_improvement'] for r in qplib11_manifest)}")
 
     # 2. Load all 3,975 sweep records
-    from analyze_qubolib_dp_study import is_worker_error_record
     recs = {}
     for p in sorted(glob.glob(os.path.join(SWEEP_DIR, "*.jsonl"))):
         with open(p) as f:
@@ -147,7 +144,7 @@ def main():
                 if not s:
                     continue
                 r = json.loads(s)
-                if not is_worker_error_record(r):
+                if not is_worker_error_record(r) and all(is_complete_mode(r[k]) for k in ("raw", "strong", "weak")):
                     recs[int(r["instance_id"])] = r
     if len(recs) != 3975:
         raise ValueError(f"Expected 3975 completed sweep records, got {len(recs)}")
@@ -199,8 +196,7 @@ def main():
             for mname, md in (("raw", rr), ("weak", rw), ("strong", rs)):
                 if not is_opt(md):
                     continue
-                is_zero = md["status"] == "OPTIMAL_PREPROCESSED"
-                is_ex_int = bool(md.get("exact_int")) or is_zero
+                is_ex_int = md.get("exact_int") is True
                 is_res_ex = md.get("residual_exact") is True
                 # Priority score: exact_int & res_exact first, then raw/weak/strong
                 prio = (

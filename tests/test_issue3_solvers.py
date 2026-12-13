@@ -492,7 +492,8 @@ class TestQuboDpUnified(unittest.TestCase):
         edges_d = [(0, i, 0.5 * s) for i in range(1, n)]
         # True opt: x[0]=1, x[1..10]=0 -> obj = -10e-14 (whereas fixing x[0]=0 gives obj = 0!)
         res = run_qubo_dp_unified(n, lin_d, edges_d, is_exact_int=0)
-        self.assertTrue(res["status"].startswith("OPTIMAL"))
+        self.assertEqual(res["status"], "NUMERICAL")
+        self.assertIsNone(res["lb"])
         self.assertEqual(res["hub_fixed"], 0)
         self.assertEqual(res["x"][0], "1")
         self.assertAlmostEqual(res["obj"], -10.0 * s, delta=1e-26)
@@ -1059,6 +1060,16 @@ class TestRound2HardeningRegressions(unittest.TestCase):
                 self.assertIsNone(result[key])
         result = run_qubo_dp_unified(1, [2**54], [(0, 0, 1)], is_exact_int=0)
         self.assertEqual(result["status"], "ERROR_INEXACT_MERGE")
+
+    def test_distinct_edge_roundoff_cannot_certify_an_optimum(self):
+        # Sorting distinct edges used to lose a unit during VE. The true
+        # optimum at 111 is -0.5, but the rounded comparison can choose 000.
+        mag = 2**54
+        edges = [(0, 2, -mag), (0, 1, -1), (1, 2, 0.5)]
+        result = run_qubo_dp_unified(3, [mag, 0, 0], edges, is_exact_int=0)
+        self.assertEqual(result["status"], "NUMERICAL")
+        self.assertIsNone(result["lb"])
+        self.assertEqual(len(result["x"]), 3)
 
     def test_exact_binary64_cancellation(self):
         # All four terms folded onto one variable via self-loops cancel exactly to -3.0
