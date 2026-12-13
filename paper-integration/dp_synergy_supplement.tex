@@ -13,7 +13,8 @@ Because the third clause depends on a historical Weak run, its scope was checked
 As a negative control with known ground states, the cohort also includes \DPPlantedTotal{} planted XORSAT instances~\cite{hen2019equation,kowalsky2022xorsat} across all three packaged collections: 415 from \texttt{arXiv-1903-10928-3r3x} (all $n \le 64$ plus the first five manifest entries each at $n \in \{80, 96, 128\}$), 65 from \texttt{arXiv-1903-10928-5r5x} (all $n \le 64$ plus the first five entries at $n = 96$), and 400 from \texttt{arXiv-2103-08464-3r3x} (all $n \le 64$).
 
 Strong and Weak run the budgeted schedule of \texttt{QUBOPreprocessing.jl} \QUBOPreprocessingSolverVersion{} (\Cref{sec:corpus}) with a \DPPrepBudgetSec{}~s soft preparation target, without decimal-integerization scaling (converting spin models to binary64 boolean form before preprocessing), and with nearest-value materialization (which rounds a residual coefficient only when binary64 cannot represent it exactly).
-Each raw or reduced model enters the same C++20 DP solver compiled with GCC 13.3.0 (\DPTimeLimitSec{}~s internal wall-clock limit per mode, starting after input parsing) under Julia 1.10.11 and \texttt{QUBOTools.jl} \QUBOToolsVersion{}.
+Julia 1.10.11 and \texttt{QUBOTools.jl} \QUBOToolsVersion{} provide the raw and reduced models to the C++20 DP solver compiled with GCC 13.3.0.
+The solver checks a \DPTimeLimitSec{}~s wall-clock target per mode after parsing the input and can overrun it between checks.
 All main-sweep runs execute once on an Intel Xeon w5-2565X workstation (18 physical cores, 39~GiB RAM) across six concurrent single-threaded worker processes.
 A memory watchdog pauses half the active workers whenever available RAM falls below 7~GiB, while monotonic wall-clock timers continue running.
 Consistency audits check lifted rational objectives against reported solver values and non-strict cross-mode values within $10^{-5}\max(1,\abs{v})$, strict exact-integer cross-mode values within $10^{-6}\max(1,\abs{v})$, and stored catalogue optima within $10^{-4}\max(1,\abs{v})$; all four checks record zero discrepancies.
@@ -32,10 +33,17 @@ This step applies to connected components of at least 10 vertices that satisfy t
 Isolated vertices are then fixed directly, and remaining connected components enter Stages~2--4 in ascending order of size.
 
 \paragraph{Stage 2: Width screening and variable ordering.}
-To avoid expensive ordering searches on dense graphs, the solver first computes graph degeneracy and skips elimination ordering if degeneracy exceeds 50.
-Otherwise, it computes heuristic elimination widths~\cite{bodlaender2010treewidth} by minimum-degree ordering (1.5~s cap, aborting above width 52) and, unless minimum degree aborts on a component with more than 600 vertices, by minimum fill-in ordering (2.0~s cap, aborting above width 52 and falling back to minimum degree if minimum degree completed).
-Next, the solver tests for thin-level structure: a connected breadth-first layering seeded from one minimum-degree boundary side (vertices closer to a starting minimum-degree vertex than to its farthest minimum-degree counterpart) with no intra-level edges and at most two upward and two downward neighbors per vertex.
-It then computes the smallest active frontier width across four linear orderings: thin-level, minimum fill-in, reverse minimum fill-in, and (for components of at most 4,000 vertices) reverse Cuthill--McKee~\cite{cuthill1969reducing,george1981computer}.
+The solver computes graph degeneracy and tests for thin-level structure before searching for an elimination ordering.
+The thin-level test builds a breadth-first layering from one minimum-degree boundary side (vertices closer to a starting minimum-degree vertex than to its farthest minimum-degree counterpart).
+It requires no intra-level edges and at most two upward and two downward neighbors per vertex.
+For degeneracy at most 50, the solver tries minimum-degree ordering and then minimum fill-in~\cite{bodlaender2010treewidth}.
+Both searches stop above width 52, with time limits of 1.5~s and 2.0~s, respectively.
+The solver skips minimum fill-in only if minimum degree exceeds width 52 on a component with more than 600 vertices.
+A timeout at width 52 or less still permits minimum fill-in.
+The solver uses the minimum-degree order if it skips minimum fill-in or if minimum fill-in stops early and minimum degree completed.
+When a search stops early, it appends the remaining vertices in index order for frontier screening.
+For frontier DP, the solver selects the smallest frontier width among the available thin-level order, the selected elimination order and its reverse, and reverse Cuthill--McKee~\cite{cuthill1969reducing,george1981computer}.
+The solver restricts reverse Cuthill--McKee to components of at most 4,000 vertices.
 
 \paragraph{Stage 3: Variable elimination and exact dense frontier DP.}
 The solver runs variable elimination~\cite{dechter1999bucket} in the model's chosen arithmetic mode when a component's elimination plan fits within the configured width cap (\DPVEMaxWidth{}) and cumulative planned table-size guard ($3.2 \times 10^7$ entries, roughly 256~MiB of 8-byte values).
@@ -52,7 +60,8 @@ Components exceeding all stage limits or the timer remain unsolved.
 \subsection{Runtime Trade-Offs and Targeted Guard Ablation}
 
 Across all \DPMutAllN{} jointly solved instances in \Cref{tab:dp-speedup}, Weak cuts shifted geometric mean DP time by \DPMutAllDPSpeedup{}$\times$ (counting zero-variable residuals as 0~s of DP) yet is roughly seven times slower in combined preparation and DP time (\DPMutAllETESpeedup{}$\times$ ratio) because most instances finish in milliseconds under Raw.
-Only the \DPMutOneSecN{} instances requiring at least 1.00~s under Raw DP achieve a combined ratio above $1\times$, and \DPMutOneSecWeakZero{} of those reduce to zero variables under Weak.
+Of the four nested subsets, only the one with Raw DP time of at least 1.00~s has a ratio of shifted geometric means above $1\times$ for combined time.
+Weak reduces \DPMutOneSecWeakZero{} of the \DPMutOneSecN{} instances in this subset to zero variables.
 
 \input{\DPTableDir/table_dp_speedup.tex}
 

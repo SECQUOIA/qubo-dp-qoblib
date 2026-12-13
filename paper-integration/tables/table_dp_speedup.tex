@@ -2,7 +2,7 @@
 \centering
 \caption{%
 Shifted geometric mean runtimes across nested cumulative subsets of instances solved by both Raw and Weak.
-Preparation overhead makes Weak slower in combined time across the first three reported subsets and faster only on the \DPMutOneSecN{} jointly solved instances taking at least 1.00~s under Raw DP.
+Only the subset of \DPMutOneSecN{} instances with Raw DP time of at least 1.00~s has a lower mean for Weak after including preparation.
 }\label{tab:dp-speedup}
 \small
 \setlength{\tabcolsep}{5pt}
@@ -14,6 +14,6 @@ Preparation overhead makes Weak slower in combined time across the first three r
 Runtimes use a 0.01~s shift because most DP runs finish in milliseconds, unlike the \DeadlineFollowupSGMShiftSec{}~s shift in \Cref{tab:deadline-exact}.
 ``Weak empty'' counts instances reduced to zero variables under Weak (counted as 0~s of DP time).
 ``Weak total'' sums preprocessing preparation and internal C++ DP solver time, excluding instance loading, coefficient transfer, solution lifting, and primal verification.
-Ratios divide unrounded Raw DP time by Weak DP time (``DP'') or by Weak total time (``Total''), so values above $1\times$ favor Weak and values below $1\times$ favor Raw.
+Ratios divide the unrounded shifted geometric mean for Raw DP by the corresponding mean for Weak DP (``DP'') or Weak total time (``Total''). Values above $1\times$ favor Weak.
 }
 \end{table}

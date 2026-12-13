@@ -23,7 +23,8 @@ In contrast, \texttt{QOBLIB} and the planted XORSAT controls show no change in s
 Preprocessing reduces DP solver time on jointly solved instances, but preparation overhead outweighs those savings on fast inputs (\Cref{tab:dp-speedup}).
 Across all \DPMutAllN{} jointly solved instances from the full \DPCohortTotal{}-instance cohort (893 non-planted and \DPPlantedSolved{} planted controls), shifted geometric mean runtime (0.01~s shift) rises from \DPMutAllRawSGM{}~s under Raw DP to \DPMutAllWeakTotSGM{}~s for Weak preparation plus internal DP time.
 Reported total time sums preparation and internal C++ solver time while excluding instance loading, coefficient transfer, solution lifting, and primal verification, differing from the full-pipeline clock of \Cref{sec:deadline-followup}.
-Among the four nested cumulative subsets in \Cref{tab:dp-speedup}, only the \DPMutOneSecN{} instances requiring at least 1.00~s under Raw DP show a lower shifted geometric mean after including preparation (\DPMutOneSecRawSGM{}~s to \DPMutOneSecWeakTotSGM{}~s, a \DPMutOneSecETESpeedup{}$\times$ ratio).
+Only one of the four nested subsets in \Cref{tab:dp-speedup} has a lower shifted geometric mean for Weak after including preparation.
+For the \DPMutOneSecN{} instances with Raw DP time of at least 1.00~s, the mean falls from \DPMutOneSecRawSGM{}~s to \DPMutOneSecWeakTotSGM{}~s, a \DPMutOneSecETESpeedup{}$\times$ ratio.
 Preprocessing alone reduces \DPMutOneSecWeakZero{} of these \DPMutOneSecN{} instances to zero variables.
 
 Seven of the \DPNonPlantedWeakLost{} lost instances are \texttt{QPLIB} sports tournament models with thin-level interaction graphs (graphs that decompose into narrow layers bounded by degree-2 end vertices).
@@ -43,11 +44,12 @@ Every returned assignment is lifted to the original variables and evaluated in e
 Unlike the replay-certified proofs in \Cref{sec:census-refresh}, this study runs preprocessing without decimal-integerization scaling (\Cref{sec:verification}; converting spin models to binary64 boolean form before preprocessing) and exports residuals via nearest-value materialization (rounding only coefficients unrepresentable in binary64, occurring on nine retained witnesses) without independent reduction-chain replay.
 Optimality statuses on reduced models therefore trust both residual export and the DP solver.
 
-Across all modes, \DPSweepNoFlagTotal{} entries lacked a stored optimality flag in QUBOLib.
+Of the 2,001 instances solved in at least one sweep mode, \DPSweepNoFlagTotal{} lacked a stored optimality flag in QUBOLib.
 Excluding the \DPCensusOverlap{} entries already certified in \Cref{sec:census-refresh} (which include four planted controls) and the \DPPlantedOutsideCensus{} remaining planted XORSAT controls leaves \DPNewNonPlantedOutsideCensus{} additional non-planted entries (\DPNewOutsideRawRetained{} retained from Raw and \DPNewOutsideWeakRetained{} from Weak).
-These comprise \DPNewExactIntOutsideCensus{} scaled-integer statuses (340 integer-objective DP solves, one zero-variable Weak reduction, and one decimal-scaled binary64 model rounded within $10^{-9}$ tolerance) and \DPNewFloatOutsideCensus{} binary64 variable-elimination statuses (including \DPNewRoundedVEOutsideCensus{} rounded exports).
+Of these, \DPNewExactIntOutsideCensus{} have scaled-integer statuses (340 integer-objective DP solves, one zero-variable Weak reduction, and one decimal-scaled binary64 model rounded within $10^{-9}$ tolerance).
+The remaining \DPNewFloatOutsideCensus{} have numerical statuses, including \DPNewRoundedVEOutsideCensus{} from variable elimination on rounded residuals.
 In the \DPCensusOverlap{}-instance census overlap, all \DPOverlapExactIntMatch{} exact-residual integer-classified witnesses (148 DP solves and 113 empty-residual reductions) and all \DPOverlapRoundedEmptyMatch{} rounded empty-residual witnesses match the replay-certified rational optimum identically.
 Among the remaining \DPOverlapFloatVEComparable{} overlapping Raw binary64 variable-elimination witnesses, five match identically and \DPOverlapFloatVEDisagree{} return strictly suboptimal assignments (relative gaps of $5.6 \times 10^{-19}$ to $5.2 \times 10^{-16}$).
-We therefore treat binary64 variable-elimination statuses as numerical solutions without a certified error bound rather than exact optima.
+We therefore treat binary64 variable-elimination statuses as numerical solutions without a certified error bound.
 
 \FloatBarrier

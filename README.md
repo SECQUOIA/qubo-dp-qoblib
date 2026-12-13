@@ -33,7 +33,9 @@ See [REPORT.md](REPORT.md) for the full technical report, exact formulations, ha
 make -j4 all
 ```
 
-### 2. Independently Verify All Retained Witnesses
+### 2. Check the retained witnesses
+
+The verifier evaluates QOBLIB objectives on the supplied models. It checks archive structure and witness lengths for QPLIB and QUBOLib. Those checks do not independently evaluate their objectives.
 
 ```bash
 python3 src/python/verify_witnesses.py --qoblib-dir /path/to/QOBLIB
