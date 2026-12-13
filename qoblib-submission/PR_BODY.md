@@ -8,28 +8,28 @@
 ### Scope
 - **Problem class(es)**: `06-portfolio`, `07-independentset`
 - **Submission root path(s)**:
-  - `06-portfolio/submissions/20261207_TwinDP_SpectralOA_BernalGusev`
-  - `07-independentset/submissions/20261207_BitsetDP_BernalGusev`
+  - `06-portfolio/submissions/20261211_TwinDP_SpectralOA_BernalGusev`
+  - `07-independentset/submissions/20261211_BitsetDP_BernalGusev`
 - **Instance ID(s) touched**:
   - `06-portfolio`: all 128 instances (`64` `po_a010_*_b004_*` and `64` `po_a050_*_b020_*`)
   - `07-independentset`: 30 exact instances (see submission directory and summary CSVs)
 
 ### Where the details are
 - **Summary CSV path(s)** (`*_summary.csv`):
-  - `06-portfolio/submissions/20261207_TwinDP_SpectralOA_BernalGusev/po_a*/po_a*/*_summary.csv` (128 files)
-  - `07-independentset/submissions/20261207_BitsetDP_BernalGusev/*/*_summary.csv` (30 files)
+  - `06-portfolio/submissions/20261211_TwinDP_SpectralOA_BernalGusev/po_a*/po_a*/*_summary.csv` (128 files)
+  - `07-independentset/submissions/20261211_BitsetDP_BernalGusev/*/*_summary.csv` (30 files)
 - **Solution file path(s)** (`*_solution.*` or `solutions/`):
-  - `06-portfolio/submissions/20261207_TwinDP_SpectralOA_BernalGusev/po_a*/po_a*/*_solution.sol` (128 canonical files)
-  - `07-independentset/submissions/20261207_BitsetDP_BernalGusev/*/*_solution.sol` (30 files)
+  - `06-portfolio/submissions/20261211_TwinDP_SpectralOA_BernalGusev/po_a*/po_a*/*_solution.sol` (128 canonical files)
+  - `07-independentset/submissions/20261211_BitsetDP_BernalGusev/*/*_solution.sol` (30 files)
 - **Reference/paper/code link(s)**:
   - Code and technical report: https://github.com/SECQUOIA/qubo-dp-qoblib (see `REPORT.md` for full formulations, hyperparameters, hardware/software specifications, trusted-code boundaries, and audit logs)
-  - Forthcoming preprocessing manuscript: D. E. Bernal Neira and S. Gusev, *"Certified Polynomial-Time Preprocessing and Coercive-Field Reductions for Binary Quadratic Optimization"*, manuscript in preparation (`[PLACEHOLDER: arXiv / DOI link upon submission]`)
-  - Forthcoming MINLP agent-swarms manuscript: S. Gusev and D. E. Bernal Neira, *"Automated research on the mathematics and algorithms of MINLP solvers with agent swarms"*, manuscript in preparation (`[PLACEHOLDER: arXiv / DOI link upon submission]`)
+  - Forthcoming preprocessing manuscript: D. E. Bernal Neira and S. Gusev, *"Certified Polynomial-Time Preprocessing and Coercive-Field Reductions for Binary Quadratic Optimization"*, manuscript in preparation (Purdue University / SECQUOIA)
+  - Forthcoming MINLP agent-swarms manuscript: S. Gusev and D. E. Bernal Neira, *"Automated research on the mathematics and algorithms of MINLP solvers with agent swarms"*, manuscript in preparation (Purdue University / SECQUOIA)
 
 ### AI disclosure (do not remove)
 See `AI_POLICY.md`. Tick exactly one, and repeat the declaration in the submission root `README.md`:
 - [ ] `none` — no AI-generated content in this submission.
-- [x] `assisted` — parts were AI-generated, then reviewed and edited by me. Tool/model and parts affected: Google Antigravity (Gemini 4 Neon) assisted in drafting C++20/Python solver implementations, verification scripts, and submission packaging; all code, mathematical bounds, and submitted solution files were reviewed, independently audited against raw `.qs.xz`/`.gph` models and QOBLIB's Rust checkers (`check_portfolio` and `check_stableset`), and verified by the authors.
+- [x] `assisted` — parts were AI-generated, then reviewed and edited by me. Tool/model and parts affected: Google Antigravity (Gemini 4 Neon) assisted in drafting C++20/Python solver implementations, verification scripts, and submission packaging; all code, mathematical bounds, and submitted solution files were reviewed, independently audited against raw `.qs.xz`/`.gph` models and QOBLIB's Rust checkers (`check_portfolio` and `check_stableset`), and verified by the authors. OpenAI Codex (GPT-6.3 Astra) assisted with subsequent validation changes and the description of the archived portfolio runs.
 - [ ] `generated` — the solver code or write-up is predominantly AI-generated. Tool/model and parts affected:
 
 ### Validation checklist (do not remove)
@@ -50,13 +50,15 @@ See `AI_POLICY.md`. Tick exactly one, and repeat the declaration in the submissi
 
 ### Notes for reviewers
 
-1. **`06-portfolio` (`20261207_TwinDP_SpectralOA_BernalGusev`, 128 instances):**
-   - `a010_*_b004` (64/64 proved optimal): Exact twin-count layered dynamic programming (`solve_portfolio_dp.cpp`, C++20) exploiting the exact 3-unit copy-slot symmetry (`|S| = 10,606` downward-closed feasible states per period) and an exact $O(20|S|)$ two-pass $L_1$ distance transform, paired with a spectral infeasibility-exclusion bound exceeding every feasible optimum by at least $9.09 \times 10^6$. Solves all 64 instances in 1.97 s combined (mean 0.031 s), closing all 38 instances that reached the 1-hour limit in `20250819_MIP_Schicker`.
-   - `a050_*_b020` (24/64 certified optimal, 48/48 open bounds tightened): Exact twin-symmetry spectral-shift outer-approximation MILP (`certify_a050_8.py` and `sweep_a050_all48.py`, Python 3.13 + HiGHS 1.14.0). Certifies optimality on all 16 `l0`/`l1e-06` instances (0.63-5.52 s each) and closes all 8 open `l1e-05` instances (4.93-88.12 s each, each with a HiGHS dual lower bound exceeding $\text{UB}^* - 1$ by at least 0.858 units), while strictly tightening the optimality lower bound over the archived 1-hour Gurobi baseline on all 48/48 open `a050_*_b020` instances (the 40 remaining open $\lambda \ge 5 \times 10^{-5}$ instances run in 25.8-36.7 s each).
+1. **`06-portfolio` (`20261211_TwinDP_SpectralOA_BernalGusev`, 128 instances):**
+   - `a010_*_b004` (64/64 proved optimal): Exact twin-count layered dynamic programming (`solve_portfolio_dp.cpp`, C++20) exploiting the exact 3-unit copy-slot symmetry (`|S| = 10,606` downward-closed feasible states per period) and an exact $O(20|S|)$ two-pass $L_1$ distance transform, paired with a certified spectral infeasibility-exclusion bound exceeding every feasible optimum by at least $9.09 \times 10^6$. Solves all 64 instances in 1.97 s combined (mean 0.031 s), closing all 38 instances that reached the 1-hour limit in `20250819_MIP_Schicker`.
+   - `a050_*_b020` (24/64 certified optimal via HiGHS floating-point MILP bounds; 48/48 open bounds tightened): Exact twin-symmetry spectral-shift outer-approximation MILP (`certify_a050_8.py` and `sweep_a050_all48.py`, Python 3.13 + HiGHS 1.14.0). The [implementation archived with the results](https://github.com/SECQUOIA/qubo-dp-qoblib/tree/d21586d86eacb2b50b2d32898407f10415e28c17/src/python) shifted periods with $\lambda_{\min}(M_t) < 0$ by $\delta_t = -\lambda_{\min}(M_t) + 10^{-3}$. The archived solver certifies optimality on all 16 `l0`/`l1e-6` instances (`results/a050_easy16_certs.json`, 0.63-5.52 s each, raw margins >= 0.9617, 4 HiGHS threads) and closes all 8 open `l1e-5` instances (`results/a050_8_strict_certs.json`, 4.93-88.12 s each, raw margins >= 0.8583 above $\text{UB}^* - 1$, 4 HiGHS threads), while strictly tightening the optimality lower bound over the archived 1-hour Gurobi baseline on all 48/48 open `a050_*_b020` instances (the 40 remaining open $\lambda \ge 5 \times 10^{-5}$ instances, archived in `results/a050_open40_with_k.json`, run in 25.8-36.7 s each under 25/35 s time limits and 3 HiGHS threads, with conservative `-0.01` OA-bound and `-0.1` spectral-bound downward guards applied to archived rounded values so serialized bounds never round upward).
+   - **Certification scope (`a050`):** These 64 archived runs predate the current model and HiGHS status checks. The archived records do not establish the original solver statuses. Current reruns also shift periods with $0 \le \lambda_{\min}(M_t) < 10^{-3}$ by $10^{-3}$. The 24 `a050` optimality claims rely on HiGHS 1.14.0 floating-point MILP dual bounds (minimum guarded margin `0.8581` after exact `Decimal` flooring and conservative `-0.0001` legacy rounding guard across all 16 `a050_easy16_certs.json` and 8 `a050_8_strict_certs.json` records at $|\text{obj}| \approx 6 \times 10^5$, together with guarded spectral infeasibility-exclusion gaps $\ge 7,706,150.1$ above $\text{UB}^*$) without an independently replayable exact rational dual certificate.
+   - **Open `a050` primals (dual-bound-focused disclosure):** On the 40 remaining open `a050` instances (`results/a050_open40_with_k.json`), all 40 OA-MILP primal solutions are strictly worse than the archived QOBLIB best-known values (13 remain at the all-cash `-1000`/`-1500` incumbent; primal gaps $(\text{UB} - \text{BKV})/|\text{BKV}|$ range from `0.0307%` to `99.5722%` relative to archived BKVs). They are valid feasible solutions included alongside the strictly tighter conservatively floored dual lower bounds and do not overwrite existing best-known primal values. `Time to Solution` is reported as `N/A` for `a050` and `07-independentset` runs where incumbent discovery timestamps were not logged separately from proof/sweep runtime.
    - Aggregate impact: 88/128 instances certified optimal, closing 46 instances that timed out at 1 hour in `20250819_MIP_Schicker` (reducing open instances from 86 to 40) and proving 66 instances currently labeled `best known` in `06-portfolio/solutions/` (22 were already labeled `optimal`). All 128 `.sol` files are in canonical position-line format generated via `06-portfolio/misc/lp_sol_to_canonical.py` and verified bit-for-bit by `check_portfolio`.
-2. **`07-independentset` (`20261207_BitsetDP_BernalGusev`, 30 instances):**
-   - Exact bitset suffix-merging dynamic programming (`bitset_dp_mis.cpp`, C++20) with reverse-degeneracy vertex ordering and greedy bitset clique-cover pruning, proving exact optimality without branch-and-bound search and without state-cap truncation (for example, `brock200-1..4` in 0.009-0.025 s; all 30 instances were previously closed by `20250715_MIP_Schicker`). All 30 `.sol` files are verified by `check_stableset`.
+2. **`07-independentset` (`20261211_BitsetDP_BernalGusev`, 30 instances):**
+   - Exact bitset suffix-merging dynamic programming (`bitset_dp_mis.cpp`, C++20) with reverse-degeneracy vertex ordering and greedy bitset clique-cover pruning, proving exact optimality via state-merged search with clique-cover bounding without state-cap truncation (for example, `brock200-1..4` in 0.009-0.025 s; all 30 instances were previously closed by `20250715_MIP_Schicker`). All 30 `.sol` files are verified by `check_stableset`.
 3. **Local validation executed against `ZIB-AOPT/QOBLIB` `main` (`55384509a6`):**
-   - `uv run --project misc qoblib-check-submission --strict-problem-match 06-portfolio/submissions/20261207_TwinDP_SpectralOA_BernalGusev`: 128/128 passed, 0 failed (`Overall: OK`, exit code 0).
-   - `uv run --project misc qoblib-check-submission --strict-problem-match 07-independentset/submissions/20261207_BitsetDP_BernalGusev`: 30/30 passed, 0 failed (`Overall: OK`, exit code 0).
+   - `uv run --project misc qoblib-check-submission --strict-problem-match 06-portfolio/submissions/20261211_TwinDP_SpectralOA_BernalGusev`: 128/128 passed, 0 failed (`Overall: OK`, exit code 0).
+   - `uv run --project misc qoblib-check-submission --strict-problem-match 07-independentset/submissions/20261211_BitsetDP_BernalGusev`: 30/30 passed, 0 failed (`Overall: OK`, exit code 0).
    - `uv run --project misc qoblib-check-bkv --warn-only --base main --head HEAD`: passed (exit code 0).
