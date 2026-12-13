@@ -166,7 +166,7 @@ def recompute_census_dedup(dp_witness_gz: str, parent_census_csv: str, census_ts
     }
 
 
-def compute_metrics_from_sweep(sweep_path: str, census_tsv: str, *, expected_by_col=None) -> dict:
+def compute_metrics_from_sweep(sweep_path: str, census_tsv: str, *, expected_summary=None) -> dict:
     recs = {}
     if os.path.isfile(sweep_path):
         paths = [sweep_path]
@@ -202,10 +202,14 @@ def compute_metrics_from_sweep(sweep_path: str, census_tsv: str, *, expected_by_
         for row in csv.DictReader(f, delimiter="\t"):
             col_of[int(row["instance_id"])] = row["collection"]
 
-    if expected_by_col is not None:
+    if expected_summary is not None:
+        expected_by_col = expected_summary["by_col"]
         counts = defaultdict(Counter)
+        gains = {}
         for iid, r in recs.items():
             raw, strong, weak = (is_opt(r[k]) for k in ("raw", "strong", "weak"))
+            if weak and not raw and r["weak"]["status"] != "OPTIMAL_PREPROCESSED":
+                gains[iid] = (r["weak"]["status"], r["weak"]["prep_s"], r["weak"]["dp_s"])
             counts[col_of[iid]].update(
                 N=1, raw_opt=raw, str_opt=strong, wk_opt=weak, union_opt=raw or strong or weak,
                 str_unlocked=strong and not raw, wk_unlocked=weak and not raw,
@@ -217,6 +221,13 @@ def compute_metrics_from_sweep(sweep_path: str, census_tsv: str, *, expected_by_
             for col, bucket in counts.items() for key, count in bucket.items()
         ):
             raise ValueError("Sweep disagrees with fixed-cutoff solve counts by collection")
+
+        expected_gains = {
+            row["id"]: (row["wk_status"], row["wk_prep_s"], row["wk_dp_s"])
+            for row in expected_summary["unlocked_via_dp_examples"]
+        }
+        if gains != expected_gains:
+            raise ValueError("Residual gains disagree with the fixed-cutoff paper timings")
 
     na_reduced = na_w_drop = na_w_same = na_w_inc = 0
     hub_fixed_raw_total = hub_fixed_raw_opt = 0
@@ -341,7 +352,7 @@ def main():
         census_tsv = args.census_tsv or os.path.join(args.results_dir, "qubolib_dp_sweep_cohort_ids.tsv")
         if not os.path.isfile(census_tsv):
             raise ValueError(f"Missing cohort/census TSV {census_tsv} required for --sweep-dir recomputation")
-        recomputed = compute_metrics_from_sweep(args.sweep_dir, census_tsv, expected_by_col=summary["by_col"])
+        recomputed = compute_metrics_from_sweep(args.sweep_dir, census_tsv, expected_summary=summary)
         if any(recomputed[k] != v for k, v in computed.items() if k != "strata"):
             raise ValueError("Sweep disagrees with fixed-cutoff preprocessing or solve metrics")
         # Captions and protocol constants describe the fixed-cutoff sweep. The

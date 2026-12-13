@@ -53,6 +53,9 @@ class TestSweepReliability(unittest.TestCase):
         retry = self.launch({"instance_id": 1, **modes})
         self.assertEqual(retry.returncode, 0, retry.stderr)
         self.assertIn("1/1 done", retry.stdout)
+        stale = self.run_dir / "shard_00_old.jsonl"
+        stale.write_text(json.dumps({"instance_id": 1, **modes, "stale": True}) + "\n")
+        self.assertNotIn("stale", study.load_sweep_records(self.run_dir)[1])
 
         self.cohort.write_text("instance_id\tn_orig\tcollection\tfamily\n2\t2\tqplib\ttest\n")
         changed = self.launch()

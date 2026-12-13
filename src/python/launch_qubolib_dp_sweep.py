@@ -20,7 +20,6 @@ import math
 import os
 from pathlib import Path
 import random
-import re
 import shutil
 import signal
 import subprocess
@@ -28,7 +27,7 @@ import sys
 import time
 from collections import Counter
 
-from analyze_qubolib_dp_study import is_complete_record
+from analyze_qubolib_dp_study import is_complete_record, launcher_shards
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_FILENAME = "sweep_run_config.json"
@@ -296,10 +295,7 @@ def main():
     preserved_path = Path(run_dir) / "preserved_completed.jsonl"
     preserved: dict[int, bytes] = {}
     outside: dict[int, bytes] = {}
-    old_shards = sorted(
-        p for p in Path(run_dir).iterdir()
-        if re.fullmatch(r"shard_[0-9]{2,}(?:\.jsonl|\.log|_ids\.txt)", p.name) and p.is_file()
-    )
+    old_shards = launcher_shards(Path(run_dir))
     for path in [preserved_path, *(p for p in old_shards if p.suffix == ".jsonl")]:
         for iid, line in completed_rows(path):
             bucket = preserved if iid in requested else outside

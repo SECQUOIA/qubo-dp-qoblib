@@ -12,6 +12,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sqlite3
 import sys
 import tempfile
@@ -172,11 +173,22 @@ def check_record_cross_mode_consistency(r):
     return exact_mismatch, rounded_diff
 
 
+def launcher_shards(run_dir: Path):
+    """Only the numbered files created by the sweep launcher."""
+    return sorted(p for p in run_dir.iterdir()
+                  if re.fullmatch(r"shard_[0-9]{2,}(?:\.jsonl|\.log|_ids\.txt)", p.name) and p.is_file())
+
+
 def load_raw_sweep_records(sweep_input: str) -> list[dict]:
     p = Path(sweep_input)
     raw_loaded: list[dict] = []
     if p.is_file():
         files = [p]
+    elif (p / "sweep_run_config.json").is_file() or (p / "preserved_completed.jsonl").is_file():
+        files = [fp for fp in launcher_shards(p) if fp.suffix == ".jsonl"]
+        preserved = p / "preserved_completed.jsonl"
+        if preserved.is_file():
+            files.insert(0, preserved)
     elif p.is_dir():
         jl_files = sorted(p.glob("*.jsonl"))
         gz_files = sorted(p.glob("*.jsonl.gz"))
