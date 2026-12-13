@@ -34,6 +34,17 @@ class PaperCensusTests(unittest.TestCase):
             f.write(json.dumps(witness | changes) + "\n")
         return generator.recompute_census_dedup(self.witness, self.parent, self.census)
 
+    def test_incomplete_parent_census_cannot_replace_paper_outputs(self):
+        self.parent.write_text("instance_id,global_optimal,objective_exact\n")
+        out = self.parent.parent / "paper"
+        result = subprocess.run(
+            [sys.executable, "-O", str(GENERATOR), "--out-dir", out, "--recompute-dedup", self.parent,
+             "--census-tsv", self.census], text=True, capture_output=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("frozen paper breakdown", result.stderr)
+        self.assertFalse(out.exists())
+
     def test_rejects_disagreement_on_integer_and_rounded_empty_witnesses(self):
         with self.assertRaisesRegex(ValueError, "disagrees with the census optimum"):
             self.recompute(exact_int=True, obj_verified_str="2//1")

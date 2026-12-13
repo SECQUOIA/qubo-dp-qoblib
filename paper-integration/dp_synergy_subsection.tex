@@ -28,7 +28,7 @@ For the \DPMutOneSecN{} instances with Raw DP time of at least 1.00~s, the mean 
 Preprocessing alone reduces \DPMutOneSecWeakZero{} of these \DPMutOneSecN{} instances to zero variables.
 
 Seven of the \DPNonPlantedWeakLost{} lost instances are \texttt{QPLIB} sports tournament models with thin-level interaction graphs (graphs that decompose into narrow layers bounded by degree-2 end vertices).
-Removing those degree-2 boundary vertices raises graph degeneracy from 2 to 4 and leaves minimum fill-in width unchanged, yet prevents the solver from detecting the thin-level ordering.
+Eliminating those degree-2 boundary vertices introduces fill edges between their neighbors, raising graph degeneracy from 2 to 4 and leaving minimum fill-in width unchanged, yet preventing the solver from detecting the thin-level ordering.
 On \texttt{QPLIB\_3506}, Weak removes 32 of 496 variables, keeps minimum fill-in width at 28, and widens the solver's active frontier from 17 to 35.
 The other three losses occur in \texttt{MQLib}.
 Two continuous-weight \texttt{ImageSegmentation} graphs rise in minimum fill-in width from 22 to 23 and 24, exceeding the configured variable-elimination width cap of \DPVEMaxWidth{}, and neither is eligible for frontier DP (which requires scaled-integer weights and also caps frontier width at \DPPrunedMaxFW{}, well below their Weak frontier widths of 2,965 and 550).
