@@ -246,6 +246,11 @@ class TestIssue4StructuralVerification(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "entry count mismatch"):
             self._parse_text("\n".join(kept))
 
+    def test_rejects_offset_that_erases_single_unit_improvements(self):
+        text = build_synthetic_portfolio_qs(T=1)
+        with self.assertRaisesRegex(ValueError, "ObjectiveOffset"):
+            self._parse_text(f"# ObjectiveOffset {2**57}\n" + text.split("\n", 1)[1])
+
     def test_rejects_overflow_in_duplicate_diagonal_totals(self):
         lines = build_synthetic_portfolio_qs(T=1).splitlines()
         n, count = map(int, lines[1].split())
@@ -329,19 +334,23 @@ class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
         self.assertEqual(gen.format_floored_bound(-417944.64004, 4), "-417944.6401")
 
     def test_validate_sub_name_and_safe_overwrite_guard(self):
+        def publish_empty(*args, **kwargs):
+            with gen.staged_submission_root(*args, **kwargs) as (_, target):
+                return target
+
         self.assertEqual(gen.validate_sub_name("20261211_TwinDP_SpectralOA_BernalGusev"), "20261211_TwinDP_SpectralOA_BernalGusev")
         for bad in ("", ".", "..", "../escape", "a/b", "a\\b", "/tmp/evil", "bad name", "trailing_nl\n"):
             with self.assertRaises(ValueError, msg=f"Should reject {bad!r}"):
                 gen.validate_sub_name(bad)
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            created = gen.prepare_submission_root(tmpdir, "valid_sub", flag="--portfolio-dir", overwrite=False)
+            created = publish_empty(tmpdir, "valid_sub", flag="--portfolio-dir", overwrite=False)
             sentinel = Path(created) / "keep.txt"
             sentinel.write_text("ok", encoding="utf-8")
             with self.assertRaises(FileExistsError):
-                gen.prepare_submission_root(tmpdir, "valid_sub", flag="--portfolio-dir", overwrite=False)
+                publish_empty(tmpdir, "valid_sub", flag="--portfolio-dir", overwrite=False)
             self.assertTrue(sentinel.exists())
-            gen.prepare_submission_root(tmpdir, "valid_sub", flag="--portfolio-dir", overwrite=True)
+            publish_empty(tmpdir, "valid_sub", flag="--portfolio-dir", overwrite=True)
             self.assertFalse(sentinel.exists())
 
             # Round-1 B1: symlink to sibling directory must NEVER be deleted via --overwrite!
@@ -352,20 +361,20 @@ class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
             sym = Path(tmpdir) / "sym_sub"
             sym.symlink_to(sibling)
             with self.assertRaisesRegex(ValueError, "symlink"):
-                gen.prepare_submission_root(tmpdir, "sym_sub", flag="--portfolio-dir", overwrite=True)
+                publish_empty(tmpdir, "sym_sub", flag="--portfolio-dir", overwrite=True)
             self.assertTrue(sib_keep.exists())
 
             # Dangling symlink must also be rejected even with overwrite=False
             dangling = Path(tmpdir) / "dangling_sub"
             dangling.symlink_to(Path(tmpdir) / "nonexistent_target")
             with self.assertRaisesRegex(ValueError, "symlink"):
-                gen.prepare_submission_root(tmpdir, "dangling_sub", flag="--portfolio-dir", overwrite=False)
+                publish_empty(tmpdir, "dangling_sub", flag="--portfolio-dir", overwrite=False)
 
             # Regular file collision must raise ValueError cleanly (never NotADirectoryError)
             reg_file = Path(tmpdir) / "README.md"
             reg_file.write_text("hello", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "non-directory"):
-                gen.prepare_submission_root(tmpdir, "README.md", flag="--portfolio-dir", overwrite=True)
+                publish_empty(tmpdir, "README.md", flag="--portfolio-dir", overwrite=True)
             self.assertTrue(reg_file.exists())
 
             # Round-2 B1: symlinked parent directory under qoblib_root must NEVER redirect deletion outside checkout!
@@ -379,7 +388,7 @@ class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
             (fake_checkout / "06-portfolio").mkdir(parents=True)
             (fake_checkout / "06-portfolio" / "submissions").symlink_to(outside_dir)
             with self.assertRaisesRegex(ValueError, "symlinked parent"):
-                gen.prepare_submission_root(
+                publish_empty(
                     str(fake_checkout / "06-portfolio" / "submissions"),
                     "target_sub",
                     flag="--portfolio-dir",
@@ -409,7 +418,7 @@ class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
 
             with mock.patch.object(gen, "check_submission_root_target", side_effect=racing_check):
                 with self.assertRaises(FileExistsError):
-                    gen.prepare_submission_root(
+                    publish_empty(
                         str(race_parent),
                         "race_sub",
                         flag="--portfolio-dir",
@@ -417,6 +426,60 @@ class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
                         qoblib_root=str(race_root),
                     )
             self.assertTrue(race_keep.exists())
+
+    def test_archive_cohorts_must_support_published_counts_and_improvements(self):
+        import json
+
+        path = REPO_ROOT / "witnesses/qoblib/qoblib_witness_manifest.json"
+        manifest = json.loads(path.read_text())
+        self.assertEqual(len(gen.validate_archived_portfolio(manifest)), 64)
+        new = next(r for r in manifest["portfolio_a050"] if r["newly_closed"])
+        replacement = dict(new, raw_cert_lb=new["best_obj"] - 0.25, bound_is_floored=True)
+        fresh = [replacement if row is new else row for row in manifest["portfolio_a050"]]
+        with self.assertRaisesRegex(ValueError, "differ from the archived submission"):
+            gen.validate_archived_portfolio(dict(manifest, portfolio_a050=fresh))
+        new["proved_optimal"] = False
+        with self.assertRaisesRegex(ValueError, "cohort"):
+            gen.validate_archived_portfolio(manifest)
+        new["proved_optimal"] = True
+        new["prev_gur_lb"] = new["best_obj"]
+        with self.assertRaisesRegex(ValueError, "does not improve"):
+            gen.validate_archived_portfolio(manifest)
+
+    def test_generation_failure_keeps_both_previous_submissions(self):
+        import subprocess
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            output = [
+                root / "06-portfolio/submissions" / gen.DEFAULT_PORTFOLIO_DIR,
+                root / "07-independentset/submissions" / gen.DEFAULT_MIS_DIR,
+            ]
+            for target in output:
+                target.mkdir(parents=True)
+                (target / "previous").write_text("keep")
+            script = root / "06-portfolio/misc/lp_sol_to_canonical.py"
+            script.parent.mkdir()
+            script.touch()
+            argv = ["generate", "--qoblib-root", td, "--witness-root", str(REPO_ROOT / "witnesses/qoblib"), "--overwrite"]
+            with mock.patch.object(sys, "argv", argv):
+                with mock.patch.object(gen.subprocess, "check_call", side_effect=subprocess.CalledProcessError(1, "convert")):
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        gen.main()
+                # Even after the portfolio has been written, a missing MIS model must leave both outputs intact.
+                with mock.patch.object(gen, "_write_portfolio_submission"):
+                    with self.assertRaisesRegex(FileNotFoundError, "Missing MIS"):
+                        gen.main()
+            for target in output:
+                self.assertEqual((target / "previous").read_text(), "keep")
+                self.assertEqual(list(target.parent.iterdir()), [target])
+
+    def test_contradiction_cannot_be_masked_by_decimal_flooring(self):
+        with self.assertRaisesRegex(ValueError, "exceeds reconstructed"):
+            common.checked_oa_bounds(-99.995, 1000.0, -100, digits=2)
+        with self.assertRaisesRegex(ValueError, "exceeds known"):
+            common.checked_oa_bounds(-99.995, 1000.0, -99, digits=2, known_ub=-100)
 
     def test_a050_row_bounds_rejection_floored_flag_and_legacy_infeas_guard(self):
         """Regression for Round-2 B4 & N4: legacy infeas_lb guard, bound_is_floored bypass, and proved rejection."""

@@ -395,6 +395,7 @@ def verify_repository_witnesses(repo_root: str, *, qoblib_dir: str | None = None
             )
 
         # 3. QUBOLib 1,619 solver-reported optimal witnesses check
+        q11_by_id = {int(r["instance_id"]): r for r in q11}
         seen_ids: set[int] = set()
         tier_counts = Counter()
         arxiv_tiers = Counter()
@@ -425,6 +426,15 @@ def verify_repository_witnesses(repo_root: str, *, qoblib_dir: str | None = None
                 improved = is_strict_improvement(r["sense"], float(expected_fr), r["qubolib_prev_best"])
                 if r.get("strict_incumbent_improvement") is not improved:
                     raise ValueError(f"QUBOLib id={iid}: inconsistent strict_incumbent_improvement")
+                q = q11_by_id.pop(iid, None)
+                if q is not None:
+                    previous = r["qubolib_prev_best"]
+                    if (q["sense"] != r["sense"] or r["sense"] != "max"
+                            or parse_exact_rational(q["exact_opt_str"]) != expected_fr
+                            or previous is None or q["qubolib_prev_best"] != previous
+                            or q["strict_improvement"] is not (q["exact_opt"] > previous + 1e-6)
+                            or q["improvement_delta"] != round(q["exact_opt"] - previous, 6)):
+                        raise ValueError(f"QPLIB id={iid}: inconsistent improvement metadata")
                 if improved:
                     improvements[iid] = improvement_row(r)
 
@@ -434,6 +444,8 @@ def verify_repository_witnesses(repo_root: str, *, qoblib_dir: str | None = None
                     arxiv_tiers[key] += 1
                 by_collection[r["collection"]] += 1
                 beyond_zero += r["beyond_zero_residual"]
+        if q11_by_id:
+            raise ValueError(f"Missing QPLIB instances in QUBOLib archive: {sorted(q11_by_id)}")
         cnt = len(seen_ids)
         if cnt != 1619:
             raise ValueError(f"Expected 1619 QUBOLib witness records, got {cnt}")

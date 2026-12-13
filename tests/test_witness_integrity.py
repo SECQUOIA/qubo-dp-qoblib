@@ -42,6 +42,13 @@ class TestWitnessIntegrity(unittest.TestCase):
                     writer.writerows({**r, key: changed} if r is original else r for r in rows)
                 self.assert_invalid(f"CSV {key} mismatch")
 
+    def test_qplib_manifest_must_agree_with_qubolib_baseline(self):
+        path = self.archive / "qplib_open11/qplib_open11_manifest.json"
+        rows = json.loads(path.read_text())
+        next(r for r in rows if r["instance_id"] == 5811)["qubolib_prev_best"] = 923
+        path.write_text(json.dumps(rows))
+        self.assert_invalid("QPLIB id=5811: inconsistent improvement metadata")
+
     def test_proofs_require_an_optimal_status_and_boolean_flags(self):
         path = self.archive / "qubolib/qubolib_1619_new_proofs.jsonl.gz"
         with gzip.open(path, "rt") as f:

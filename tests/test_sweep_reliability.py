@@ -30,6 +30,8 @@ class TestSweepReliability(unittest.TestCase):
             'printf "%s\\n" "$WORKER_OUTPUT" > "$7"\n'
         )
         self.fake.chmod(0o700)
+        self.h5 = self.root / "archive.h5"
+        self.h5.write_bytes(b"abc")
 
     def launch(self, *rows):
         env = dict(os.environ, QUBOLIB_CENSUS_TSV="", QUBO_DP_THREADS="8", QUBO_DP_WORKERS="9",
@@ -37,7 +39,7 @@ class TestSweepReliability(unittest.TestCase):
         return subprocess.run(
             [sys.executable, str(SRC / "launch_qubolib_dp_sweep.py"), "--cohort-tsv", self.cohort,
              "--run-dir", self.run_dir, "--num-shards", "1", "--julia-bin", self.fake,
-             "--worker-jl", self.fake, "--dp-bin", self.fake, "--h5-path", self.fake],
+             "--worker-jl", self.fake, "--dp-bin", self.fake, "--h5-path", self.h5],
             text=True, capture_output=True, env=env, timeout=15,
         )
 
@@ -59,6 +61,19 @@ class TestSweepReliability(unittest.TestCase):
         self.assertIn("1\t2\tqplib", (self.run_dir / "cohort_ids.tsv").read_text())
         self.assertEqual(set(study.load_sweep_records(self.run_dir)), {1})
 
+    def test_literal_run_directory_and_same_size_archive_change(self):
+        self.run_dir = self.root / "run[1]"
+        self.run_dir.mkdir()
+        sibling = self.root / "run1"
+        sibling.mkdir()
+        files = (sibling / "shard_00.log", self.run_dir / "shard_00.jsonl.gz")
+        for f in files:
+            f.write_bytes(b"keep")
+        self.assertEqual(self.launch().returncode, 1)
+        self.assertEqual([f.read_bytes() for f in files], [b"keep", b"keep"])
+        self.h5.write_bytes(b"abd")
+        self.assertIn("h5_sha256", self.launch().stderr)
+
     def test_partial_records_and_foreign_ids_do_not_complete_a_shard(self):
         modes = {mode: {"status": "OPTIMAL_EXACT_VE", "obj_dp": 1.0, "obj_verified": 1.0, "verify_diff": 0.0}
                  for mode in ("raw", "strong", "weak")}
@@ -73,6 +88,9 @@ class TestSweepReliability(unittest.TestCase):
                 f.write(json.dumps(row).encode() + b"\n")
             f.write(b'{"instance_id":1,"raw":')
         self.assertEqual([iid for iid, _ in launcher.completed_rows(path)], [2])
+        (self.run_dir / launcher.CONFIG_FILENAME).unlink()
+        self.assertIn("without sweep_run_config.json", self.launch().stderr)
+        self.assertTrue(path.exists())
 
     def test_numerical_candidates_are_completed_but_never_optimal(self):
         candidate = {"status": "NUMERICAL", "obj_dp": 1.0, "obj_verified": 1.0, "verify_diff": 0.0}
@@ -92,6 +110,7 @@ class TestSweepReliability(unittest.TestCase):
             for iid, bad in enumerate(invalid, 2):
                 print(json.dumps({"instance_id": iid, **record, "raw": {**candidate, **bad}}), file=out)
         self.assertEqual([iid for iid, _ in launcher.completed_rows(path)], [1])
+        self.assertEqual(set(study.load_sweep_records(path)), {1})
 
     def test_error_only_analysis_writes_audit(self):
         db = self.root / "index.db"

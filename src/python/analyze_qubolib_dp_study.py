@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
+import tempfile
 from collections import Counter, defaultdict
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -198,9 +199,16 @@ def load_raw_sweep_records(sweep_input: str) -> list[dict]:
     return raw_loaded
 
 
+def is_complete_record(row):
+    return (not is_worker_error_record(row)
+            and type(row.get("instance_id")) is int
+            and all(is_complete_mode(row[k]) for k in ("raw", "strong", "weak")))
+
+
 def load_sweep_records(sweep_input: str) -> dict[int, dict]:
-    recs, _ = ingest_sweep_records(load_raw_sweep_records(sweep_input))
-    return recs
+    """Keep only validated records for export, before deduplicating retries."""
+    return {row["instance_id"]: row for row in load_raw_sweep_records(sweep_input)
+            if is_complete_record(row)}
 
 
 def main():
@@ -210,7 +218,7 @@ def main():
     ap.add_argument("--census-tsv", default=os.environ.get("QUBOLIB_CENSUS_TSV"), help="Optional census_all_9294.tsv (uses cohort_tsv + index.db if omitted)")
     ap.add_argument("--db-path", default=os.environ.get("QUBOLIB_INDEX_DB"), required=not bool(os.environ.get("QUBOLIB_INDEX_DB")), help="Path to QUBOLib index.db (or set QUBOLIB_INDEX_DB)")
     ap.add_argument("--qplib-open11", default=os.environ.get("QPLIB11_JSONL", str(REPO_ROOT / "results" / "qplib_open11_exact_openmp.jsonl")), help="Path to qplib_open11_exact_openmp.jsonl")
-    ap.add_argument("--out-json", default=str(REPO_ROOT / "results" / "qubolib_dp_study_summary.json"), help="Output path for summary JSON")
+    ap.add_argument("--out-json", default=str(REPO_ROOT / "build" / "qubolib_dp_study_summary.json"), help="Output path for summary JSON")
     args = ap.parse_args()
 
     # Load QUBOLib index.db optimality, best known values, and instance names
@@ -588,8 +596,12 @@ def main():
         "raw_only_examples": raw_only_examples,
         "qplib_open11": qplib_open11,
     }
-    with open(args.out_json, "w", encoding="utf-8") as f:
-        json.dump(summary, f, indent=2)
+    out = Path(args.out_json)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+        staged = Path(tmp) / out.name
+        staged.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        staged.replace(out)
     print(f"\nSaved summary to {args.out_json}")
 
 if __name__ == "__main__":

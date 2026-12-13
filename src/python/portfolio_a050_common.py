@@ -126,13 +126,12 @@ def checked_oa_bounds(oa_lb, infeas_lb, raw_ub, *, digits, known_ub=None):
     """Check the feasible branch against a reconstructed solution and the global bound against any known incumbent."""
     if not math.isfinite(oa_lb) or oa_lb <= -1e29:
         return None, None
-    oa = floor_bound_decimal(oa_lb, digits)
-    if raw_ub is not None and oa > raw_ub:
-        raise ValueError(f"OA lower bound {oa} exceeds reconstructed incumbent {raw_ub}")
-    global_lb = min(oa, floor_bound_decimal(infeas_lb, digits))
+    if raw_ub is not None and oa_lb > raw_ub:
+        raise ValueError(f"OA lower bound {oa_lb} exceeds reconstructed incumbent {raw_ub}")
+    global_lb = min(oa_lb, infeas_lb)
     if known_ub is not None and global_lb > known_ub:
         raise ValueError(f"Global lower bound {global_lb} exceeds known incumbent {known_ub}")
-    return oa, global_lb
+    return floor_bound_decimal(oa_lb, digits), floor_bound_decimal(global_lb, digits)
 
 
 def _parse_exact_int_token(tok: str, label: str) -> int:
@@ -375,6 +374,11 @@ def parse_and_verify_a050_qubo(
     pen_Q_b = 2 * P7 * (np.outer(ac2, ac2) + np.outer(ac3, ac3))
     np.fill_diagonal(pen_Q_b, 0)
     np_off = int(offset) - T * P7 * (C_CASH**2 + B_MAX**2)
+
+    # The closure test distinguishes quarter-unit gaps. Binary64 loses that
+    # resolution at 2**51, including when the penalty offset is subtracted.
+    if max(abs(offset), abs(np_off)) >= 2**51:
+        raise ValueError("ObjectiveOffset exceeds binary64 quarter-unit precision")
 
     M_list: List[np.ndarray] = []
     c_list: List[np.ndarray] = []

@@ -45,6 +45,22 @@ include(joinpath(@__DIR__, "..", "src", "julia", "run_qubolib_dp_worker.jl"))
         end
     end
 
+    @testset "native bound conversion rounds outward" begin
+        partial = IOBuffer("""{"status":"MEM_LIMIT","obj":-9007199254740994,"lb":-9007199254740998,"x":"111"}""")
+        candidate = run_dp_call(IOBuffer(), partial, 3, [-2.0^53, -3.0, -1.0],
+                                Dict{Tuple{Int,Int},Float64}(), 1.0, 2.0^53 + 4, :min, 0, 0, 0, 0, 6.0)
+        @test candidate["obj_dp"] == 0
+        @test candidate["lb_dp"] <= 0
+        for sense in (:min, :max)
+            dir = sense == :min ? 1 : -1
+            reply = IOBuffer("""{"status":"OPTIMAL_TRIVIAL","obj":-1,"lb":-1,"x":"1"}""")
+            r = run_dp_call(IOBuffer(), reply, 1, [-1.0 * dir], Dict{Tuple{Int,Int},Float64}(),
+                            3.0, -dir * 2.0^53, sense, 22, 48, 10, 1000, 6.0)
+            optimum = -3 * (big(2)^53 + 1)
+            @test dir * Exact(r["lb_dp"]) <= optimum <= dir * Exact(r["obj_dp"])
+        end
+    end
+
     @testset "find_exact_int_scale uses exact Rational{BigInt} arithmetic" begin
         # Exact integer coefficients
         r1 = find_exact_int_scale([1.0, -3.0, 0.0], Dict((1, 2) => 4.0))

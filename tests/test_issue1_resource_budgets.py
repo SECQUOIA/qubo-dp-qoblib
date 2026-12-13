@@ -170,6 +170,25 @@ class TestIssue1ResourceBudgets(unittest.TestCase):
         self.assertEqual(res[1]["lb"], opt2)
         self.assertEqual(res[1]["mem_limit_mib"], 128.0)
 
+    def test_oversized_input_streams_bounds_then_accepts_next_problem(self):
+        # Neither the path's per-vertex data nor the clique's edge map fits in 1 MiB.
+        n = 65536
+        path = format_problem_budget(n, [-1] * n, [(i, i + 1, 1) for i in range(n - 1)], mem_mib=1)
+        k = 140
+        clique = format_problem_budget(k, [-0.25] * k, [(i, j, 1.0) for i in range(k)
+                                      for j in range(i + 1, k)], exact_int=0, mem_mib=1)
+        trivial = format_problem_budget(2, [-3, 1], [], mem_mib=1)
+        isolates = format_problem_budget(n, [-1] * n, [], mem_mib=1)
+        sparse, dense, isolated, last = run_solver(path + clique + isolates + trivial)
+        for result, size, lower in ((sparse, n, -n), (dense, k, -0.25 * k), (isolated, n, -n)):
+            self.assertEqual(result["status"], "MEM_LIMIT")
+            self.assertTrue(result["hit_mem_limit"])
+            self.assertEqual(result["x"], "0" * size)
+            self.assertEqual(result["obj"], 0)
+            self.assertEqual(result["lb"], lower)
+        self.assertEqual(last["status"], "OPTIMAL_TRIVIAL")
+        self.assertEqual(last["obj"], -3)
+
     def test_stage2_large_sparse_graph_exceeds_old_nc_cutoffs(self):
         # nc = 4500 exceeds old nc <= 600 (min-fill), nc <= 2500 (Stage 4), and nc <= 4000 (RCM) cutoffs
         n = 4500
@@ -435,6 +454,16 @@ class TestIssue1ResourceBudgets(unittest.TestCase):
         self.assertEqual(res["ve_comps"], 1)
         self.assertLessEqual(res["lb"], -(2**53) - 2)
         self.assertGreaterEqual(res["obj"], -(2**53) - 2)
+
+    def test_partial_primal_rounds_outward_on_isolates_and_ve(self):
+        for coeffs, edges in (([-2**53, -3, -3], []), ([-2**53, -3], [(0, 1, -3)])):
+            n = len(coeffs) + 17
+            lin = coeffs + [0] * 17
+            edges += [(i, j, 1) for i in range(len(coeffs), n) for j in range(i+1, n)]
+            result = run_solver(format_problem_budget(n, lin, edges, exact_int=0, mem_mib=1, time_s=5))[0]
+            self.assertEqual(result["status"], "MEM_LIMIT")
+            self.assertLessEqual(result["lb"], -(2**53) - 6)
+            self.assertGreaterEqual(result["obj"], eval_qubo(n, lin, edges, list(map(int, result["x"]))))
 
     def test_float64_tiny_negative_bound_not_truncated_to_zero(self):
         """Regression for Round-1 F4: -1e-16 lower bound must serialize with defaultfloat precision (<= -1e-16)."""

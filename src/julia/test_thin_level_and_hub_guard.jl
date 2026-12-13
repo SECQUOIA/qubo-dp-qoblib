@@ -314,7 +314,7 @@ function main(args::Vector{String} = ARGS)
     h5_path = length(args) >= 1 ? args[1] : get(ENV, "QUBOLIB_H5_PATH", "")
     isempty(h5_path) && error("Provide QUBOLib archive.h5 as ARGS[1] or via ENV[\"QUBOLIB_H5_PATH\"]")
     dp_bin = length(args) >= 2 ? args[2] : get(ENV, "QUBO_DP_BIN", joinpath(REPO_ROOT, "build", "qubo_dp_unified"))
-    out_json = length(args) >= 3 ? args[3] : get(ENV, "OUT_JSON", joinpath(REPO_ROOT, "results", "thin_level_hub_guard_results.json"))
+    out_json = length(args) >= 3 ? args[3] : get(ENV, "OUT_JSON", joinpath(REPO_ROOT, "build", "thin_level_hub_guard_results.json"))
     isfile(dp_bin) || error("Missing DP binary $dp_bin. Build it first with `make build/qubo_dp_unified`.")
 
     # Warm up
@@ -365,7 +365,11 @@ function main(args::Vector{String} = ARGS)
 
     println(proc, "QUIT"); flush(proc); close(proc)
     mkpath(dirname(abspath(out_json)))
-    open(out_json, "w") do f; JSON.print(f, results, 2); end
+    mktemp(dirname(abspath(out_json))) do path, io
+        JSON.print(io, results, 2)
+        close(io)
+        Base.Filesystem.rename(path, out_json)
+    end
 
     # Print crisp comparison summary
     for (group_name, idset) in (("QPLIB (23)", Set(5808:5830)), ("MINLPLib (29)", Set(6264:6292)), ("Other raw-only (3)", Set([8928, 9230, 9242])))

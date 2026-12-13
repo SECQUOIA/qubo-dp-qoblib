@@ -204,6 +204,17 @@ function find_exact_int_scale(
     return (exact_int = false, approx_decimal_rounded = false, scale = Int64(1))
 end
 
+# The solver always minimizes. Its lower bound becomes an upper bound
+# for a native maximization problem, including when scale is negative.
+function outward_float(value::Exact, upper::Bool)
+    v = Float64(value)
+    isfinite(v) || error("Objective outside Float64 range")
+    if upper
+        return Exact(v) < value ? nextfloat(v) : v
+    end
+    return Exact(v) > value ? prevfloat(v) : v
+end
+
 function mark_precision!(result, residual_exact)
     result["residual_exact"] = residual_exact
     if !residual_exact || result["status"] == "NUMERICAL" || startswith(result["status"], "VERIFY_FAILED")
@@ -236,7 +247,7 @@ function run_dp_call(
     sgn = (sense == :min ? 1 : -1)
     dir = (sgn * scale >= 0.0 ? 1 : -1)
     if scale == 0.0 || n == 0
-        val = scale * offset
+        val = Exact(scale) * Exact(offset)
         return mark_precision!(Dict{String, Any}(
             "status" => (n == 0 ? "OPTIMAL_EMPTY" : "OPTIMAL_TRIVIAL"),
             "n" => n, "m" => 0, "n_comp" => 0, "n_iso" => n, "max_comp_n" => 0,
@@ -248,7 +259,7 @@ function run_dp_call(
             "used_disk_ckpt" => false, "used_wide_key" => false,
             "time_limit_s" => time_limit_s,
             "approx_decimal_rounded" => false,
-            "obj_dp" => val, "lb_dp" => val, "x_res" => zeros(Int, n),
+            "obj_dp" => outward_float(val, sense == :min), "lb_dp" => outward_float(val, sense == :max), "x_res" => zeros(Int, n),
         ), residual_exact)
     end
 
@@ -319,13 +330,22 @@ function run_dp_call(
     startswith(res["status"], "ERROR") && error("C++ DP worker returned $(res["status"])")
 
     # Convert back to original (scale, offset, sense) objective units
-    res["lb_dp"] = res["lb"] === nothing ? nothing : scale * (offset + dir * (Float64(res["lb"]) / S))
+    native_value(y) = Exact(scale) * (Exact(offset) + dir * Exact(y) / S)
+    res["lb_dp"] = res["lb"] === nothing ? nothing : outward_float(native_value(res["lb"]), sense == :max)
     if res["obj"] !== nothing
-        h_obj = Float64(res["obj"]) / S
-        res["obj_dp"] = scale * (offset + dir * h_obj)
         xstr = String(res["x"])
         length(xstr) == n && all(c -> c == '0' || c == '1', xstr) || error("Invalid C++ witness")
         res["x_res"] = Int[xstr[i] == '1' ? 1 : 0 for i in 1:n]
+        # A partial binary64 primal is rounded outward. Cancellation against
+        # the offset can amplify that rounding in native objective units.
+        value = if !send_as_int && !startswith(res["status"], "OPTIMAL")
+            model = (; n, domain=:bool, L_exact=L_src, Q_exact=Q_src,
+                     scale_exact=Exact(scale), offset_exact=Exact(offset))
+            eval_native_exact(model, res["x_res"])
+        else
+            native_value(res["obj"])
+        end
+        res["obj_dp"] = outward_float(value, sense == :min)
     else
         res["obj_dp"] = nothing
         res["x_res"] = nothing
@@ -340,7 +360,8 @@ end
 function build_empty_residual_record(native, prep, x_orig::Vector{Int}, save_witness::Bool; time_limit_s::Float64 = 0.0)
     v_exact = eval_native_exact(native, x_orig)
     obj_dp_exact = Exact(prep.scale) * Exact(prep.offset)
-    obj_dp_f = Float64(prep.scale * prep.offset)
+    minimize = get(native, :sense, :min) == :min
+    obj_dp_f = outward_float(obj_dp_exact, minimize)
     v_diff_f = abs(Float64(v_exact) - obj_dp_f)
     v_diff_exact_rat = abs(v_exact - obj_dp_exact)
     v_diff_exact = Float64(v_diff_exact_rat)
@@ -363,7 +384,7 @@ function build_empty_residual_record(native, prep, x_orig::Vector{Int}, save_wit
         "exact_int" => (verified_ok && prep.residual_exact),
         "approx_decimal_rounded" => false,
         "prep_s" => prep.t_prep, "total_s" => prep.t_prep,
-        "obj_dp" => obj_dp_f, "lb_dp" => obj_dp_f,
+        "obj_dp" => obj_dp_f, "lb_dp" => outward_float(obj_dp_exact, !minimize),
         "obj_verified" => Float64(v_exact),
         "obj_verified_str" => string(v_exact),
         "verify_diff" => v_diff_f,
