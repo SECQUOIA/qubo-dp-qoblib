@@ -434,6 +434,10 @@ class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
         manifest = json.loads(path.read_text())
         self.assertEqual(len(gen.validate_archived_portfolio(manifest)), 64)
         new = next(r for r in manifest["portfolio_a050"] if r["newly_closed"])
+        replacement = dict(new, raw_cert_lb=new["best_obj"] - 0.25, bound_is_floored=True)
+        fresh = [replacement if row is new else row for row in manifest["portfolio_a050"]]
+        with self.assertRaisesRegex(ValueError, "differ from the archived submission"):
+            gen.validate_archived_portfolio(dict(manifest, portfolio_a050=fresh))
         new["proved_optimal"] = False
         with self.assertRaisesRegex(ValueError, "cohort"):
             gen.validate_archived_portfolio(manifest)

@@ -11,6 +11,7 @@ import argparse
 import csv
 from contextlib import contextmanager
 from decimal import Decimal, ROUND_FLOOR
+import hashlib
 import json
 import lzma
 import math
@@ -39,6 +40,8 @@ DEFAULT_DATE = "2026-12-11"
 DEFAULT_REFERENCE = "https://github.com/SECQUOIA/qubo-dp-qoblib"
 DEFAULT_PORTFOLIO_DIR = "20261211_TwinDP_SpectralOA_BernalGusev"
 DEFAULT_MIS_DIR = "20261211_BitsetDP_BernalGusev"
+# The submission describes specific historical runtimes, bounds and solver versions.
+ARCHIVED_PORTFOLIO_SHA256 = "31d43a15b14d86b362ae69673aaf7e7cbb85721432cbe9769d06ba08535d2292"
 HW_SPEC = "Intel(R) Xeon(R) w5-2565X (18 cores, 36 threads), 39 GiB RAM, Ubuntu Linux x86_64"
 
 _SAFE_SUB_NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]*\Z")
@@ -371,6 +374,9 @@ def validate_archived_portfolio(manifest):
             raise ValueError(f"Open incumbent for {name} contradicts archived primal gap disclosure")
     if counts != {"easy": 16, "new": 8, "open": 40}:
         raise ValueError(f"Expected 16 easy, 8 newly closed and 40 open a050 instances, got {counts}")
+    records = json.dumps([a010, a050], sort_keys=True).encode()
+    if hashlib.sha256(records).hexdigest() != ARCHIVED_PORTFOLIO_SHA256:
+        raise ValueError("Portfolio records differ from the archived submission. Use its original manifest.")
     return bounds
 
 
