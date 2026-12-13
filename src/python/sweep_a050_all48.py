@@ -28,8 +28,7 @@ from portfolio_a050_common import (  # noqa: E402
 )
 
 QOBLIB = os.environ.get("QOBLIB_DIR", "")
-SCR = os.environ.get("RESULTS_DIR", str(REPO_ROOT / "results"))
-OUT_DIR = os.environ.get("QOBLIB_OUT_DIR", SCR)
+OUT_DIR = os.environ.get("QOBLIB_OUT_DIR", str(REPO_ROOT / "build"))
 
 
 def resolve_portfolio_qs_path(qoblib_root: str, rel: str) -> str:
@@ -408,7 +407,7 @@ def solve_one(args):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Parallel Spectral-Shift OA-MILP sweep on all 48 open 06-portfolio a050 instances.")
     ap.add_argument("--qoblib-dir", default=os.environ.get("QOBLIB_DIR"), required=not bool(os.environ.get("QOBLIB_DIR")), help="Path to local QOBLIB checkout")
-    ap.add_argument("--out-json", default=str(REPO_ROOT / "results" / "a050_all48_exact_oa.json"), help="Output JSON path")
+    ap.add_argument("--out-json", default=os.path.join(OUT_DIR, "a050_all48_exact_oa.json"), help="Output JSON path (default: %(default)s)")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--threads", type=int, default=4)
     cli_args = ap.parse_args()

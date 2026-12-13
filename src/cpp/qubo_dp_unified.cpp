@@ -687,11 +687,33 @@ struct ElimPlan {
     uint64_t total_entries = 0;
     vector<int> order;
     bool aborted = false;
+    bool hit_mem_limit = false;
 };
 
-static ElimPlan compute_elim_order(int n, const vector<vector<int>>& adj, bool use_minfill, int width_abort = 60, double max_sec = 2.0) {
+static ElimPlan compute_elim_order(int n, const vector<vector<int>>& adj, bool use_minfill,
+                                   int width_abort, double max_sec, uint64_t mem_budget_bytes) {
     Timer et;
     ElimPlan plan;
+    // The heap is rebuilt after 4*n stale entries and a step inserts at most
+    // n more. Include both orders, scores, marks, touched IDs and row overhead.
+    using PQItem = tuple<int, int, int>;
+    const uint64_t heap_cap = 5ULL * n;
+    uint64_t used = heap_cap * sizeof(PQItem) +
+        (uint64_t)n * (sizeof(vector<int>) + 5 * sizeof(int) + 3 * sizeof(char) + 24);
+    for (const auto& row : adj) used += row.size() * sizeof(int);
+    if (used > mem_budget_bytes) {
+        plan.aborted = plan.hit_mem_limit = true;
+        return plan;
+    }
+    auto grow_row = [&](vector<int>& row) {
+        if (row.size() < row.capacity()) return true;
+        const size_t capacity = min<size_t>(n, max<size_t>(1, 2 * row.capacity()));
+        // Both buffers exist during reallocation.
+        if (used + capacity * sizeof(int) > mem_budget_bytes) return false;
+        used += (capacity - row.capacity()) * sizeof(int);
+        row.reserve(capacity);
+        return true;
+    };
     plan.order.reserve(n);
     vector<vector<int>> g = adj;
     for (auto& nb : g) {
@@ -723,18 +745,18 @@ static ElimPlan compute_elim_order(int n, const vector<vector<int>>& adj, bool u
 
     vector<int> fill_val(n, 0);
     vector<char> dirty(n, 0);
-    using PQItem = tuple<int, int, int>;
-    priority_queue<PQItem, vector<PQItem>, greater<PQItem>> pq;
-
+    vector<PQItem> heap;
+    heap.reserve(heap_cap);
     if (!use_minfill) {
-        for (int i = 0; i < n; ++i) pq.emplace((int)g[i].size(), i, i);
+        for (int i = 0; i < n; ++i) heap.emplace_back((int)g[i].size(), i, i);
     } else {
         for (int i = 0; i < n; ++i) {
             if ((i & 63) == 0 && et.elapsed() > max_sec) return abort_order();
             fill_val[i] = ((int)g[i].size() <= width_abort + 4) ? count_fill(i) : 1000000000;
-            pq.emplace(fill_val[i], (int)g[i].size(), i);
+            heap.emplace_back(fill_val[i], (int)g[i].size(), i);
         }
     }
+    priority_queue<PQItem, vector<PQItem>, greater<PQItem>> pq(greater<PQItem>{}, std::move(heap));
 
     int rem = n;
     int steps = 0;
@@ -742,7 +764,7 @@ static ElimPlan compute_elim_order(int n, const vector<vector<int>>& adj, bool u
         if ((++steps & 63) == 0 && et.elapsed() > max_sec) return abort_order();
         // Bound stale priority entries even when a large neighborhood changes repeatedly.
         if (pq.size() > 4ULL * n) {
-            pq = {};
+            while (!pq.empty()) pq.pop();
             for (int i = 0; i < n; ++i) if (alive[i]) {
                 if (use_minfill) pq.emplace(fill_val[i], (int)g[i].size(), i);
                 else pq.emplace((int)g[i].size(), i, i);
@@ -794,14 +816,20 @@ static ElimPlan compute_elim_order(int n, const vector<vector<int>>& adj, bool u
                 auto& na = g[a];
                 auto it = lower_bound(na.begin(), na.end(), b);
                 if (it == na.end() || *it != b) {
-                    na.insert(it, b);
                     auto& nb_vec = g[b];
+                    auto offset = it - na.begin();
+                    if (!grow_row(na) || !grow_row(nb_vec)) {
+                        plan.hit_mem_limit = true;
+                        return abort_order();
+                    }
+                    na.insert(na.begin() + offset, b);
                     auto it2 = lower_bound(nb_vec.begin(), nb_vec.end(), a);
                     nb_vec.insert(it2, a);
                     filled[i] = filled[j] = 1;
                 }
             }
         }
+        used -= nb.capacity() * sizeof(int);
         if (!use_minfill) {
             for (int u : nb) pq.emplace((int)g[u].size(), u, u);
         } else {
@@ -2108,9 +2136,13 @@ static void run_forward_pruned_impl(
     };
 
     // Preflight keep_map + inc_bit storage against mem_budget_bytes
-    uint64_t km_entries = 0;
-    for (int s = 0; s < n; ++s) km_entries += (uint64_t)active_at[s].size();
-    uint64_t km_bytes = km_entries * sizeof(pair<int, int>) + (uint64_t)n * 64ULL;
+    struct TraceLink { int32_t parent; uint8_t bit; };
+    uint64_t km_bytes = (uint64_t)n * (sizeof(vector<pair<int, i64>>) + sizeof(vector<pair<int, int>>)
+        + sizeof(vector<TraceLink>) + sizeof(int) + 72); // three allocations per stage
+    for (int s = 0; s < n; ++s) {
+        km_bytes += active_at[s].size() * sizeof(pair<int, int>);
+        km_bytes += incoming[s].size() * sizeof(pair<int, i64>);
+    }
     if (km_bytes >= mem_budget_bytes) {
         res.hit_mem_limit = true;
         res.ub = best_ub;
@@ -2125,6 +2157,7 @@ static void run_forward_pruned_impl(
     vector<vector<pair<int, i64>>> inc_bit(n);
     vector<vector<pair<int, int>>> keep_map(n);
     vector<int> s_new_bit(n, -1);
+    const vector<int> empty_frontier;
     for (int s = 0; s < n; ++s) {
         if ((s & 255) == 0 && timer.elapsed() > time_limit_s) {
             res.hit_time_limit = true;
@@ -2135,8 +2168,10 @@ static void run_forward_pruned_impl(
             for (int p = 0; p < n; ++p) res.best_x[order[p]] = best_xp[p];
             return;
         }
-        const auto& prev_f = (s > 0) ? active_at[s - 1] : vector<int>{};
+        const auto& prev_f = (s > 0) ? active_at[s - 1] : empty_frontier;
         const auto& cur_f = active_at[s];
+        inc_bit[s].reserve(incoming[s].size());
+        keep_map[s].reserve(cur_f.size());
         for (const auto& [u, w] : incoming[s]) {
             int ob = (int)(lower_bound(prev_f.begin(), prev_f.end(), u) - prev_f.begin());
             inc_bit[s].emplace_back(ob, w);
@@ -2150,8 +2185,6 @@ static void run_forward_pruned_impl(
             }
         }
     }
-
-    struct TraceLink { int32_t parent; uint8_t bit; };
 
     // Memory-bounded beam warm-start using compact per-layer parent links (NOT O(n) bit vectors per node!)
     const int BEAM = 256;
@@ -2248,7 +2281,8 @@ static void run_forward_pruned_impl(
 
     for (int s = 0; s < n; ++s) {
         if (timer.elapsed() > time_limit_s) { capped = true; res.hit_time_limit = true; break; }
-        uint64_t cur_layer_bytes = (uint64_t)cur_layer.size() * (sizeof(StateRec) + key_extra_bytes((Key*)nullptr, key_nwords));
+        uint64_t cur_layer_bytes = cur_layer.capacity() * sizeof(StateRec)
+            + cur_layer.size() * key_extra_bytes((Key*)nullptr, key_nwords);
         if (cum_tb_bytes + cur_layer_bytes >= rem_fwd_mem) {
             capped = true;
             res.hit_mem_limit = true;
@@ -2267,7 +2301,7 @@ static void run_forward_pruned_impl(
             res.hit_mem_limit = true;
             break;
         }
-        size_t reserve_sz = min<size_t>(cur_layer.size() * 2 + 16, (size_t)min<uint64_t>(stage_state_cap + 16, 1000000ULL));
+        size_t reserve_sz = min<size_t>(cur_layer.size() * 2, stage_state_cap);
 
         unordered_map<Key, int, KeyHash> next_idx;
         next_idx.reserve(reserve_sz);
@@ -2797,8 +2831,9 @@ static PrunedDPResult run_wmb_pruned_frontier_dp(
 
 static void print_usage(const char* prog) {
     cerr << "Usage: " << prog << " [OPTIONS]\n"
-         << "  --mem-limit-mib <MiB>   Per-worker RAM budget (default: 60% of available host/cgroup RAM / workers)\n"
-         << "  --time-limit-s <sec>    Default per-problem time limit in seconds (default: 6.0)\n"
+         << "  --mem-limit-mib <MiB>   Estimated input and solver storage per worker (excludes runtime and allocator overhead)\n"
+         << "                          Default: 60% of available host/cgroup RAM / workers\n"
+         << "  --time-limit-s <sec>    Cooperative per-problem deadline in seconds (default: 6.0)\n"
          << "  --workers <N>           Concurrent worker count for auto RAM division (default: 1)\n"
          << "  --threads <N>           OpenMP threads for Stage 3b dense frontier DP (default: 1)\n"
          << "  --ckpt-dir <dir>        Directory for Stage 3b disk-checkpointed traceback (default: $TMPDIR or /tmp)\n"
@@ -2976,8 +3011,17 @@ int main(int argc, char** argv) {
             cfg, prob_mem_mib, stdin_ve_w, stdin_pruned_fw, stdin_wmb_wb, stdin_max_states, stdin_time_s
         );
 
-        vector<i64> lin_i(n, 0);
-        vector<double> lin_d(n, 0.0);
+        // The merge map, edge list and adjacency coexist while loading. When the
+        // declared graph cannot fit, validate and bound the stream without storing
+        // it. The persistent worker must consume it before reading another header.
+        const uint64_t input_bytes = (uint64_t)n * (is_exact_int ? 80 : 128)
+            + (uint64_t)m * (is_exact_int ? 112 : 144);
+        const bool stream_only = m > 0 && input_bytes > B.mem_bytes;
+        const int loaded_n = stream_only ? 0 : n;
+        i128 input_lb_i = 0;
+        double input_lb_d = 0.0;
+        vector<i64> lin_i(is_exact_int ? loaded_n : 0);
+        vector<double> lin_d(is_exact_int ? 0 : loaded_n);
         vector<vector<double>> vertex_terms;
         bool inexact_merge = false;
         bool input_error = false;
@@ -2989,35 +3033,38 @@ int main(int argc, char** argv) {
                     cerr << "ERROR: Unexpected EOF reading linear term " << i << "\n";
                     return 1;
                 }
-                if (!parse_strict_i64(wtok, lin_i[i])) {
-                    input_error = true;
-                }
+                i64 w = 0;
+                if (!parse_strict_i64(wtok, w)) input_error = true;
+                else if (stream_only) input_lb_i += min<i64>(0, w);
+                else lin_i[i] = w;
             }
         } else {
-            vertex_terms.resize(n);
+            vertex_terms.resize(loaded_n);
             for (int i = 0; i < n; ++i) {
                 string wtok;
                 if (!(cin >> wtok)) {
                     cerr << "ERROR: Unexpected EOF reading linear term " << i << "\n";
                     return 1;
                 }
-                if (!parse_strict_double_any(wtok, lin_d[i])) {
+                double w = 0;
+                if (!parse_strict_double_any(wtok, w)) {
                     input_error = true;
-                } else if (!isfinite(lin_d[i])) {
+                } else if (!isfinite(w)) {
                     float_overflow = true;
-                } else if (lin_d[i] != 0.0) {
-                    vertex_terms[i].push_back(lin_d[i]);
+                } else if (stream_only) {
+                    if (w < 0) input_lb_d = add_down_f64(input_lb_d, w);
+                } else if (w != 0.0) {
+                    vertex_terms[i].push_back(w);
                 }
             }
         }
 
         vector<tuple<int, int, i64>> edges_i;
         vector<tuple<int, int, double>> edges_d;
-        vector<vector<int>> adj(n);
+        vector<vector<int>> adj(loaded_n);
         bool int_overflow = false;
         if (is_exact_int) {
-            vector<i128> lin128(n);
-            for (int i = 0; i < n; ++i) lin128[i] = lin_i[i];
+            vector<i128> lin128(lin_i.begin(), lin_i.end());
             map<pair<int, int>, i128> merged_i;
             for (int k = 0; k < m; ++k) {
                 string utok, vtok, wtok;
@@ -3033,6 +3080,7 @@ int main(int argc, char** argv) {
                     continue;
                 }
                 if (input_error || w == 0) continue;
+                if (stream_only) { input_lb_i += min<i64>(0, w); continue; }
                 if (u == v) {
                     lin128[u] += w;
                     continue;
@@ -3051,7 +3099,7 @@ int main(int argc, char** argv) {
             }
             constexpr i128 SAFE_LIM = (i128)numeric_limits<i64>::max() / 3;
             i128 total_abs = 0;
-            for (int i = 0; i < n; ++i) {
+            for (int i = 0; i < loaded_n; ++i) {
                 i128 a = (lin128[i] < 0) ? -lin128[i] : lin128[i];
                 if (a > SAFE_LIM) int_overflow = true;
                 total_abs += a;
@@ -3098,6 +3146,10 @@ int main(int argc, char** argv) {
                     continue;
                 }
                 if (input_error || float_overflow || w == 0.0) continue;
+                if (stream_only) {
+                    if (w < 0) input_lb_d = add_down_f64(input_lb_d, w);
+                    continue;
+                }
                 if (u == v) {
                     vertex_terms[u].push_back(w);
                     continue;
@@ -3115,7 +3167,8 @@ int main(int argc, char** argv) {
                 continue;
             }
             long double total_abs_d = 0.0L;
-            for (int i = 0; i < n && !float_overflow; ++i) {
+            if (!isfinite(input_lb_d)) float_overflow = true;
+            for (int i = 0; i < loaded_n && !float_overflow; ++i) {
                 if (!vertex_terms[i].empty()) {
                     bool ex = true, ov = false;
                     lin_d[i] = exact_expand_sum(vertex_terms[i], ex, ov);
@@ -3160,6 +3213,30 @@ int main(int argc, char** argv) {
                      << ",\"obj\":null,\"lb\":null,\"x\":null}\n" << flush;
                 continue;
             }
+        }
+
+        if (stream_only) {
+            // The sum of negative terms bounds the original objective even
+            // with parallel edges or self-loops. All zeros is always feasible.
+            cout << "{\"status\":\"MEM_LIMIT\",\"n\":" << n << ",\"m\":" << m
+                 << ",\"n_comp\":0,\"n_iso\":0,\"max_comp_n\":0,"
+                 << "\"dg\":0,\"md_w\":0,\"mf_w\":0,\"fw\":0,\"is_thin\":false,\"any_thin\":false,\"zero_field\":false,"
+                 << "\"hub_fixed\":0,\"ve_comps\":0,\"dense_comps\":0,\"pruned_comps\":0,\"bound_comps\":0,\"skip_comps\":0,"
+                 << "\"peak_states\":0,\"scatter_steps\":0,\"parallel_gather_steps\":0,\"dp_s\":0,\"wmb_s\":0"
+                 << ",\"exact_int\":" << (is_exact_int ? "true" : "false")
+                 << ",\"mem_limit_mib\":" << B.mem_limit_mib << ",\"mem_source\":\"" << B.mem_source << "\""
+                 << ",\"time_limit_s\":" << B.time_limit_s
+                 << ",\"derived_ve_max_w\":" << B.ve_max_w
+                 << ",\"derived_dense_max_eff_w\":" << B.dense_max_eff_w
+                 << ",\"derived_wmb_wb\":" << B.wmb_wb << ",\"derived_max_states\":" << B.max_states
+                 << ",\"hit_mem_limit\":true,\"hit_time_limit\":false,\"used_disk_ckpt\":false,\"used_wide_key\":false"
+                 << ",\"obj\":0,\"lb\":";
+            if (is_exact_int) cout << i128_to_string(input_lb_i);
+            else cout << defaultfloat << setprecision(17) << input_lb_d;
+            cout << ",\"x\":\"";
+            for (int i = 0; i < n; ++i) cout << '0';
+            cout << "\"}\n" << flush;
+            continue;
         }
 
         Timer total_timer;
@@ -3436,12 +3513,12 @@ int main(int argc, char** argv) {
                     mf_plan.width = dg;
                 } else if (dg <= B.dg_skip) {
                     double md_cap = min(B.ord_md_time_s, rem_for_ord * 0.45);
-                    auto md_plan = compute_elim_order(nc, cadj, false, B.width_abort, md_cap);
+                    auto md_plan = compute_elim_order(nc, cadj, false, B.width_abort, md_cap, B.stage_mem_bytes);
                     md_w = md_plan.aborted ? max(md_plan.width, B.width_abort + 1) : md_plan.width;
                     double rem_after_md = max(0.0, B.time_limit_s - total_timer.elapsed());
-                    if (rem_after_md > 0.0 && (!md_plan.aborted || md_plan.width <= B.width_abort)) {
+                    if (rem_after_md > 0.0 && !md_plan.hit_mem_limit && md_plan.width <= B.width_abort) {
                         double mf_cap = min(B.ord_mf_time_s, rem_after_md * 0.55);
-                        mf_plan = compute_elim_order(nc, cadj, true, B.width_abort, mf_cap);
+                        mf_plan = compute_elim_order(nc, cadj, true, B.width_abort, mf_cap, B.stage_mem_bytes);
                         mf_w = mf_plan.aborted ? max(mf_plan.width, B.width_abort + 1) : mf_plan.width;
                         if (mf_plan.aborted && !md_plan.aborted) {
                             mf_plan = std::move(md_plan);
@@ -3452,7 +3529,7 @@ int main(int argc, char** argv) {
                         mf_w = md_w;
                     }
                     if (mf_plan.aborted) {
-                        if (mf_plan.width > B.width_abort) ord_hit_mem_cutoff = true;
+                        if (mf_plan.hit_mem_limit || mf_plan.width > B.width_abort) ord_hit_mem_cutoff = true;
                         else ord_hit_time = true;
                     }
                 } else {
@@ -3669,9 +3746,19 @@ int main(int argc, char** argv) {
         if (!is_exact_int && !all_optimal) {
             // Rounding a completed VE objective downward cannot undo roundoff
             // inside VE. Bound every component from its input coefficients.
-            total_lb_d = 0.0;
-            for (double w : lin_d) if (w < 0.0) total_lb_d = add_down_f64(total_lb_d, w);
-            for (const auto& [u, v, w] : edges_d) if (w < 0.0) total_lb_d = add_down_f64(total_lb_d, w);
+            // Re-evaluate the returned assignment too. Negating a downward
+            // sum rounds the minimization upper bound toward +infinity.
+            total_obj_d = total_lb_d = 0.0;
+            auto accumulate_bounds = [&](double w, bool selected) {
+                if (w < 0.0) total_lb_d = add_down_f64(total_lb_d, w);
+                if (selected) total_obj_d = -add_down_f64(-total_obj_d, -w);
+            };
+            for (int i = 0; i < n; ++i) accumulate_bounds(lin_d[i], x_sol[i]);
+            for (const auto& [u, v, w] : edges_d) accumulate_bounds(w, x_sol[u] && x_sol[v]);
+            if (total_obj_d > 0.0) {
+                fill(x_sol.begin(), x_sol.end(), 0);
+                total_obj_d = 0.0;
+            }
         }
 
         double dp_s = total_timer.elapsed();
