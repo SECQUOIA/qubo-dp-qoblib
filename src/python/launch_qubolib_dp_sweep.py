@@ -20,6 +20,27 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from pathlib import Path
+
+from analyze_qubolib_dp_study import is_complete_mode, is_worker_error_record
+
+
+def completed_rows(path: Path):
+    """Yield validated IDs and original JSON bytes, skipping interrupted writes."""
+    if not path.is_file():
+        return
+    with path.open("rb") as f:
+        for line in f:
+            try:
+                row = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if is_worker_error_record(row) or type(row.get("instance_id")) is not int:
+                continue
+            if not all(is_complete_mode(row[k]) for k in ("raw", "strong", "weak")):
+                continue
+            yield row["instance_id"], line.rstrip()
+
 
 SCRATCH = "/home/bernalde/.gemini/antigravity/brain/d0e3815c-3791-4c5f-8bb4-654ab12b2349/scratch"
 CENSUS_TSV = "/home/bernalde/repos/qubo-preprocessing-benchmarks/paper/data/followup_census_20261104/frozen_inputs/census_all_9294.tsv"
@@ -55,18 +76,8 @@ lock_fd.flush()
 preserved_path = os.path.join(RUN_DIR, "preserved_completed.jsonl")
 preserved = {}
 for p in sorted(glob.glob(os.path.join(RUN_DIR, "*.jsonl"))):
-    with open(p, "r") as f:
-        for line in f:
-            s = line.strip()
-            if not s:
-                continue
-            try:
-                obj = json.loads(s)
-                iid = int(obj["instance_id"])
-                if iid not in preserved and "raw" in obj and "strong" in obj and "weak" in obj:
-                    preserved[iid] = s
-            except Exception:
-                pass
+    for iid, line in completed_rows(Path(p)):
+        preserved[iid] = line.decode()
 
 # Rewrite preserved_completed.jsonl cleanly and remove old shard files
 tmp_pres = preserved_path + ".tmp"
@@ -182,6 +193,8 @@ env["OPENBLAS_NUM_THREADS"] = "1"
 env["OMP_NUM_THREADS"] = "1"
 env["MKL_NUM_THREADS"] = "1"
 env["JULIA_NUM_THREADS"] = "1"
+env["QUBO_DP_WORKERS"] = str(NUM_SHARDS)
+env["QUBO_DP_THREADS"] = "1"
 
 t0 = time.time()
 for s in range(NUM_SHARDS):
@@ -259,10 +272,11 @@ total_new = 0
 for s, p, logf, out_path, cnt, _ in active_procs:
     rc = p.wait()
     logf.close()
-    n_done = sum(1 for _ in open(out_path)) if os.path.exists(out_path) else 0
+    completed = {iid for iid, _ in completed_rows(Path(out_path))}
+    n_done = len(completed.intersection(shards[s]))
     total_new += n_done
     print(f"Shard {s:02d} exited rc={rc} ({n_done}/{cnt} done) at t={time.time()-t0:.1f}s", flush=True)
-    if rc != 0 or n_done != cnt:
+    if rc != 0 or completed != set(shards[s]):
         failed.append((s, rc, n_done, cnt))
 
 print(

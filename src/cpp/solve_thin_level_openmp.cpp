@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -560,6 +561,13 @@ static int solve_with_type(
     return verified ? 0 : 4;
 }
 
+template<class Integer>
+static bool read_integer(istream& in, Integer& value) {
+    if (!(in >> value)) return false;
+    const int next = in.peek();
+    return next == EOF || isspace(next);
+}
+
 int main(int argc, char** argv) {
     if (argc < 4) {
         cerr << "Usage: " << argv[0] << " <input_file> <num_threads> <ckpt_dir>\n";
@@ -580,15 +588,15 @@ int main(int argc, char** argv) {
         return 1;
     }
     int n = 0, m = 0;
-    if (!(fin >> n >> m) || n <= 0 || m < 0) {
+    if (!read_integer(fin, n) || !read_integer(fin, m) || n <= 0 || m < 0) {
         cerr << "ERROR: Invalid header (n=" << n << ", m=" << m << ")\n";
         return 1;
     }
     vector<i128> lin128(n, 0);
     for (int i = 0; i < n; ++i) {
         i64 lv = 0;
-        if (!(fin >> lv)) {
-            cerr << "ERROR: Unexpected EOF reading linear term " << i << "\n";
+        if (!read_integer(fin, lv)) {
+            cerr << "ERROR: Invalid or missing linear term " << i << "\n";
             return 1;
         }
         lin128[i] = lv;
@@ -596,8 +604,8 @@ int main(int argc, char** argv) {
     map<pair<int, int>, i128> edge_map;
     for (int k = 0; k < m; ++k) {
         int u, v; i64 w;
-        if (!(fin >> u >> v >> w)) {
-            cerr << "ERROR: Unexpected EOF reading edge " << k << "\n";
+        if (!read_integer(fin, u) || !read_integer(fin, v) || !read_integer(fin, w)) {
+            cerr << "ERROR: Invalid or missing edge " << k << "\n";
             return 1;
         }
         if (u < 0 || u >= n || v < 0 || v >= n) {
@@ -611,6 +619,11 @@ int main(int argc, char** argv) {
         }
         if (u > v) swap(u, v);
         edge_map[{u, v}] += w;
+    }
+
+    if (!(fin >> ws).eof()) {
+        cerr << "ERROR: Unexpected data after last entry\n";
+        return 1;
     }
 
     vector<i64> lin(n, 0);
