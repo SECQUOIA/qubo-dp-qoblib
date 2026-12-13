@@ -20,6 +20,26 @@ function exact_float(x::Real)
     return v
 end
 
+# Keep rational coefficients for objective verification and integer scaling.
+# The Float64 preprocessing copy may round a sum of native or spin terms.
+function model_tuple(linear, quad, scale, offset, sense, domain)
+    input_exact = true
+    function to_float(q)
+        v = Float64(q)
+        isfinite(v) || error("Non-finite model coefficient: $q")
+        input_exact &= Exact(v) == q
+        return v
+    end
+    L = Float64[to_float(q) for q in linear]
+    Q = Dict{Tuple{Int, Int}, Float64}(p => to_float(q) for (p, q) in quad if q != 0)
+    offset_f = to_float(offset)
+    return (
+        n = length(linear), L = L, Q = Q, scale = scale, offset = offset_f,
+        L_exact = linear, Q_exact = quad, scale_exact = Exact(scale), offset_exact = offset,
+        sense = sense, domain = domain, input_exact = input_exact,
+    )
+end
+
 function read_native_tuple(h5::HDF5.File, instance_id::Int)
     fg = h5["instances/$(instance_id)/model/form"]
     n = Int(read(fg["dimension"]))
@@ -51,29 +71,11 @@ function read_native_tuple(h5::HDF5.File, instance_id::Int)
             quad[pair] = get(quad, pair, Exact(0)) + q
         end
     end
-    quad_f = Dict{Tuple{Int, Int}, Float64}()
-    for (pair, q) in quad
-        q == 0 && continue
-        quad_f[pair] = exact_float(q)
-    end
-    return (
-        n = n,
-        L = Float64[exact_float(q) for q in linear],
-        Q = quad_f,
-        L_exact = linear,
-        Q_exact = quad,
-        scale = scale,
-        scale_exact = Exact(scale),
-        offset = exact_float(offset),
-        offset_exact = offset,
-        sense = sense,
-        domain = domain,
-    )
+    return model_tuple(linear, quad, scale, offset, sense, domain)
 end
 
 function exact_bool_tuple(raw)
     raw.domain == :bool && return raw
-    n = raw.n
     linear = Exact[2 * q for q in raw.L_exact]
     offset = raw.offset_exact - sum(raw.L_exact; init = Exact(0))
     quad = Dict{Tuple{Int, Int}, Exact}()
@@ -84,20 +86,7 @@ function exact_bool_tuple(raw)
         offset += q
         quad[(u, v)] = 4 * q
     end
-    quad_f = Dict{Tuple{Int, Int}, Float64}((p => exact_float(q)) for (p, q) in quad if q != 0)
-    return (
-        n = n,
-        L = Float64[exact_float(q) for q in linear],
-        Q = quad_f,
-        L_exact = linear,
-        Q_exact = quad,
-        scale = raw.scale,
-        scale_exact = raw.scale_exact,
-        offset = exact_float(offset),
-        offset_exact = offset,
-        sense = raw.sense,
-        domain = :bool,
-    )
+    return model_tuple(linear, quad, raw.scale, offset, raw.sense, :bool)
 end
 
 function eval_native_exact(native, x_bool::Vector{Int})
@@ -241,9 +230,12 @@ function run_dp_call(
             "status" => (n == 0 ? "OPTIMAL_EMPTY" : "OPTIMAL_TRIVIAL"),
             "n" => n, "m" => 0, "n_comp" => 0, "n_iso" => n, "max_comp_n" => 0,
             "dg" => 0, "md_w" => 0, "mf_w" => 0, "fw" => 0, "is_thin" => false,
-            "zero_field" => true, "ve_comps" => 0, "pruned_comps" => 0,
+            "zero_field" => true, "ve_comps" => 0, "dense_comps" => 0, "pruned_comps" => 0,
             "bound_comps" => 0, "skip_comps" => 0, "peak_states" => 0,
             "dp_s" => 0.0, "wmb_s" => 0.0, "exact_int" => true,
+            "hit_mem_limit" => false, "hit_time_limit" => false,
+            "used_disk_ckpt" => false, "used_wide_key" => false,
+            "time_limit_s" => time_limit_s,
             "approx_decimal_rounded" => false,
             "obj_dp" => val, "lb_dp" => val, "x_res" => zeros(Int, n),
         )
@@ -306,18 +298,18 @@ function run_dp_call(
     line = readline(dp_out)
     isempty(line) && error("C++ DP worker returned empty line")
     res = JSON.parse(line)
+    startswith(res["status"], "ERROR") && error("C++ DP worker returned $(res["status"])")
 
     # Convert back to original (scale, offset, sense) objective units
+    res["lb_dp"] = res["lb"] === nothing ? nothing : scale * (offset + dir * (Float64(res["lb"]) / S))
     if res["obj"] !== nothing
         h_obj = Float64(res["obj"]) / S
-        h_lb = Float64(res["lb"]) / S
         res["obj_dp"] = scale * (offset + dir * h_obj)
-        res["lb_dp"] = scale * (offset + dir * h_lb)
         xstr = String(res["x"])
+        length(xstr) == n && all(c -> c == '0' || c == '1', xstr) || error("Invalid C++ witness")
         res["x_res"] = Int[xstr[i] == '1' ? 1 : 0 for i in 1:n]
     else
         res["obj_dp"] = nothing
-        res["lb_dp"] = nothing
         res["x_res"] = nothing
     end
     res["exact_int"] = is_exact_int
@@ -327,7 +319,7 @@ function run_dp_call(
     return res
 end
 
-function build_empty_residual_record(native, prep, x_orig::Vector{Int}, save_witness::Bool)
+function build_empty_residual_record(native, prep, x_orig::Vector{Int}, save_witness::Bool; time_limit_s::Float64 = 0.0)
     v_exact = eval_native_exact(native, x_orig)
     obj_dp_exact = Exact(prep.scale) * Exact(prep.offset)
     obj_dp_f = Float64(prep.scale * prep.offset)
@@ -345,8 +337,11 @@ function build_empty_residual_record(native, prep, x_orig::Vector{Int}, save_wit
         "n" => 0, "m" => 0, "n_comp" => 0, "n_iso" => 0, "max_comp_n" => 0,
         "dg" => 0, "md_w" => 0, "mf_w" => 0, "fw" => 0,
         "is_thin" => false, "zero_field" => true,
-        "ve_comps" => 0, "pruned_comps" => 0, "bound_comps" => 0, "skip_comps" => 0,
+        "ve_comps" => 0, "dense_comps" => 0, "pruned_comps" => 0, "bound_comps" => 0, "skip_comps" => 0,
         "peak_states" => 0, "dp_s" => 0.0, "wmb_s" => 0.0,
+        "hit_mem_limit" => false, "hit_time_limit" => false,
+        "used_disk_ckpt" => false, "used_wide_key" => false,
+        "time_limit_s" => time_limit_s,
         "exact_int" => (verified_ok && prep.residual_exact),
         "approx_decimal_rounded" => false,
         "residual_exact" => prep.residual_exact,
@@ -371,7 +366,7 @@ function run_preprocess_budgeted(braw, mode::Symbol, prep_budget_s::Float64)
     sched_budget = max(0.0, prep_budget_s - (ws_ns - t0) / 1e9)
     QUBOPreprocessing.schedule_budgeted!(ws; time_limit = sched_budget, allow_weak = (mode == :weak))
     mat = QUBOPreprocessing.materialize(ws; rounding = :nearest)
-    residual_exact = (mat.status !== :rounded)
+    residual_exact = braw.input_exact && mat.status !== :rounded
     red_model = QUBOPreprocessing.export_model(mat)
     n_res, L_dict, Q_dict, α_res, β_res = QUBOTools.qubo(red_model, :dict; sense = braw.sense, domain = :bool)
     L_res = zeros(Float64, n_res)
@@ -403,46 +398,68 @@ function warm_preprocessing()
             Q[(i, i + 3)] = (i % 3 == 0 ? 1.0 : -1.0)
         end
     end
-    dummy = (n = 12, L = L, Q = Q, scale = 1.0, offset = 0.0, sense = :min, domain = :bool)
+    dummy = (n = 12, L = L, Q = Q, scale = 1.0, offset = 0.0, sense = :min, domain = :bool, input_exact = true)
     for mode in (:strong, :weak)
         p = run_preprocess_budgeted(dummy, mode, 5.0)
         QUBOPreprocessing.reconstruct(p.mat, zeros(Int, p.n_res))
     end
 end
 
+function is_complete_record(obj)
+    obj isa AbstractDict || return false
+    get(obj, "instance_id", nothing) isa Int || return false
+    startswith(string(get(obj, "status", "")), "ERROR") && return false
+    for mode in ("raw", "strong", "weak")
+        result = get(obj, mode, nothing)
+        result isa AbstractDict || return false
+        get(result, "status", nothing) in (
+            "OPTIMAL_EMPTY", "OPTIMAL_TRIVIAL", "OPTIMAL_PREPROCESSED", "OPTIMAL_EXACT_VE",
+            "OPTIMAL_DENSE_FDP", "OPTIMAL_PRUNED_DP", "SKIPPED_WIDTH", "BOUND_ONLY",
+            "TIME_LIMIT", "MEM_LIMIT",
+        ) || return false
+    end
+    return true
+end
+
 function load_completed_instance_ids(out_jsonl::AbstractString)
     done_ids = Set{Int}()
-    if isfile(out_jsonl)
-        open(out_jsonl, "r") do io
-            for line in eachline(io)
-                s = strip(line)
-                isempty(s) && continue
-                try
-                    obj = JSON.parse(s)
-                    # Only mark completed non-error records as done so ERROR_WORKER rows retry on resume.
-                    if get(obj, "status", "") != "ERROR_WORKER" && haskey(obj, "raw")
-                        push!(done_ids, Int(obj["instance_id"]))
-                    end
-                catch
-                end
+    isfile(out_jsonl) || return done_ids
+    open(out_jsonl, "r+") do io
+        while !eof(io)
+            start = position(io)
+            line = readline(io; keep = true)
+            terminated = endswith(line, '\n')
+            obj = try
+                JSON.parse(line)
+            catch
+                # Discard only a torn final write. Keep earlier rows for inspection.
+                terminated && continue
+                truncate(io, start)
+                break
+            end
+            is_complete_record(obj) && push!(done_ids, obj["instance_id"])
+            # A valid final record may be missing just its line terminator.
+            if !terminated
+                println(io)
+                break
             end
         end
     end
     return done_ids
 end
 
-function main()
-    h5_path = ARGS[1]
-    dp_bin = ARGS[2]
-    ids_file = ARGS[3]
-    out_jsonl = ARGS[4]
-    prep_budget_s = parse(Float64, ARGS[5])
-    ve_max_w = parse(Int, ARGS[6])
-    pruned_max_fw = parse(Int, ARGS[7])
-    wmb_wb = parse(Int, ARGS[8])
-    max_states = parse(Int, ARGS[9])
-    dp_time_limit_s = parse(Float64, ARGS[10])
-    save_witness = length(ARGS) >= 11 && ARGS[11] == "1"
+function main(args::Vector{String} = ARGS)
+    h5_path = args[1]
+    dp_bin = args[2]
+    ids_file = args[3]
+    out_jsonl = args[4]
+    prep_budget_s = parse(Float64, args[5])
+    ve_max_w = parse(Int, args[6])
+    pruned_max_fw = parse(Int, args[7])
+    wmb_wb = parse(Int, args[8])
+    max_states = parse(Int, args[9])
+    dp_time_limit_s = parse(Float64, args[10])
+    save_witness = length(args) >= 11 && args[11] == "1"
 
     ids = Int[]
     open(ids_file, "r") do io
@@ -501,7 +518,7 @@ function main()
                     end
                     raw_dp["prep_s"] = 0.0
                     raw_dp["total_s"] = Float64(raw_dp["dp_s"])
-                    raw_dp["residual_exact"] = true
+                    raw_dp["residual_exact"] = braw.input_exact
                     rec["raw"] = raw_dp
 
                     # --- STRONG & WEAK ---
@@ -510,7 +527,7 @@ function main()
                         prep = run_preprocess_budgeted(braw, mode, prep_budget_s)
                         if prep.n_res == 0
                             x_orig = Int.(QUBOPreprocessing.reconstruct(prep.mat, Int[]).state)
-                            rec[mkey] = build_empty_residual_record(native, prep, x_orig, save_witness)
+                            rec[mkey] = build_empty_residual_record(native, prep, x_orig, save_witness; time_limit_s = dp_time_limit_s)
                         else
                             mdp = run_dp_call(
                                 proc, proc, prep.n_res, prep.L_res, prep.Q_res, prep.scale, prep.offset, braw.sense,
@@ -539,6 +556,7 @@ function main()
 
                     println(out_io, JSON.json(rec))
                     flush(out_io)
+                    is_complete_record(rec) && push!(done_ids, inst_id)
                 catch err
                     err_rec = Dict{String, Any}(
                         "instance_id" => inst_id,
@@ -547,6 +565,7 @@ function main()
                     )
                     println(out_io, JSON.json(err_rec))
                     flush(out_io)
+                    process_running(proc) || break
                 end
                 done_cnt += 1
                 if n_cur >= 500 || (done_cnt % 15 == 0)
@@ -557,9 +576,13 @@ function main()
         end
     end
 
-    println(proc, "QUIT")
-    flush(proc)
+    if process_running(proc)
+        println(proc, "QUIT")
+        flush(proc)
+    end
     close(proc)
+    missing = setdiff(ids, done_ids)
+    isempty(missing) || error("$(length(missing)) unfinished instances, first ID $(first(missing))")
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__

@@ -138,6 +138,7 @@ def main():
     print(f"QPLIB open11: 11/11 exported, improvements={sum(r['strict_improvement'] for r in qplib11_manifest)}")
 
     # 2. Load all 3,975 sweep records
+    from analyze_qubolib_dp_study import is_worker_error_record
     recs = {}
     for p in sorted(glob.glob(os.path.join(SWEEP_DIR, "*.jsonl"))):
         with open(p) as f:
@@ -146,8 +147,10 @@ def main():
                 if not s:
                     continue
                 r = json.loads(s)
-                recs[int(r["instance_id"])] = r
-    assert len(recs) == 3975, f"Expected 3975 sweep recs, got {len(recs)}"
+                if not is_worker_error_record(r):
+                    recs[int(r["instance_id"])] = r
+    if len(recs) != 3975:
+        raise ValueError(f"Expected 3975 completed sweep records, got {len(recs)}")
 
     qubo_dir = os.path.join(OUT_ROOT, "qubolib")
     os.makedirs(qubo_dir, exist_ok=True)
@@ -198,7 +201,7 @@ def main():
                     continue
                 is_zero = md["status"] == "OPTIMAL_PREPROCESSED"
                 is_ex_int = bool(md.get("exact_int")) or is_zero
-                is_res_ex = (mname == "raw") or bool(md.get("residual_exact", True))
+                is_res_ex = md.get("residual_exact") is True
                 # Priority score: exact_int & res_exact first, then raw/weak/strong
                 prio = (
                     1 if (is_ex_int and is_res_ex) else 0,
@@ -214,7 +217,7 @@ def main():
                 "mode": mname,
                 "status": md["status"],
                 "exact_int": bool(strict_ex),
-                "residual_exact": bool((mname == "raw") or md.get("residual_exact", True)),
+                "residual_exact": md.get("residual_exact") is True,
                 "obj_verified": float(md["obj_verified"]),
                 "obj_verified_str": str(md.get("obj_verified_str", md["obj_verified"])),
                 "prep_s": float(md.get("prep_s", 0.0)),

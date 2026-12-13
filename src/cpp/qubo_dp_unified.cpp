@@ -1644,8 +1644,8 @@ int main() {
 
         vector<i64> lin_i(n, 0);
         vector<double> lin_d(n, 0.0);
-        vector<vector<double>> raw_lin_d;
-        vector<char> inexact_merge_v;
+        vector<vector<double>> vertex_terms;
+        bool inexact_merge = false;
         bool input_error = false;
         bool float_overflow = false;
         if (is_exact_int) {
@@ -1660,8 +1660,7 @@ int main() {
                 }
             }
         } else {
-            raw_lin_d.resize(n);
-            inexact_merge_v.assign(n, 0);
+            vertex_terms.resize(n);
             for (int i = 0; i < n; ++i) {
                 string wtok;
                 if (!(cin >> wtok)) {
@@ -1673,14 +1672,13 @@ int main() {
                 } else if (!isfinite(lin_d[i])) {
                     float_overflow = true;
                 } else if (lin_d[i] != 0.0) {
-                    raw_lin_d[i].push_back(lin_d[i]);
+                    vertex_terms[i].push_back(lin_d[i]);
                 }
             }
         }
 
         vector<tuple<int, int, i64>> edges_i;
         vector<tuple<int, int, double>> edges_d;
-        vector<tuple<int, int, double>> raw_edges_d;
         vector<vector<int>> adj(n);
         bool int_overflow = false;
         if (is_exact_int) {
@@ -1748,7 +1746,6 @@ int main() {
             }
         } else {
             map<pair<int, int>, vector<double>> merged_terms_d;
-            raw_edges_d.reserve(m);
             for (int k = 0; k < m; ++k) {
                 string utok, vtok, wtok;
                 if (!(cin >> utok >> vtok >> wtok)) {
@@ -1768,11 +1765,10 @@ int main() {
                 }
                 if (input_error || float_overflow || w == 0.0) continue;
                 if (u == v) {
-                    raw_lin_d[u].push_back(w);
+                    vertex_terms[u].push_back(w);
                     continue;
                 }
                 if (u > v) swap(u, v);
-                raw_edges_d.emplace_back(u, v, w);
                 merged_terms_d[{u, v}].push_back(w);
             }
             if (input_error) {
@@ -1784,18 +1780,18 @@ int main() {
                      << ",\"obj\":null,\"lb\":null,\"x\":null}\n" << flush;
                 continue;
             }
-            double total_abs_d = 0.0;
+            long double total_abs_d = 0.0L;
             for (int i = 0; i < n && !float_overflow; ++i) {
-                if (!raw_lin_d[i].empty()) {
+                if (!vertex_terms[i].empty()) {
                     bool ex = true, ov = false;
-                    lin_d[i] = exact_expand_sum(raw_lin_d[i], ex, ov);
+                    lin_d[i] = exact_expand_sum(vertex_terms[i], ex, ov);
                     if (ov || !isfinite(lin_d[i])) float_overflow = true;
-                    if (!ex) inexact_merge_v[i] = 1;
+                    if (!ex) inexact_merge = true;
                 } else {
                     lin_d[i] = 0.0;
                 }
                 total_abs_d += fabs(lin_d[i]);
-                if (!isfinite(total_abs_d)) float_overflow = true;
+                if (total_abs_d > numeric_limits<double>::max()) float_overflow = true;
             }
             edges_d.reserve(merged_terms_d.size());
             for (const auto& [uv, terms] : merged_terms_d) {
@@ -1807,13 +1803,10 @@ int main() {
                     break;
                 }
                 int u = uv.first, v = uv.second;
-                if (!ex) {
-                    inexact_merge_v[u] = 1;
-                    inexact_merge_v[v] = 1;
-                }
+                if (!ex) inexact_merge = true;
                 if (w == 0.0) continue;
                 total_abs_d += fabs(w);
-                if (!isfinite(total_abs_d)) {
+                if (total_abs_d > numeric_limits<double>::max()) {
                     float_overflow = true;
                     break;
                 }
@@ -1821,8 +1814,11 @@ int main() {
                 adj[u].push_back(v);
                 adj[v].push_back(u);
             }
-            if (float_overflow) {
-                cout << "{\"status\":\"ERROR_OVERFLOW\",\"n\":" << n << ",\"m\":" << edges_d.size()
+            // Every downstream stage uses one binary64 coefficient per pair.
+            // A rounded merge would change the problem before optimization.
+            if (float_overflow || inexact_merge) {
+                const char* error = float_overflow ? "ERROR_OVERFLOW" : "ERROR_INEXACT_MERGE";
+                cout << "{\"status\":\"" << error << "\",\"n\":" << n << ",\"m\":" << edges_d.size()
                      << ",\"n_comp\":0,\"n_iso\":0,\"max_comp_n\":0,"
                      << "\"dg\":0,\"md_w\":0,\"mf_w\":0,\"fw\":0,\"is_thin\":false,\"any_thin\":false,\"zero_field\":false,"
                      << "\"hub_fixed\":0,\"ve_comps\":0,\"dense_comps\":0,\"pruned_comps\":0,\"bound_comps\":0,\"skip_comps\":0,"
@@ -1851,6 +1847,26 @@ int main() {
         vector<char> hub_fixed_v(n, 0);
         int hub_fixed_cnt = 0;
         {
+            // Compute fields once on the merged graph. Cancelled edges cannot
+            // introduce vertices outside the component being tested.
+            vector<i128> field_i;
+            if (is_exact_int) {
+                field_i.resize(n);
+                for (int u = 0; u < n; ++u) field_i[u] = (i128)2 * lin_i[u];
+                for (const auto& [u, v, w] : edges_i) {
+                    field_i[u] += w;
+                    field_i[v] += w;
+                }
+            } else {
+                for (int u = 0; u < n; ++u) {
+                    vertex_terms[u].clear();
+                    if (lin_d[u] != 0) vertex_terms[u].push_back(2 * lin_d[u]);
+                }
+                for (const auto& [u, v, w] : edges_d) {
+                    vertex_terms[u].push_back(w);
+                    vertex_terms[v].push_back(w);
+                }
+            }
             vector<int> init_cid(n, -1);
             for (int i = 0; i < n; ++i) {
                 if (adj[i].empty() || init_cid[i] != -1) continue;
@@ -1875,57 +1891,16 @@ int main() {
                 double avg_deg = (double)sum_deg / nc;
                 if (max_deg < 8 || (double)max_deg < 2.0 * avg_deg) continue;
 
-                // Check exact zero-field symmetry on this component
-                bool zf = true;
-                if (is_exact_int) {
-                    unordered_map<int, i128> h;
-                    h.reserve(nc * 2);
-                    for (int u : cv) h[u] = (i128)2 * lin_i[u];
-                    for (const auto& [u, v, w] : edges_i) {
-                        if (h.count(u)) { h[u] += w; h[v] += w; }
-                    }
-                    for (int u : cv) if (h[u] != 0) { zf = false; break; }
-                } else {
-                    unordered_map<int, vector<double>> h_terms;
-                    h_terms.reserve(nc * 2);
-                    for (int u : cv) {
-                        if (inexact_merge_v[u]) {
-                            zf = false;
-                            break;
-                        }
-                        auto& vec = h_terms[u];
-                        for (double lv : raw_lin_d[u]) {
-                            double two_l = 2.0 * lv;
-                            if (!isfinite(two_l) || (lv != 0.0 && two_l * 0.5 != lv)) {
-                                zf = false;
-                                break;
-                            }
-                            vec.push_back(two_l);
-                        }
-                        if (!zf) break;
-                    }
-                    if (zf) {
-                        for (const auto& [u, v, w] : raw_edges_d) {
-                            auto it_u = h_terms.find(u);
-                            if (it_u != h_terms.end()) {
-                                it_u->second.push_back(w);
-                                h_terms[v].push_back(w);
-                            }
-                        }
-                        for (int u : cv) {
-                            if (!exact_double_sum_is_zero(h_terms[u])) {
-                                zf = false;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if (zf) {
+                if (all_of(cv.begin(), cv.end(), [&](int u) {
+                    return is_exact_int ? field_i[u] == 0 : exact_double_sum_is_zero(vertex_terms[u]);
+                })) {
                     hub_fixed_v[v_star] = 1;
                     ++hub_fixed_cnt;
                 }
             }
         }
+
+        vertex_terms.clear();
 
         // Rebuild edges/adj excluding hub_fixed_v (since x[v*] = 0 zeroes all incident terms!)
         vector<tuple<int, int, i64>> rem_edges_i;
@@ -2170,7 +2145,10 @@ int main() {
 
         double dp_s = total_timer.elapsed();
         string status;
-        if (all_optimal) {
+        if (!is_exact_int && (!isfinite(total_obj_d) || !isfinite(total_lb_d))) {
+            all_optimal = all_have_lb = false;
+            status = "ERROR_OVERFLOW";
+        } else if (all_optimal) {
             if (C == 0) status = "OPTIMAL_TRIVIAL";
             else if (pruned_comps > 0) status = "OPTIMAL_PRUNED_DP";
             else if (dense_comps > 0) status = "OPTIMAL_DENSE_FDP";
@@ -2199,7 +2177,7 @@ int main() {
 
         if (all_optimal || all_have_lb) {
             if (is_exact_int) cout << ",\"obj\":" << (i64)total_obj_i << ",\"lb\":" << (i64)total_lb_i;
-            else cout << ",\"obj\":" << setprecision(15) << total_obj_d << ",\"lb\":" << setprecision(15) << total_lb_d;
+            else cout << defaultfloat << setprecision(17) << ",\"obj\":" << total_obj_d << ",\"lb\":" << total_lb_d;
             cout << ",\"x\":\"";
             for (int i = 0; i < n; ++i) cout << (x_sol[i] ? '1' : '0');
             cout << "\"";

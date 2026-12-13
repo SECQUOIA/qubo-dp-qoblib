@@ -20,16 +20,22 @@ CENSUS_TSV = "/home/bernalde/repos/qubo-preprocessing-benchmarks/paper/data/foll
 QPLIB_OPEN11 = os.path.join(SCRATCH, "qplib_open11_exact_openmp.jsonl")
 OUT_JSON = os.path.join(SCRATCH, "qubolib_dp_study_summary.json")
 
+OPTIMAL_STATUSES = frozenset({
+    "OPTIMAL_EMPTY", "OPTIMAL_TRIVIAL", "OPTIMAL_PREPROCESSED", "OPTIMAL_EXACT_VE",
+    "OPTIMAL_DENSE_FDP", "OPTIMAL_PRUNED_DP",
+})
+COMPLETED_STATUSES = OPTIMAL_STATUSES | {"SKIPPED_WIDTH", "BOUND_ONLY", "TIME_LIMIT", "MEM_LIMIT"}
+
 def sgm(vals, shift=0.01):
     if not vals:
         return None
     return math.exp(sum(math.log(max(0.0, v) + shift) for v in vals) / len(vals)) - shift
 
 def _has_opt_status(m):
-    return str(m.get("status", "")).startswith("OPTIMAL")
+    return m.get("status") in OPTIMAL_STATUSES
 
 def _is_strict_exact_flags(m):
-    return _has_opt_status(m) and bool(m.get("residual_exact", True)) and bool(m.get("exact_int", True))
+    return _has_opt_status(m) and m.get("residual_exact") is True and m.get("exact_int") is True
 
 def parse_exact_rational(val_str):
     if val_str is None:
@@ -51,7 +57,12 @@ def is_worker_error_record(r):
         return True
     if str(r.get("status", "")).startswith("ERROR"):
         return True
-    return not all(k in r and isinstance(r[k], dict) for k in ("raw", "strong", "weak"))
+    for k in ("raw", "strong", "weak"):
+        mode = r.get(k)
+        status = mode.get("status") if isinstance(mode, dict) else None
+        if not isinstance(status, str) or (status not in COMPLETED_STATUSES and not status.startswith("VERIFY_FAILED")):
+            return True
+    return False
 
 
 def ingest_sweep_records(records_iter):
@@ -63,9 +74,9 @@ def ingest_sweep_records(records_iter):
     completed = {}
     worker_errors = {}
     for o in records_iter:
-        if not isinstance(o, dict) or "instance_id" not in o:
+        if not isinstance(o, dict) or type(o.get("instance_id")) is not int:
             continue
-        iid = int(o["instance_id"])
+        iid = o["instance_id"]
         if is_worker_error_record(o):
             if iid not in completed:
                 worker_errors[iid] = o
@@ -102,7 +113,7 @@ def is_opt(m):
 
 
 def is_strict_exact_opt(m):
-    return is_opt(m) and bool(m.get("residual_exact", True)) and bool(m.get("exact_int", True))
+    return is_opt(m) and m.get("residual_exact") is True and m.get("exact_int") is True
 
 
 def check_record_cross_mode_consistency(r):
@@ -298,6 +309,8 @@ def main():
             "str_unlocked": 0, "str_unlocked_dp": 0, "str_unlocked_zero": 0,
             "wk_unlocked": 0, "wk_unlocked_dp": 0, "wk_unlocked_zero": 0,
             "raw_only_vs_wk": 0, "raw_only_vs_str": 0,
+            # Legacy new_cat_proofs_* fields include numerical statuses.
+            "new_cat_strict_exact": 0,
             "new_cat_proofs_any": 0, "new_cat_proofs_raw": 0, "new_cat_proofs_str": 0, "new_cat_proofs_wk": 0,
             "new_cat_proofs_beyond_zero": 0,
             "hub_fixed_raw": 0, "hub_fixed_wk": 0,
@@ -367,6 +380,8 @@ def main():
 
         # New catalogue optimality proofs (QUBOLib had proven_opt == False)
         if not si["proven_opt"]:
+            if any(is_strict_exact_opt(mode) for mode in (rr, rs, rw)):
+                b["new_cat_strict_exact"] += 1
             if ro or so or wo: b["new_cat_proofs_any"] += 1
             if ro: b["new_cat_proofs_raw"] += 1
             if so: b["new_cat_proofs_str"] += 1
@@ -463,8 +478,10 @@ def main():
         print(f"  {col:22s} n={n:3d}: N={b['N']:3d} raw_opt={b['raw_opt']:3d} wk_opt={b['wk_opt']:3d} (raw_ve={b['raw_ve']}, raw_dense={b['raw_dense']}, raw_pruned={b['raw_pruned']})")
 
     print("\n=== SPEEDUP & STATE REDUCTION ON MUTUALLY SOLVED INSTANCES ===")
-    print(f"  All mutually solved Raw & Strong ({len(mut_str_raw_dp)}): SGM raw_dp={sgm(mut_str_raw_dp):.5f}s, str_dp={sgm(mut_str_dp):.5f}s (DP speedup={sgm(mut_str_raw_dp)/max(1e-9,sgm(mut_str_dp)):.2f}x), str_tot={sgm(mut_str_tot):.5f}s")
-    print(f"  All mutually solved Raw & Weak   ({len(mut_wk_raw_dp)}): SGM raw_dp={sgm(mut_wk_raw_dp):.5f}s, wk_dp={sgm(mut_wk_dp):.5f}s (DP speedup={sgm(mut_wk_raw_dp)/max(1e-9,sgm(mut_wk_dp)):.2f}x), wk_tot={sgm(mut_wk_tot):.5f}s")
+    if mut_str_raw_dp:
+        print(f"  All mutually solved Raw & Strong ({len(mut_str_raw_dp)}): SGM raw_dp={sgm(mut_str_raw_dp):.5f}s, str_dp={sgm(mut_str_dp):.5f}s (DP speedup={sgm(mut_str_raw_dp)/max(1e-9,sgm(mut_str_dp)):.2f}x), str_tot={sgm(mut_str_tot):.5f}s")
+    if mut_wk_raw_dp:
+        print(f"  All mutually solved Raw & Weak   ({len(mut_wk_raw_dp)}): SGM raw_dp={sgm(mut_wk_raw_dp):.5f}s, wk_dp={sgm(mut_wk_dp):.5f}s (DP speedup={sgm(mut_wk_raw_dp)/max(1e-9,sgm(mut_wk_dp)):.2f}x), wk_tot={sgm(mut_wk_tot):.5f}s")
     if hard_str_raw_dp:
         print(f"  Non-trivial (raw_dp >= 10ms) Raw & Strong ({len(hard_str_raw_dp)}): SGM raw_dp={sgm(hard_str_raw_dp):.4f}s, str_dp={sgm(hard_str_dp):.4f}s (DP speedup={sgm(hard_str_raw_dp)/max(1e-9,sgm(hard_str_dp)):.2f}x), str_tot={sgm(hard_str_tot):.4f}s (e2e={sgm(hard_str_raw_dp)/max(1e-9,sgm(hard_str_tot)):.2f}x)")
     if hard_wk_raw_dp:

@@ -17,6 +17,18 @@ include(joinpath(@__DIR__, "..", "src", "julia", "run_qubolib_dp_worker.jl"))
         @test_throws ErrorException exact_float(NaN)
     end
 
+    @testset "rounded spin conversions keep the original objective" begin
+        native = model_tuple(Exact[2^53, 1], Dict{Tuple{Int,Int},Exact}(), 1.0, Exact(0), :min, :spin)
+        @test native.input_exact
+        braw = exact_bool_tuple(native)
+        @test !braw.input_exact
+        @test braw.offset_exact == -2^53 - 1
+        prep = (scale = 1.0, offset = braw.offset, residual_exact = braw.input_exact, t_prep = 0.0)
+        record = build_empty_residual_record(native, prep, [0, 0], true)
+        @test record["obj_verified_str"] == string(braw.offset_exact)
+        @test !record["exact_int"] && !record["residual_exact"]
+    end
+
     @testset "find_exact_int_scale uses exact Rational{BigInt} arithmetic" begin
         # Exact integer coefficients
         r1 = find_exact_int_scale([1.0, -3.0, 0.0], Dict((1, 2) => 4.0))
@@ -107,25 +119,32 @@ include(joinpath(@__DIR__, "..", "src", "julia", "run_qubolib_dp_worker.jl"))
         @test m_ulp["exact_int"] == false
     end
 
-    @testset "load_completed_instance_ids skips ERROR_WORKER rows so they retry on resume" begin
+    @testset "resume retries failures and repairs interrupted appends" begin
         mktempdir() do td
             p = joinpath(td, "resume.jsonl")
+            modes = Dict(k => Dict("status" => "TIME_LIMIT") for k in ("raw", "strong", "weak"))
+            record(id) = JSON.json(Dict{String,Any}("instance_id" => id, modes...))
             open(p, "w") do io
-                println(io, """{"instance_id":10,"sense":"min","raw":{"status":"OPTIMAL_TRIVIAL"}}""")
+                println(io, record(10))
                 println(io, """{"instance_id":20,"status":"ERROR_WORKER","error":"timeout"}""")
                 println(io, """{"instance_id":30,"status":"ERROR_WORKER","error":"first_fail"}""")
-                println(io, """{"instance_id":30,"sense":"min","raw":{"status":"OPTIMAL_EXACT_VE"}}""")
+                println(io, """{"instance_id":40,"raw":{"status":"OPTIMAL_EXACT_VE"}}""")
+                println(io, """{"instance_id":50,"raw":{},"weak":{},"strong":{}}""")
+                print(io, record(30))
             end
-            done_ids = load_completed_instance_ids(p)
-            @test 10 in done_ids
-            @test !(20 in done_ids)
-            @test 30 in done_ids
+            @test load_completed_instance_ids(p) == Set([10, 30])
+            @test endswith(read(p, String), '\n')
+            open(io -> print(io, "{\"instance_id\":"), p, "a")
+            @test load_completed_instance_ids(p) == Set([10, 30])
+            open(io -> println(io, record(20)), p, "a")
+            @test load_completed_instance_ids(p) == Set([10, 20, 30])
+            @test all(line -> JSON.parse(line) isa AbstractDict, readlines(p))
         end
     end
 
-    # Optional live check against local archive.h5 for real instance 8610 (g002552.txt)
-    h5_path = "/home/bernalde/.julia/artifacts/db23630c10bf992c60033093eb46067fad78ccaa/archive.h5"
-    if isfile(h5_path)
+    # Optional live check against local archive.h5 for real instance 8610 (g002552.txt) when QUBOLIB_H5_PATH is set
+    h5_path = get(ENV, "QUBOLIB_H5_PATH", "")
+    if !isempty(h5_path) && isfile(h5_path)
         @testset "real g002552.txt (instance 8610) from archive.h5" begin
             h5open(h5_path, "r") do h5
                 native = read_native_tuple(h5, 8610)
