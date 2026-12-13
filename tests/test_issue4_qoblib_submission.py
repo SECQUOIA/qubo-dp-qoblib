@@ -238,6 +238,40 @@ class TestIssue4StructuralVerification(unittest.TestCase):
         self.assertEqual(inst_dup.T, 1)
         self.assertEqual(inst_dup.infeas_lb, inst.infeas_lb)
 
+    def test_rejects_incorrect_raw_count_even_when_remaining_terms_are_symmetric(self):
+        lines = build_synthetic_portfolio_qs(T=2).splitlines()
+        # Drop the entire group of three matching cross-period edges.
+        kept = [line for line in lines if line.split()[:2] not in [["1", "18"], ["3", "20"], ["5", "22"]]]
+        self.assertEqual(len(lines) - len(kept), 3)
+        with self.assertRaisesRegex(ValueError, "entry count mismatch"):
+            self._parse_text("\n".join(kept))
+
+    def test_rejects_overflow_in_duplicate_diagonal_totals(self):
+        lines = build_synthetic_portfolio_qs(T=1).splitlines()
+        n, count = map(int, lines[1].split())
+        lines[1] = f"{n} {count + 4}"
+        lines.extend([f"1 1 {-2**62}"] * 4)
+        with self.assertRaisesRegex(ValueError, "coefficient exceeds"):
+            self._parse_text("\n".join(lines))
+
+    def test_budget_slack_can_require_a_positive_holding(self):
+        import highspy
+        import portfolio_a050_exact_oa as oa
+
+        def positive_cost(lin, Q, bsz, n_asset_slots, y_slots, s2_slots):
+            lin[:n_asset_slots] += 100
+
+        # Slack weights 1 and 2 encode at most 3. With B_MAX=4, zero holdings are infeasible.
+        txt = build_synthetic_portfolio_qs(T=1, n_assets=50, B_MAX=4, y_rate=0, mutate=positive_cost)
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "positive.qs"
+            path.write_text(txt, encoding="utf-8")
+            highspy.Highs.resetGlobalScheduler(True)
+            self.addCleanup(highspy.Highs.resetGlobalScheduler, True)
+            result = oa.solve_a050_exact_oa(str(path), time_lim_total=5, threads=1)
+        self.assertEqual(result["raw_ub"], 50)
+        self.assertTrue(result["closed"])
+
     def test_infeas_branch_caps_global_qubo_lower_bound(self):
         """Regression for Round-1 B2: global QUBO LB must be min(L_OA, L_infeas)."""
         # Build 1-period n_assets=50 synthetic instance where infeasible point beats feasible optimum:
@@ -417,6 +451,62 @@ class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
                 {**base_proved, "raw_cert_lb": -100.0, "infeas_lb": -100.0, "bound_is_floored": True}
             )
 
+    def test_rejects_lower_bound_above_incumbent_for_proved_and_open_rows(self):
+        base = {"instance": "a050_test", "best_obj": -100, "infeas_lb": 1e6}
+        for proved, key in ((True, "raw_cert_lb"), (False, "opt_bound")):
+            with self.subTest(proved=proved):
+                with self.assertRaisesRegex(ValueError, "exceeds incumbent"):
+                    gen.compute_a050_row_bounds({**base, "proved_optimal": proved, key: -99})
+                with self.assertRaisesRegex(ValueError, "exceeds incumbent"):
+                    gen.compute_a050_row_bounds({**base, "proved_optimal": proved, key: -100, "prev_bqp_obj": -101})
+
+    def test_missing_sweep_baseline_and_incomplete_solver_outputs(self):
+        import build_qoblib_witnesses as builder
+        import sweep_a050_all48 as sweep
+
+        with tempfile.TemporaryDirectory() as td:
+            qs = Path(td) / "06-portfolio/models/unconstrained_quadratic_optimization/qs_files/a050_t10_orig_b020"
+            qs.mkdir(parents=True)
+            (qs / "uqo_a050_t10_orig_b020_l1e-5.qs.xz").touch()
+            with self.assertRaisesRegex(ValueError, "Missing portfolio baseline"):
+                sweep.open_a050_jobs(td, 1)
+        self.assertEqual(
+            builder.normalize_portfolio_name("uqo_a050_t10_orig_b020_l1e-5.qs.xz"),
+            builder.normalize_portfolio_name("uqo_a050_t10_orig_b020_l0.00001.qs.xz"),
+        )
+        for field in ("cert_lb", "raw_ub"):
+            with self.assertRaisesRegex(ValueError, f"Missing {field}"):
+                builder.require_a050_witness({"rel": "mock.qs", "cert_lb": -100, "raw_ub": -100, field: None})
+
+    def test_cached_a050_regeneration_preserves_packaged_bounds(self):
+        import json
+        from unittest import mock
+        import build_qoblib_witnesses as builder
+
+        manifest = REPO_ROOT / "witnesses/qoblib/qoblib_witness_manifest.json"
+        rows = {r["instance"]: r for r in json.loads(manifest.read_text())["portfolio_a050"]}
+        bqp = {k: {"bqp_obj": r["prev_bqp_obj"], "bqp_status": r["prev_status"]} for k, r in rows.items()}
+        gur = {k: {"gur_lb": r["prev_gur_lb"], "gur_time": r["prev_gur_time_s"]} for k, r in rows.items()}
+
+        # Exercise the live model names against the frozen decimal-name caches. Reuse
+        # the checked witness objectives so this test needs no external checkout.
+        files = [r["rel_qs"].replace("_l0.00001.", "_l1e-5.") for r in rows.values()]
+
+        def archived_objective(path, sol):
+            r = rows[builder.normalize_portfolio_name(os.path.basename(path))]
+            return r["best_obj"], r["n_vars"], r["nnz_raw"], r["coeff_min"], r["coeff_max"]
+
+        with (
+            mock.patch.object(builder.glob, "glob", return_value=files),
+            mock.patch.object(builder, "reconstruct_a050_sol_from_k"),
+            mock.patch.object(builder, "verify_qs_sol_file", side_effect=archived_objective),
+        ):
+            rebuilt = builder.build_a050(bqp, gur)
+        self.assertEqual(len(rebuilt), 64)
+        for r in rebuilt:
+            expected = rows[r["instance"]]
+            self.assertEqual(gen.compute_a050_row_bounds(r), gen.compute_a050_row_bounds(expected), r["instance"])
+
     def test_mocked_highs_invalid_status_and_none_bound_cli_formatting(self):
         """Regression for Round-1 B4: invalid HiGHS statuses produce cert_lb=None and format cleanly as N/A."""
         from unittest import mock
@@ -472,6 +562,8 @@ class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
             with mock.patch.object(highspy, "Highs", FakeHighs):
                 r_cert = cert.certify_one("mock.qs", -100, -200.0, tlim=1.0, qoblib_root=td)
                 self.assertIsNone(r_cert["cert_lb"])
+                self.assertIsNone(r_cert["raw_ub"])
+                self.assertIsNone(r_cert["best_k"])
                 self.assertIsNone(r_cert["margin_above_prev_int"])
                 self.assertFalse(r_cert["strictly_proved"])
                 line = cert.format_cert_summary_line(r_cert)
@@ -556,7 +648,7 @@ class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
             with mock.patch.object(highspy, "Highs", make_fake_highs(below_dual)):
                 r_oa_lo = oa.solve_a050_exact_oa(str(qs_p), time_lim_total=5.0, threads=1)
                 with mock.patch.object(sweep, "QOBLIB", td):
-                    r_sw_lo = sweep.solve_one(("border.qs", ub_zero, "TIME_LIMIT", ub_zero - 100.0, 100, 5.0, 1))
+                    r_sw_lo = sweep.solve_one(("border.qs", ub_zero, "TIME_LIMIT", ub_zero - 100.0, -ub_zero, 5.0, 1))
             self.assertEqual(r_oa_lo["raw_ub"], ub_zero)
             self.assertFalse(r_oa_lo["closed"])
             self.assertLessEqual(r_oa_lo["cert_lb"], ub_zero - 0.995)
@@ -569,11 +661,24 @@ class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
             with mock.patch.object(highspy, "Highs", make_fake_highs(above_dual)):
                 r_oa_hi = oa.solve_a050_exact_oa(str(qs_p), time_lim_total=5.0, threads=1)
                 with mock.patch.object(sweep, "QOBLIB", td):
-                    r_sw_hi = sweep.solve_one(("border.qs", ub_zero, "TIME_LIMIT", ub_zero - 100.0, 100, 5.0, 1))
+                    r_sw_hi = sweep.solve_one(("border.qs", ub_zero, "TIME_LIMIT", ub_zero - 100.0, -ub_zero, 5.0, 1))
             self.assertEqual(r_oa_hi["raw_ub"], ub_zero)
             self.assertTrue(r_oa_hi["closed"])
             self.assertEqual(r_sw_hi["raw_ub"], ub_zero)
             self.assertTrue(r_sw_hi["closed"])
+
+            import certify_a050_8 as cert
+
+            with mock.patch.object(highspy, "Highs", make_fake_highs(ub_zero + 1 - inst.const_term)):
+                with self.assertRaisesRegex(ValueError, "exceeds reconstructed incumbent"):
+                    cert.certify_one("border.qs", ub_zero, None, tlim=5, qoblib_root=td)
+                with self.assertRaisesRegex(ValueError, "exceeds reconstructed incumbent"):
+                    oa.solve_a050_exact_oa(str(qs_p), time_lim_total=5, threads=1)
+                with self.assertRaisesRegex(ValueError, "exceeds reconstructed incumbent"):
+                    sweep.solve_one(("border.qs", ub_zero, "TIME_LIMIT", None, None, 5.0, 1, td))
+            with mock.patch.object(highspy, "Highs", make_fake_highs(above_dual)):
+                with self.assertRaisesRegex(ValueError, "exceeds known incumbent"):
+                    sweep.solve_one(("border.qs", ub_zero, "TIME_LIMIT", None, 1 - ub_zero, 5.0, 1, td))
 
     def _parse_text_helper(self, text: str, n_assets: int = 50):
         with tempfile.TemporaryDirectory() as td:
@@ -666,6 +771,9 @@ class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
         self.assertIn("strictly worse than the archived QOBLIB best-known values", pr_body)
         # Round-2 B3/N1/N3: verify published prose statistics match submitted rows exactly
         for doc_name, doc_txt in (("PR_BODY.md", pr_body), ("patch", patch_txt)):
+            self.assertIn("archived runs predate the current model and HiGHS status checks", doc_txt)
+            self.assertIn(r"\lambda_{\min}(M_t) < 0", doc_txt)
+            self.assertNotIn("per shifted period (lambda_min < 1e-3)", doc_txt)
             self.assertIn("0.8581", doc_txt, f"Missing verified min margin 0.8581 in {doc_name}")
             self.assertIn("7,706,150.1", doc_txt, f"Missing verified min exclusion gap in {doc_name}")
             self.assertIn("0.0307%", doc_txt, f"Missing verified min open primal gap in {doc_name}")

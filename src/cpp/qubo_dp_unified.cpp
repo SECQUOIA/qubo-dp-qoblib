@@ -12,6 +12,7 @@
 //   - Graceful MEM_LIMIT / TIME_LIMIT status reporting with best primal and certified dual bounds
 
 #include <algorithm>
+#include <bit>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -467,6 +468,32 @@ static bool parse_strict_finite_double(const string& tok, double& out) {
     return true;
 }
 
+// VE combines disjoint sets of coefficients. Every intermediate sum is
+// exact if even the sum of magnitudes fits in 53 bits in the common unit.
+static bool binary64_sums_exact(const vector<double>& lin,
+                               const vector<tuple<int, int, double>>& edges) {
+    int unit = 1024;
+    auto consider = [&](double v) {
+        if (v == 0) return;
+        int exp;
+        uint64_t mantissa = ldexp(frexp(fabs(v), &exp), 53);
+        unit = min(unit, exp - 53 + countr_zero(mantissa));
+    };
+    for (double a : lin) consider(a);
+    for (const auto& [u, v, w] : edges) consider(w);
+
+    uint64_t remaining = 1ULL << 53;
+    auto fits = [&](double v) {
+        double units = ldexp(fabs(v), -unit);
+        if (units > remaining) return false;
+        remaining -= static_cast<uint64_t>(units);
+        return true;
+    };
+    for (double a : lin) if (!fits(a)) return false;
+    for (const auto& [u, v, w] : edges) if (!fits(w)) return false;
+    return true;
+}
+
 // Shewchuk adaptive exact floating-point summation (error-free TwoSum expansion).
 // Returns true iff every input and intermediate is finite and the exact mathematical sum is 0.
 static bool exact_double_sum_is_zero(const vector<double>& terms) {
@@ -672,6 +699,11 @@ static ElimPlan compute_elim_order(int n, const vector<vector<int>>& adj, bool u
         nb.erase(unique(nb.begin(), nb.end()), nb.end());
     }
     vector<char> alive(n, 1);
+    auto abort_order = [&]() {
+        plan.aborted = true;
+        for (int i = 0; i < n; ++i) if (alive[i]) plan.order.push_back(i);
+        return std::move(plan);
+    };
 
     auto count_fill = [&](int v) -> int {
         const auto& nb = g[v];
@@ -690,7 +722,7 @@ static ElimPlan compute_elim_order(int n, const vector<vector<int>>& adj, bool u
     };
 
     vector<int> fill_val(n, 0);
-    vector<char> dirty(n, 1);
+    vector<char> dirty(n, 0);
     using PQItem = tuple<int, int, int>;
     priority_queue<PQItem, vector<PQItem>, greater<PQItem>> pq;
 
@@ -698,13 +730,8 @@ static ElimPlan compute_elim_order(int n, const vector<vector<int>>& adj, bool u
         for (int i = 0; i < n; ++i) pq.emplace((int)g[i].size(), i, i);
     } else {
         for (int i = 0; i < n; ++i) {
-            if ((i & 63) == 0 && et.elapsed() > max_sec) {
-                plan.aborted = true;
-                for (int j = 0; j < n; ++j) plan.order.push_back(j);
-                return plan;
-            }
+            if ((i & 63) == 0 && et.elapsed() > max_sec) return abort_order();
             fill_val[i] = ((int)g[i].size() <= width_abort + 4) ? count_fill(i) : 1000000000;
-            dirty[i] = 0;
             pq.emplace(fill_val[i], (int)g[i].size(), i);
         }
     }
@@ -712,10 +739,14 @@ static ElimPlan compute_elim_order(int n, const vector<vector<int>>& adj, bool u
     int rem = n;
     int steps = 0;
     while (rem > 0) {
-        if ((++steps & 63) == 0 && et.elapsed() > max_sec) {
-            plan.aborted = true;
-            for (int i = 0; i < n; ++i) if (alive[i]) plan.order.push_back(i);
-            return plan;
+        if ((++steps & 63) == 0 && et.elapsed() > max_sec) return abort_order();
+        // Bound stale priority entries even when a large neighborhood changes repeatedly.
+        if (pq.size() > 4ULL * n) {
+            pq = {};
+            for (int i = 0; i < n; ++i) if (alive[i]) {
+                if (use_minfill) pq.emplace(fill_val[i], (int)g[i].size(), i);
+                else pq.emplace((int)g[i].size(), i, i);
+            }
         }
         int best_v = -1;
         while (!pq.empty()) {
@@ -727,12 +758,6 @@ static ElimPlan compute_elim_order(int n, const vector<vector<int>>& adj, bool u
                 best_v = v;
                 break;
             } else {
-                if (dirty[v]) {
-                    fill_val[v] = ((int)g[v].size() <= width_abort + 4) ? count_fill(v) : 1000000000;
-                    dirty[v] = 0;
-                    pq.emplace(fill_val[v], (int)g[v].size(), v);
-                    continue;
-                }
                 if (p1 != fill_val[v] || p2 != (int)g[v].size()) continue;
                 best_v = v;
                 break;
@@ -752,25 +777,17 @@ static ElimPlan compute_elim_order(int n, const vector<vector<int>>& adj, bool u
         } else {
             plan.total_entries = (1ULL << 60);
         }
-        if (plan.width > width_abort) {
-            plan.aborted = true;
-            for (int i = 0; i < n; ++i) if (alive[i]) plan.order.push_back(i);
-            return plan;
-        }
+        if (plan.width > width_abort) return abort_order();
 
-        vector<int> nb = g[best_v];
-        g[best_v].clear();
+        vector<int> nb = std::move(g[best_v]);
         for (int u : nb) {
             auto& nu = g[u];
             auto it = lower_bound(nu.begin(), nu.end(), best_v);
             if (it != nu.end() && *it == best_v) nu.erase(it);
         }
-        vector<int> touched;
-        if (use_minfill) touched.reserve(nb.size() * 4);
-        for (int u : nb) {
-            if (use_minfill) { dirty[u] = 1; touched.push_back(u); }
-        }
+        vector<char> filled(d, 0);
         for (int i = 0; i < d; ++i) {
+            if ((i & 15) == 0 && et.elapsed() > max_sec) return abort_order();
             int a = nb[i];
             for (int j = i + 1; j < d; ++j) {
                 int b = nb[j];
@@ -781,20 +798,26 @@ static ElimPlan compute_elim_order(int n, const vector<vector<int>>& adj, bool u
                     auto& nb_vec = g[b];
                     auto it2 = lower_bound(nb_vec.begin(), nb_vec.end(), a);
                     nb_vec.insert(it2, a);
-                    if (use_minfill) {
-                        for (int w : g[a]) if (alive[w]) { dirty[w] = 1; touched.push_back(w); }
-                        for (int w : g[b]) if (alive[w]) { dirty[w] = 1; touched.push_back(w); }
-                    }
+                    filled[i] = filled[j] = 1;
                 }
             }
         }
         if (!use_minfill) {
             for (int u : nb) pq.emplace((int)g[u].size(), u, u);
         } else {
-            sort(touched.begin(), touched.end());
-            touched.erase(unique(touched.begin(), touched.end()), touched.end());
+            // Each fill endpoint can gain many edges. Scan its neighbors only once,
+            // and queue each affected vertex at most once before recomputing scores.
+            vector<int> touched;
+            auto touch = [&](int u) {
+                if (!dirty[u]) { dirty[u] = 1; touched.push_back(u); }
+            };
+            for (int i = 0; i < d; ++i) {
+                touch(nb[i]);
+                if (filled[i]) for (int w : g[nb[i]]) touch(w);
+            }
+            int updated = 0;
             for (int u : touched) {
-                if (!alive[u]) continue;
+                if ((updated++ & 31) == 0 && et.elapsed() > max_sec) return abort_order();
                 fill_val[u] = ((int)g[u].size() <= width_abort + 4) ? count_fill(u) : 1000000000;
                 dirty[u] = 0;
                 pq.emplace(fill_val[u], (int)g[u].size(), u);
@@ -1008,27 +1031,35 @@ static ExactVEResult<Val> run_exact_ve(
     const vector<Val>& lin,
     const vector<tuple<int, int, Val>>& edges,
     const vector<int>& order,
-    double time_limit_s,
-    const Timer& timer,
-    uint64_t mem_budget_bytes
+    const ActiveBudgets& budgets,
+    const Timer& timer
 ) {
     ExactVEResult<Val> res;
+    const double time_limit_s = budgets.time_limit_s;
+    const uint64_t mem_budget_bytes = budgets.ve_mem_bytes;
     struct Factor {
         vector<int> vars;
         vector<Val> tab;
     };
+    struct TraceRec {
+        int v;
+        vector<int> scope;
+        vector<uint8_t> choice;
+    };
 
-    // Preflight initial factor, scope, and bucket storage against mem_budget_bytes before allocating!
-    uint64_t init_factors_est = (uint64_t)n + (uint64_t)edges.size();
-    uint64_t init_bytes_est = init_factors_est * (sizeof(Factor) + 4ULL * sizeof(Val) + 32ULL)
-                            + (uint64_t)n * (sizeof(vector<int>) + 16ULL);
-    if (init_bytes_est >= mem_budget_bytes) {
+    // One slot per input factor suffices. Allow for scope/choice allocations,
+    // bucket IDs, and vector descriptors even after the tables are released.
+    const uint64_t slots = n + edges.size();
+    const uint64_t fixed_bytes = slots * (sizeof(Factor) + 2 * sizeof(int) + 32)
+        + (uint64_t)n * (sizeof(TraceRec) + sizeof(vector<int>) + 2 * sizeof(int) + 48);
+    const uint64_t initial_entries = 2ULL * n + 4ULL * edges.size();
+    if (fixed_bytes + initial_entries * sizeof(Val) >= mem_budget_bytes) {
         res.hit_mem_limit = true;
         return res;
     }
 
     vector<Factor> factors;
-    factors.reserve(n + edges.size());
+    factors.reserve(slots);
     for (int i = 0; i < n; ++i) {
         if (lin[i] != 0) factors.push_back({{i}, {Val(0), lin[i]}});
     }
@@ -1039,11 +1070,6 @@ static ExactVEResult<Val> run_exact_ve(
         }
     }
 
-    struct TraceRec {
-        int v;
-        vector<int> scope;
-        vector<uint8_t> choice;
-    };
     vector<TraceRec> trace;
     trace.reserve(n);
 
@@ -1051,7 +1077,6 @@ static ExactVEResult<Val> run_exact_ve(
     for (int i = 0; i < n; ++i) pos[order[i]] = i;
 
     vector<vector<int>> buckets(n);
-    vector<char> alive_f(factors.size(), 1);
     auto place_factor = [&](int fid) {
         const auto& vs = factors[fid].vars;
         if (vs.empty()) return;
@@ -1071,55 +1096,49 @@ static ExactVEResult<Val> run_exact_ve(
     for (int step = 0; step < n; ++step) {
         if (timer.elapsed() > time_limit_s) { res.hit_time_limit = true; return res; }
         int v = order[step];
-        vector<int> fids;
-        for (int fid : buckets[step]) if (alive_f[fid]) fids.push_back(fid);
-        buckets[step].clear();
+        auto fids = std::move(buckets[step]);
 
         vector<int> scope;
         for (int fid : fids) {
-            for (int u : factors[fid].vars) if (u != v) scope.push_back(u);
+            for (int u : factors[fid].vars) if (u != v) {
+                auto it = lower_bound(scope.begin(), scope.end(), u);
+                if (it != scope.end() && *it == u) continue;
+                // A timed-out ordering has an unscreened suffix. Enforce the
+                // caller's ceiling on the actual scope before allocating a table.
+                if ((int)scope.size() >= budgets.ve_max_w) {
+                    res.hit_mem_limit = budgets.ve_mem_capped;
+                    return res;
+                }
+                scope.insert(it, u);
+            }
         }
-        sort(scope.begin(), scope.end());
-        scope.erase(unique(scope.begin(), scope.end()), scope.end());
 
         int k = (int)scope.size();
-        if (k >= 60) { res.hit_mem_limit = true; return res; }
         uint64_t sz = 1ULL << k;
-        uint64_t live_bytes = live_entries * sizeof(Val) + (uint64_t)factors.size() * (sizeof(Factor) + 16ULL);
+        uint64_t live_bytes = fixed_bytes + live_entries * sizeof(Val);
+        // Traceback retains a copy of the scope. The output factor owns the original.
+        cum_tb_bytes += (k + scope.capacity()) * sizeof(int);
         if (live_bytes + cum_tb_bytes >= mem_budget_bytes ||
             sz > (mem_budget_bytes - live_bytes - cum_tb_bytes) / BYTES_PER_STEP_ENTRY) {
             res.hit_mem_limit = true;
             return res;
         }
 
-        struct FMap {
-            int fid;
-            int v_bit;
-            vector<int> scope_bits;
-        };
-        vector<FMap> fmaps;
-        fmaps.reserve(fids.size());
+        vector<Val> s0(sz, Val(0)), s1(sz, Val(0));
         for (int fid : fids) {
-            FMap fm;
-            fm.fid = fid;
-            fm.v_bit = -1;
+            if (timer.elapsed() > time_limit_s) { res.hit_time_limit = true; return res; }
+            int vb = -1;
+            vector<int> scope_bits;
             const auto& fv = factors[fid].vars;
             for (int j = 0; j < (int)fv.size(); ++j) {
-                if (fv[j] == v) fm.v_bit = j;
+                if (fv[j] == v) vb = j;
                 else {
                     int idx = (int)(lower_bound(scope.begin(), scope.end(), fv[j]) - scope.begin());
-                    fm.scope_bits.push_back(idx);
+                    scope_bits.push_back(idx);
                 }
             }
-            fmaps.push_back(std::move(fm));
-        }
-
-        vector<Val> s0(sz, Val(0)), s1(sz, Val(0));
-        for (const auto& fm : fmaps) {
-            if (timer.elapsed() > time_limit_s) { res.hit_time_limit = true; return res; }
-            const auto& tab = factors[fm.fid].tab;
-            int d_other = (int)fm.scope_bits.size();
-            int vb = fm.v_bit;
+            const auto& tab = factors[fid].tab;
+            int d_other = (int)scope_bits.size();
             if (d_other == 0) {
                 Val c0 = tab[0], c1 = tab[1];
                 for (uint64_t m = 0; m < sz; ++m) {
@@ -1130,7 +1149,7 @@ static ExactVEResult<Val> run_exact_ve(
                     s0[m] += c0; s1[m] += c1;
                 }
             } else if (d_other == 1) {
-                int b0 = fm.scope_bits[0];
+                int b0 = scope_bits[0];
                 int i00 = 0, i01 = (vb == 0) ? 2 : 1;
                 int i10 = (1 << vb), i11 = i10 | i01;
                 Val t00 = tab[i00], t01 = tab[i01], t10 = tab[i10], t11 = tab[i11];
@@ -1150,7 +1169,7 @@ static ExactVEResult<Val> run_exact_ve(
                 for (int j = 0; j < fdeg; ++j) if (j != vb) src_pos[p++] = j;
                 size_t v_mask = (1ULL << vb);
                 vector<size_t> bit_contrib(k, 0);
-                for (int t = 0; t < d_other; ++t) bit_contrib[fm.scope_bits[t]] = (1ULL << src_pos[t]);
+                for (int t = 0; t < d_other; ++t) bit_contrib[scope_bits[t]] = (1ULL << src_pos[t]);
                 size_t fidx = 0;
                 s0[0] += tab[0];
                 s1[0] += tab[v_mask];
@@ -1169,10 +1188,8 @@ static ExactVEResult<Val> run_exact_ve(
         }
 
         for (int fid : fids) {
-            alive_f[fid] = 0;
             live_entries -= factors[fid].tab.size();
-            factors[fid].tab.clear();
-            factors[fid].tab.shrink_to_fit();
+            factors[fid] = {};
         }
 
         vector<Val> new_tab(sz);
@@ -1190,11 +1207,11 @@ static ExactVEResult<Val> run_exact_ve(
         if (k == 0) {
             const_sum += new_tab[0];
         } else {
-            int nfid = (int)factors.size();
+            // Each factor occurs in one bucket. Its slot is now free to reuse.
+            int nfid = fids.front();
             live_entries += sz;
             res.peak_entries = max(res.peak_entries, live_entries);
-            factors.push_back({std::move(scope), std::move(new_tab)});
-            alive_f.push_back(1);
+            factors[nfid] = {std::move(scope), std::move(new_tab)};
             place_factor(nfid);
         }
     }
@@ -1248,7 +1265,8 @@ static bool run_dense_step_gather(
     DenseStageTrace& out_tb,
     double time_limit_s,
     const Timer& timer,
-    bool& hit_time
+    bool& hit_time,
+    uint64_t& parallel_gather_steps
 ) {
     const int prev_w = (int)st.prev_f.size();
     const int cur_w = (int)st.cur_f.size();
@@ -1317,6 +1335,9 @@ static bool run_dense_step_gather(
     atomic<bool> timed_out{false};
     #pragma omp parallel for schedule(static) if(cur_sz >= 4096)
     for (size_t cidx = 0; cidx < cur_sz; ++cidx) {
+#ifdef _OPENMP
+        if (cidx == 0 && omp_get_num_threads() > 1) ++parallel_gather_steps;
+#endif
         if (timed_out.load(memory_order_relaxed)) continue;
         if ((cidx & 65535ULL) == 0 && timer.elapsed() > time_limit_s) {
             timed_out.store(true, memory_order_relaxed);
@@ -1643,6 +1664,13 @@ static ExactVEResult<i64> run_exact_dense_frontier_dp(
 ) {
     ExactVEResult<i64> res;
     if (timer.elapsed() > time_limit_s) { res.hit_time_limit = true; return res; }
+    // Preflight per-stage records and both incoming-edge lists before building them.
+    const uint64_t stage_fixed_bytes = sizeof(DenseStageInfo) + sizeof(DenseStageTrace) + 128;
+    const uint64_t incoming_bytes = edges_orig.size() * 4 * sizeof(pair<int, i64>);
+    if (incoming_bytes + (uint64_t)n * stage_fixed_bytes >= mem_budget_bytes) {
+        res.hit_mem_limit = true;
+        return res;
+    }
     vector<int> pos_of(n);
     for (int p = 0; p < n; ++p) pos_of[order[p]] = p;
 
@@ -1664,16 +1692,15 @@ static ExactVEResult<i64> run_exact_dense_frontier_dp(
     vector<vector<int>> active;
     int max_w = 0;
     uint64_t sum_fw = 0;
-    const uint64_t stage_fixed_bytes = sizeof(DenseStageInfo) + 64ULL;
     if (!build_frontiers_budgeted(
-            n, last_nbr, 24ULL, stage_fixed_bytes, mem_budget_bytes, time_limit_s, timer,
+            n, last_nbr, 24ULL, stage_fixed_bytes, mem_budget_bytes - incoming_bytes, time_limit_s, timer,
             active, max_w, sum_fw, res.hit_mem_limit, res.hit_time_limit)) {
         return res;
     }
     if (max_w > 60) { res.hit_mem_limit = true; return res; }
     int eff_w = zero_field_sym ? max(0, max_w - 1) : max_w;
     if (eff_w > max_eff_w) { res.hit_mem_limit = true; return res; }
-    uint64_t stages_overhead_bytes = (uint64_t)n * stage_fixed_bytes + sum_fw * 24ULL;
+    uint64_t stages_overhead_bytes = incoming_bytes + (uint64_t)n * stage_fixed_bytes + sum_fw * 24ULL;
     uint64_t max_states = 1ULL << eff_w;
     uint64_t dp_pair_bytes = 2ULL * max_states * sizeof(i64);
     if (stages_overhead_bytes >= mem_budget_bytes || dp_pair_bytes > mem_budget_bytes - stages_overhead_bytes) {
@@ -1753,10 +1780,8 @@ static ExactVEResult<i64> run_exact_dense_frontier_dp(
         bool hit_t = false;
         bool ok = false;
         if (stages[s].use_gather) {
-            int cw = (int)stages[s].cur_f.size();
-            int ce = (zero_field_sym && cw > 0) ? (cw - 1) : cw;
-            if ((1ULL << ce) >= 4096ULL) ++res.parallel_gather_steps;
-            ok = run_dense_step_gather(s, stages[s], zero_field_sym, dp_p, dp_c, rec_tb, tr, time_limit_s, timer, hit_t);
+            ok = run_dense_step_gather(s, stages[s], zero_field_sym, dp_p, dp_c, rec_tb, tr,
+                                       time_limit_s, timer, hit_t, res.parallel_gather_steps);
         } else {
             ++res.scatter_steps;
             ok = run_dense_step_scatter(s, stages[s], zero_field_sym, dp_p, dp_c, rec_tb, tr, time_limit_s, timer, hit_t);
@@ -1962,10 +1987,16 @@ static ExactVEResult<i64> run_exact_dense_frontier_dp(
 struct WmbFactor {
     vector<int> vars;
     vector<i128> vals;
+
+    uint64_t payload_bytes() const {
+        // Allow for alignment and allocator overhead on both buffers.
+        return vars.capacity() * sizeof(int) + vals.capacity() * sizeof(i128) + 48;
+    }
 };
 
 struct SuffixStage {
-    vector<pair<vector<int>, vector<i128>>> terms;
+    using Term = pair<vector<int>, vector<i128>>;
+    vector<Term> terms;
     i128 const_term = 0;
 };
 
@@ -2138,6 +2169,11 @@ static void run_forward_pruned_impl(
             nxt.reserve(beam.size() * 2);
             int b_lo = 0, b_hi = (s == fixed_p) ? 0 : 1;
             for (int32_t pidx = 0; pidx < (int32_t)beam.size(); ++pidx) {
+                if ((pidx & 15) == 0 && timer.elapsed() >= time_limit_s) {
+                    res.hit_time_limit = true;
+                    beam_finished = false;
+                    break;
+                }
                 const auto& nd = beam[pidx];
                 Key base_mask = make_empty_key((Key*)nullptr, key_nwords);
                 for (const auto& [ob, nb] : keep_map[s])
@@ -2154,7 +2190,7 @@ static void run_forward_pruned_impl(
                     nxt.push_back({ng + R, ng, std::move(nm), pidx, (uint8_t)b});
                 }
             }
-            if (nxt.empty()) { beam.clear(); break; }
+            if (!beam_finished || nxt.empty()) { beam.clear(); break; }
             sort(nxt.begin(), nxt.end(), [](const BeamNode& a, const BeamNode& b) {
                 if (a.mask != b.mask) return a.mask < b.mask;
                 return a.g < b.g;
@@ -2243,7 +2279,7 @@ static void run_forward_pruned_impl(
         int b_lo = 0, b_hi = (s == fixed_p) ? 0 : 1;
 
         for (int idx = 0; idx < (int)cur_layer.size(); ++idx) {
-            if ((idx & 4095) == 0 && timer.elapsed() > time_limit_s) {
+            if ((idx & 63) == 0 && timer.elapsed() > time_limit_s) {
                 capped = true;
                 res.hit_time_limit = true;
                 break;
@@ -2350,6 +2386,23 @@ static PrunedDPResult run_wmb_pruned_frontier_dp(
     PrunedDPResult res;
     Timer t_wmb;
 
+    const uint64_t wmb_mem_cap = (mem_budget_bytes / 10ULL) * 7ULL;
+    // Permuted edges, incoming edges and both directions of weighted adjacency.
+    const uint64_t graph_bytes = (uint64_t)n * (2 * sizeof(vector<pair<int, i64>>) + 64)
+        + edges_orig.size() * (sizeof(tuple<int, int, i64>) + 6 * sizeof(pair<int, i64>));
+    // Every mini-bucket consumes at least one factor before producing one.
+    // Reusing those slots caps descriptor storage at the input factor count.
+    const uint64_t slots = n + edges_orig.size();
+    const uint64_t factor_bytes = slots * (sizeof(WmbFactor) + 3 * sizeof(int))
+        + (uint64_t)n * (sizeof(vector<int>) + 24);
+    if (graph_bytes + factor_bytes + (uint64_t)n * sizeof(SuffixStage) >= wmb_mem_cap) {
+        res.aborted = res.hit_mem_limit = res.has_lb = true;
+        res.best_x.assign(n, 0);
+        res.ub = 0;
+        res.lb = trivial_lb_int_128(n, lin_orig, edges_orig);
+        return res;
+    }
+
     vector<int> pos_of(n);
     for (int p = 0; p < n; ++p) pos_of[order[p]] = p;
 
@@ -2395,83 +2448,89 @@ static PrunedDPResult run_wmb_pruned_frontier_dp(
         for (int p = 0; p < n; ++p) res.best_x[order[p]] = best_xp[p];
     };
 
+    auto stop_wmb = [&](bool timed_out) {
+        res.aborted = true;
+        res.hit_time_limit = timed_out;
+        if (!timed_out) res.hit_mem_limit = true;
+        res.wmb_s = t_wmb.elapsed();
+        populate_partial();
+        return std::move(res);
+    };
+    auto expired = [&](size_t iteration) {
+        return (iteration & 16383) == 0 && timer.elapsed() >= time_limit_s;
+    };
+
     vector<int> last_nbr(n, 0);
     for (int p = 0; p < n; ++p) last_nbr[p] = p;
     for (const auto& [pu, pv, w] : edges) last_nbr[pu] = max(last_nbr[pu], pv);
 
     // Preflight frontier storage in O(n) via diff array before allocating active_at!
-    const uint64_t wmb_mem_cap = (mem_budget_bytes / 10ULL) * 7ULL;
     vector<vector<int>> active_at;
     int max_fw = 0;
     uint64_t sum_fw = 0;
     bool front_mem = false, front_time = false;
     if (!build_frontiers_budgeted(
-            n, last_nbr, 16ULL, 64ULL, mem_budget_bytes, time_limit_s, timer,
+            n, last_nbr, 16ULL, 64ULL, wmb_mem_cap - graph_bytes, time_limit_s, timer,
             active_at, max_fw, sum_fw, front_mem, front_time)) {
-        res.aborted = true;
-        if (front_mem) res.hit_mem_limit = true;
-        if (front_time) res.hit_time_limit = true;
-        res.wmb_s = t_wmb.elapsed();
-        populate_partial();
-        return res;
+        return stop_wmb(front_time);
     }
-    const uint64_t frontier_bytes = sum_fw * 8ULL + (uint64_t)n * 32ULL;
-    const uint64_t init_wmb_est = ((uint64_t)n + (uint64_t)edges.size()) * (sizeof(WmbFactor) + 4ULL * sizeof(i128) + 32ULL);
-    if (frontier_bytes + init_wmb_est >= wmb_mem_cap) {
-        res.aborted = true;
-        res.hit_mem_limit = true;
-        res.wmb_s = t_wmb.elapsed();
-        populate_partial();
-        return res;
-    }
+    const uint64_t frontier_bytes = graph_bytes + sum_fw * 8ULL + (uint64_t)n * 32ULL;
+    const uint64_t fixed_bytes = frontier_bytes + factor_bytes;
+    if (fixed_bytes + (uint64_t)n * sizeof(SuffixStage) >= wmb_mem_cap) return stop_wmb(false);
 
     const bool use_wide_key = force_wide_key || (max_fw > 126);
 
     vector<WmbFactor> active_factors;
-    active_factors.reserve(n + edges.size());
-    vector<char> fact_alive;
+    active_factors.reserve(slots);
+    vector<int> free_slots;
+    free_slots.reserve(slots);
+    vector<vector<int>> bkt(n);
     i128 c_const = 0;
     vector<SuffixStage> suffixes(n);
-    uint64_t wmb_live_bytes = frontier_bytes;
-    uint64_t suffix_store_bytes = 0;
+    uint64_t live_payload = 0;
+    uint64_t suffix_store_bytes = suffixes.capacity() * sizeof(SuffixStage);
 
     auto add_factor = [&](vector<int> vs, vector<i128> vals) {
         if (vs.empty()) { c_const += vals[0]; return; }
-        wmb_live_bytes += (uint64_t)vals.size() * sizeof(i128) + sizeof(WmbFactor) + (uint64_t)vs.size() * sizeof(int);
-        active_factors.push_back({std::move(vs), std::move(vals)});
-        fact_alive.push_back(1);
-    };
-
-    vector<vector<int>> bkt(n);
-    auto place_wmb = [&](int fid) {
-        int mx = active_factors[fid].vars.back();
-        bkt[mx].push_back(fid);
+        int fid;
+        if (free_slots.empty()) {
+            fid = (int)active_factors.size();
+            active_factors.emplace_back();
+        } else {
+            fid = free_slots.back();
+            free_slots.pop_back();
+        }
+        bkt[vs.back()].push_back(fid);
+        active_factors[fid] = {std::move(vs), std::move(vals)};
+        live_payload += active_factors[fid].payload_bytes();
     };
 
     for (int p = n - 1; p >= 0; --p) {
-        if (timer.elapsed() > time_limit_s) {
-            res.aborted = true;
-            res.hit_time_limit = true;
-            res.wmb_s = t_wmb.elapsed();
-            populate_partial();
-            return res;
+        if (timer.elapsed() >= time_limit_s) return stop_wmb(true);
+        const uint64_t live_count = active_factors.size() - free_slots.size();
+        // Reserve the complete snapshot before copying. Each retained term has
+        // two vector descriptors, a bit-index buffer and its own table.
+        const uint64_t snapshot_bytes = live_count * sizeof(SuffixStage::Term) + live_payload + 24;
+        const uint64_t inputs = incoming[p].size() + (lin[p] != 0);
+        const uint64_t incoming_bytes = inputs * (4 * sizeof(i128) + 2 * sizeof(int) + 48);
+        const uint64_t live_bytes = fixed_bytes + live_payload + incoming_bytes;
+        if (run_forward_dp && live_bytes + suffix_store_bytes + snapshot_bytes > wmb_mem_cap) {
+            // Keep computing the WMB bound after dropping forward traceback.
+            run_forward_dp = false;
+            res.hit_mem_limit = true;
+            vector<SuffixStage>().swap(suffixes);
+            suffix_store_bytes = 0;
         }
+        if (live_bytes > wmb_mem_cap) return stop_wmb(false);
         if (run_forward_dp) {
             SuffixStage& st = suffixes[p];
             st.const_term = c_const;
+            st.terms.reserve(live_count);
+            suffix_store_bytes += snapshot_bytes;
             const auto& front = active_at[p];
             for (int fid = 0; fid < (int)active_factors.size(); ++fid) {
-                if (!fact_alive[fid]) continue;
-                uint64_t add_b = (uint64_t)active_factors[fid].vals.size() * sizeof(i128);
-                if (wmb_live_bytes + suffix_store_bytes + add_b > wmb_mem_cap) {
-                    // Drop suffix storage for forward DP rather than OOMing; continue WMB for certified dual bound!
-                    run_forward_dp = false;
-                    res.hit_mem_limit = true;
-                    suffixes.clear();
-                    suffixes.shrink_to_fit();
-                    suffix_store_bytes = 0;
-                    break;
-                }
+                if (expired(fid)) return stop_wmb(true);
+                if (active_factors[fid].vals.empty()) continue;
                 const auto& fv = active_factors[fid].vars;
                 vector<int> fbits;
                 fbits.reserve(fv.size());
@@ -2480,24 +2539,17 @@ static PrunedDPResult run_wmb_pruned_frontier_dp(
                     fbits.push_back(idx);
                 }
                 st.terms.emplace_back(std::move(fbits), active_factors[fid].vals);
-                suffix_store_bytes += add_b;
             }
         }
 
         if (lin[p] != 0) {
-            int fid = (int)active_factors.size();
             add_factor({p}, {0, (i128)lin[p] * WMB_SCALE});
-            place_wmb(fid);
         }
         for (const auto& [u, w] : incoming[p]) {
-            int fid = (int)active_factors.size();
             add_factor({u, p}, {0, 0, 0, (i128)w * WMB_SCALE});
-            place_wmb(fid);
         }
 
-        vector<int> fids;
-        for (int fid : bkt[p]) if (fact_alive[fid]) fids.push_back(fid);
-        bkt[p].clear();
+        auto fids = std::move(bkt[p]);
         if (fids.empty()) continue;
 
         sort(fids.begin(), fids.end(), [&](int a, int b) {
@@ -2512,6 +2564,7 @@ static PrunedDPResult run_wmb_pruned_frontier_dp(
             for (int u : active_factors[fid].vars) if (u != p) f_other.push_back(u);
             int best_mb = -1, best_ov = -1, best_new_sz = 1000000;
             for (int k = 0; k < (int)mbs.size(); ++k) {
+                if (expired(k)) return stop_wmb(true);
                 int ov = 0;
                 for (int u : f_other) if (binary_search(mbs[k].scope.begin(), mbs[k].scope.end(), u)) ++ov;
                 int usz = (int)mbs[k].scope.size() + (int)f_other.size() - ov;
@@ -2538,16 +2591,13 @@ static PrunedDPResult run_wmb_pruned_frontier_dp(
             int d = (int)mbs[k].scope.size();
             if (d >= 30) { step_mem_ok = false; break; }
             // Account for simultaneous live input tabs[k] (2*2^d) AND output factor (2^d) + descriptor
-            uint64_t tb_b = (3ULL << d) * sizeof(i128) + sizeof(WmbFactor) + (uint64_t)d * sizeof(int);
+            uint64_t tb_b = (3ULL << d) * sizeof(i128) + sizeof(WmbFactor) + 48
+                          + mbs[k].scope.capacity() * sizeof(int);
             if (tb_b > wmb_mem_cap || step_tab_bytes > wmb_mem_cap - tb_b) { step_mem_ok = false; break; }
             step_tab_bytes += tb_b;
         }
-        if (!step_mem_ok || wmb_live_bytes + suffix_store_bytes + step_tab_bytes > wmb_mem_cap) {
-            res.aborted = true;
-            res.hit_mem_limit = true;
-            res.wmb_s = t_wmb.elapsed();
-            populate_partial();
-            return res;
+        if (!step_mem_ok || fixed_bytes + live_payload + suffix_store_bytes + step_tab_bytes > wmb_mem_cap) {
+            return stop_wmb(false);
         }
 
         vector<vector<i128>> tabs(r);
@@ -2567,12 +2617,17 @@ static PrunedDPResult run_wmb_pruned_frontier_dp(
                 size_t pmask = (1ULL << pb);
                 if (d_other == 0) {
                     i128 v0 = fvals[0], v1 = fvals[1];
-                    for (size_t m = 0; m < half; ++m) { tabs[k][m] += v0; tabs[k][m + half] += v1; }
+                    for (size_t m = 0; m < half; ++m) {
+                        if (expired(m)) return stop_wmb(true);
+                        tabs[k][m] += v0;
+                        tabs[k][m + half] += v1;
+                    }
                 } else if (d_other == 1) {
                     int sb = map_bit[0];
                     size_t smask = 1ULL << sb;
                     i128 a00 = fvals[0], a01 = fvals[1], a10 = fvals[2], a11 = fvals[3];
                     for (size_t m = 0; m < half; ++m) {
+                        if (expired(m)) return stop_wmb(true);
                         if (m & smask) { tabs[k][m] += a01; tabs[k][m + half] += a11; }
                         else           { tabs[k][m] += a00; tabs[k][m + half] += a10; }
                     }
@@ -2583,6 +2638,7 @@ static PrunedDPResult run_wmb_pruned_frontier_dp(
                     tabs[k][0] += fvals[0];
                     tabs[k][half] += fvals[pmask];
                     for (size_t m = 1; m < half; ++m) {
+                        if (expired(m - 1)) return stop_wmb(true);
                         int lsb = __builtin_ctzll(m);
                         fidx += contrib[lsb];
                         for (int b = 0; b < lsb; ++b) fidx -= contrib[b];
@@ -2594,10 +2650,9 @@ static PrunedDPResult run_wmb_pruned_frontier_dp(
         }
 
         for (int fid : fids) {
-            fact_alive[fid] = 0;
-            wmb_live_bytes -= (uint64_t)active_factors[fid].vals.size() * sizeof(i128);
-            active_factors[fid].vals.clear();
-            active_factors[fid].vals.shrink_to_fit();
+            live_payload -= active_factors[fid].payload_bytes();
+            active_factors[fid] = {};
+            free_slots.push_back(fid);
         }
 
         if (r >= 2 && p != fixed_p) {
@@ -2607,6 +2662,7 @@ static PrunedDPResult run_wmb_pruned_frontier_dp(
                 size_t half = tabs[k].size() / 2;
                 i128 mn0 = tabs[k][0], mn1 = tabs[k][half];
                 for (size_t m = 1; m < half; ++m) {
+                    if (expired(m - 1)) return stop_wmb(true);
                     if (tabs[k][m] < mn0) mn0 = tabs[k][m];
                     if (tabs[k][m + half] < mn1) mn1 = tabs[k][m + half];
                 }
@@ -2620,7 +2676,11 @@ static PrunedDPResult run_wmb_pruned_frontier_dp(
                 i128 d1 = (k < r - 1) ? (avg1 - m1[k]) : (-dsum1);
                 if (k < r - 1) { dsum0 += d0; dsum1 += d1; }
                 size_t half = tabs[k].size() / 2;
-                for (size_t m = 0; m < half; ++m) { tabs[k][m] += d0; tabs[k][m + half] += d1; }
+                for (size_t m = 0; m < half; ++m) {
+                    if (expired(m)) return stop_wmb(true);
+                    tabs[k][m] += d0;
+                    tabs[k][m + half] += d1;
+                }
             }
 
             unordered_map<int, vector<pair<int, int>>> shared_u;
@@ -2637,6 +2697,7 @@ static PrunedDPResult run_wmb_pruned_frontier_dp(
                     size_t half = tabs[k].size() / 2, umask = 1ULL << j;
                     i128 mn[4]; bool init[4] = {false, false, false, false};
                     for (size_t m = 0; m < half; ++m) {
+                        if (expired(m)) return stop_wmb(true);
                         int bu = (m & umask) ? 1 : 0;
                         i128 v0 = tabs[k][m], v1 = tabs[k][m + half];
                         if (!init[bu] || v0 < mn[bu]) { mn[bu] = v0; init[bu] = true; }
@@ -2656,6 +2717,7 @@ static PrunedDPResult run_wmb_pruned_frontier_dp(
                     int k = occs[idx].first, j = occs[idx].second;
                     size_t half = tabs[k].size() / 2, umask = 1ULL << j;
                     for (size_t m = 0; m < half; ++m) {
+                        if (expired(m)) return stop_wmb(true);
                         int bu = (m & umask) ? 1 : 0;
                         tabs[k][m] += delta[bu];
                         tabs[k][m + half] += delta[2 + bu];
@@ -2667,17 +2729,11 @@ static PrunedDPResult run_wmb_pruned_frontier_dp(
         for (int k = 0; k < r; ++k) {
             size_t half = tabs[k].size() / 2;
             vector<i128> out(half);
-            if (p == fixed_p) {
-                for (size_t m = 0; m < half; ++m) out[m] = tabs[k][m];
-            } else {
-                for (size_t m = 0; m < half; ++m) out[m] = min(tabs[k][m], tabs[k][m + half]);
+            for (size_t m = 0; m < half; ++m) {
+                if (expired(m)) return stop_wmb(true);
+                out[m] = (p == fixed_p) ? tabs[k][m] : min(tabs[k][m], tabs[k][m + half]);
             }
-            if (mbs[k].scope.empty()) c_const += out[0];
-            else {
-                int nfid = (int)active_factors.size();
-                add_factor(std::move(mbs[k].scope), std::move(out));
-                place_wmb(nfid);
-            }
+            add_factor(std::move(mbs[k].scope), std::move(out));
         }
     }
 
@@ -2712,8 +2768,8 @@ static PrunedDPResult run_wmb_pruned_frontier_dp(
         }
     }
 
-    if (run_forward_dp && !suffixes.empty() && mem_budget_bytes > suffix_store_bytes + frontier_bytes) {
-        uint64_t fwd_mem = mem_budget_bytes - suffix_store_bytes - frontier_bytes;
+    if (run_forward_dp && !suffixes.empty() && mem_budget_bytes > suffix_store_bytes + fixed_bytes) {
+        uint64_t fwd_mem = mem_budget_bytes - suffix_store_bytes - fixed_bytes;
         if (!use_wide_key) {
             run_forward_pruned_impl<u128, U128Hash>(
                 n, 2, lin, incoming, wadj, active_at, suffixes, order, fixed_p,
@@ -2922,8 +2978,8 @@ int main(int argc, char** argv) {
 
         vector<i64> lin_i(n, 0);
         vector<double> lin_d(n, 0.0);
-        vector<vector<double>> raw_lin_d;
-        vector<char> inexact_merge_v;
+        vector<vector<double>> vertex_terms;
+        bool inexact_merge = false;
         bool input_error = false;
         bool float_overflow = false;
         if (is_exact_int) {
@@ -2938,8 +2994,7 @@ int main(int argc, char** argv) {
                 }
             }
         } else {
-            raw_lin_d.resize(n);
-            inexact_merge_v.assign(n, 0);
+            vertex_terms.resize(n);
             for (int i = 0; i < n; ++i) {
                 string wtok;
                 if (!(cin >> wtok)) {
@@ -2951,14 +3006,13 @@ int main(int argc, char** argv) {
                 } else if (!isfinite(lin_d[i])) {
                     float_overflow = true;
                 } else if (lin_d[i] != 0.0) {
-                    raw_lin_d[i].push_back(lin_d[i]);
+                    vertex_terms[i].push_back(lin_d[i]);
                 }
             }
         }
 
         vector<tuple<int, int, i64>> edges_i;
         vector<tuple<int, int, double>> edges_d;
-        vector<tuple<int, int, double>> raw_edges_d;
         vector<vector<int>> adj(n);
         bool int_overflow = false;
         if (is_exact_int) {
@@ -3026,7 +3080,6 @@ int main(int argc, char** argv) {
             }
         } else {
             map<pair<int, int>, vector<double>> merged_terms_d;
-            raw_edges_d.reserve(m);
             for (int k = 0; k < m; ++k) {
                 string utok, vtok, wtok;
                 if (!(cin >> utok >> vtok >> wtok)) {
@@ -3046,11 +3099,10 @@ int main(int argc, char** argv) {
                 }
                 if (input_error || float_overflow || w == 0.0) continue;
                 if (u == v) {
-                    raw_lin_d[u].push_back(w);
+                    vertex_terms[u].push_back(w);
                     continue;
                 }
                 if (u > v) swap(u, v);
-                raw_edges_d.emplace_back(u, v, w);
                 merged_terms_d[{u, v}].push_back(w);
             }
             if (input_error) {
@@ -3062,18 +3114,18 @@ int main(int argc, char** argv) {
                      << ",\"obj\":null,\"lb\":null,\"x\":null}\n" << flush;
                 continue;
             }
-            double total_abs_d = 0.0;
+            long double total_abs_d = 0.0L;
             for (int i = 0; i < n && !float_overflow; ++i) {
-                if (!raw_lin_d[i].empty()) {
+                if (!vertex_terms[i].empty()) {
                     bool ex = true, ov = false;
-                    lin_d[i] = exact_expand_sum(raw_lin_d[i], ex, ov);
+                    lin_d[i] = exact_expand_sum(vertex_terms[i], ex, ov);
                     if (ov || !isfinite(lin_d[i])) float_overflow = true;
-                    if (!ex) inexact_merge_v[i] = 1;
+                    if (!ex) inexact_merge = true;
                 } else {
                     lin_d[i] = 0.0;
                 }
                 total_abs_d += fabs(lin_d[i]);
-                if (!isfinite(total_abs_d)) float_overflow = true;
+                if (total_abs_d > numeric_limits<double>::max()) float_overflow = true;
             }
             edges_d.reserve(merged_terms_d.size());
             for (const auto& [uv, terms] : merged_terms_d) {
@@ -3085,13 +3137,10 @@ int main(int argc, char** argv) {
                     break;
                 }
                 int u = uv.first, v = uv.second;
-                if (!ex) {
-                    inexact_merge_v[u] = 1;
-                    inexact_merge_v[v] = 1;
-                }
+                if (!ex) inexact_merge = true;
                 if (w == 0.0) continue;
                 total_abs_d += fabs(w);
-                if (!isfinite(total_abs_d)) {
+                if (total_abs_d > numeric_limits<double>::max()) {
                     float_overflow = true;
                     break;
                 }
@@ -3099,8 +3148,11 @@ int main(int argc, char** argv) {
                 adj[u].push_back(v);
                 adj[v].push_back(u);
             }
-            if (float_overflow) {
-                cout << "{\"status\":\"ERROR_OVERFLOW\",\"n\":" << n << ",\"m\":" << edges_d.size()
+            // Every downstream stage uses one binary64 coefficient per pair.
+            // A rounded merge would change the problem before optimization.
+            if (float_overflow || inexact_merge) {
+                const char* error = float_overflow ? "ERROR_OVERFLOW" : "ERROR_INEXACT_MERGE";
+                cout << "{\"status\":\"" << error << "\",\"n\":" << n << ",\"m\":" << edges_d.size()
                      << ",\"n_comp\":0,\"n_iso\":0,\"max_comp_n\":0,"
                      << "\"dg\":0,\"md_w\":0,\"mf_w\":0,\"fw\":0,\"is_thin\":false,\"any_thin\":false,\"zero_field\":false,"
                      << "\"hub_fixed\":0,\"ve_comps\":0,\"dense_comps\":0,\"pruned_comps\":0,\"bound_comps\":0,\"skip_comps\":0,"
@@ -3128,6 +3180,26 @@ int main(int argc, char** argv) {
         vector<char> hub_fixed_v(n, 0);
         int hub_fixed_cnt = 0;
         {
+            // Compute fields once on the merged graph. Cancelled edges cannot
+            // introduce vertices outside the component being tested.
+            vector<i128> field_i;
+            if (is_exact_int) {
+                field_i.resize(n);
+                for (int u = 0; u < n; ++u) field_i[u] = (i128)2 * lin_i[u];
+                for (const auto& [u, v, w] : edges_i) {
+                    field_i[u] += w;
+                    field_i[v] += w;
+                }
+            } else {
+                for (int u = 0; u < n; ++u) {
+                    vertex_terms[u].clear();
+                    if (lin_d[u] != 0) vertex_terms[u].push_back(2 * lin_d[u]);
+                }
+                for (const auto& [u, v, w] : edges_d) {
+                    vertex_terms[u].push_back(w);
+                    vertex_terms[v].push_back(w);
+                }
+            }
             vector<int> init_cid(n, -1);
             for (int i = 0; i < n; ++i) {
                 if (adj[i].empty() || init_cid[i] != -1) continue;
@@ -3151,76 +3223,21 @@ int main(int argc, char** argv) {
                 double avg_deg = (double)sum_deg / nc;
                 if (max_deg < 8 || (double)max_deg < 2.0 * avg_deg) continue;
 
-                bool zf = true;
-                if (is_exact_int) {
-                    unordered_map<int, i128> h;
-                    h.reserve(nc * 2);
-                    for (int u : cv) h[u] = (i128)2 * lin_i[u];
-                    for (const auto& [u, v, w] : edges_i) {
-                        if (h.count(u)) { h[u] += w; h[v] += w; }
-                    }
-                    for (int u : cv) if (h[u] != 0) { zf = false; break; }
-                } else {
-                    unordered_map<int, vector<double>> h_terms;
-                    h_terms.reserve(nc * 2);
-                    for (int u : cv) {
-                        if (inexact_merge_v[u]) {
-                            zf = false;
-                            break;
-                        }
-                        auto& vec = h_terms[u];
-                        for (double lv : raw_lin_d[u]) {
-                            double two_l = 2.0 * lv;
-                            if (!isfinite(two_l) || (lv != 0.0 && two_l * 0.5 != lv)) {
-                                zf = false;
-                                break;
-                            }
-                            vec.push_back(two_l);
-                        }
-                        if (!zf) break;
-                    }
-                    if (zf) {
-                        for (const auto& [u, v, w] : raw_edges_d) {
-                            auto it_u = h_terms.find(u);
-                            if (it_u != h_terms.end()) {
-                                it_u->second.push_back(w);
-                                h_terms[v].push_back(w);
-                            }
-                        }
-                        for (int u : cv) {
-                            if (!exact_double_sum_is_zero(h_terms[u])) {
-                                zf = false;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if (zf) {
+                if (all_of(cv.begin(), cv.end(), [&](int u) {
+                    return is_exact_int ? field_i[u] == 0 : exact_double_sum_is_zero(vertex_terms[u]);
+                })) {
                     hub_fixed_v[v_star] = 1;
                     ++hub_fixed_cnt;
                 }
             }
         }
 
-        // Rebuild edges/adj excluding hub_fixed_v
-        vector<tuple<int, int, i64>> rem_edges_i;
-        vector<tuple<int, int, double>> rem_edges_d;
-        vector<vector<int>> radj(n);
-        if (is_exact_int) {
-            rem_edges_i.reserve(edges_i.size());
-            for (const auto& [u, v, w] : edges_i) {
-                if (hub_fixed_v[u] || hub_fixed_v[v]) continue;
-                rem_edges_i.emplace_back(u, v, w);
-                radj[u].push_back(v);
-                radj[v].push_back(u);
-            }
-        } else {
-            rem_edges_d.reserve(edges_d.size());
-            for (const auto& [u, v, w] : edges_d) {
-                if (hub_fixed_v[u] || hub_fixed_v[v]) continue;
-                rem_edges_d.emplace_back(u, v, w);
-                radj[u].push_back(v);
-                radj[v].push_back(u);
+        vertex_terms.clear();
+
+        // Peel hubs in place. Keep the original coefficients for fallback bounds.
+        if (hub_fixed_cnt) {
+            for (auto& nb : adj) {
+                nb.erase(remove_if(nb.begin(), nb.end(), [&](int v) { return hub_fixed_v[v]; }), nb.end());
             }
         }
 
@@ -3237,7 +3254,7 @@ int main(int argc, char** argv) {
                 x_sol[i] = 0;
                 continue;
             }
-            if (radj[i].empty()) {
+            if (adj[i].empty()) {
                 ++n_iso;
                 if (is_exact_int) {
                     if (lin_i[i] < 0) { x_sol[i] = 1; obj_iso_i += lin_i[i]; }
@@ -3254,7 +3271,7 @@ int main(int argc, char** argv) {
             while (!q.empty()) {
                 int u = q.front(); q.pop();
                 comps[cid].push_back(u);
-                for (int v : radj[u]) if (comp_id[v] == -1) { comp_id[v] = cid; q.push(v); }
+                for (int v : adj[u]) if (comp_id[v] == -1) { comp_id[v] = cid; q.push(v); }
             }
             sort(comps[cid].begin(), comps[cid].end());
         }
@@ -3267,12 +3284,14 @@ int main(int argc, char** argv) {
         vector<vector<tuple<int, int, i64>>> comp_edges_i(C);
         vector<vector<tuple<int, int, double>>> comp_edges_d(C);
         if (is_exact_int) {
-            for (const auto& [u, v, w] : rem_edges_i) {
+            for (const auto& [u, v, w] : edges_i) {
+                if (hub_fixed_v[u] || hub_fixed_v[v]) continue;
                 int c = comp_id[u];
                 comp_edges_i[c].emplace_back(local_idx[u], local_idx[v], w);
             }
         } else {
-            for (const auto& [u, v, w] : rem_edges_d) {
+            for (const auto& [u, v, w] : edges_d) {
+                if (hub_fixed_v[u] || hub_fixed_v[v]) continue;
                 int c = comp_id[u];
                 comp_edges_d[c].emplace_back(local_idx[u], local_idx[v], w);
             }
@@ -3296,11 +3315,15 @@ int main(int argc, char** argv) {
         double total_obj_d = obj_iso_d, total_lb_d = 0.0;
         if (!is_exact_int) {
             for (int i = 0; i < n; ++i) {
-                if (!hub_fixed_v[i] && radj[i].empty() && lin_d[i] < 0.0) {
+                if (!hub_fixed_v[i] && adj[i].empty() && lin_d[i] < 0.0) {
                     total_lb_d = add_down_f64(total_lb_d, lin_d[i]);
                 }
             }
         }
+
+        vector<vector<int>>().swap(adj);
+        vector<int>().swap(comp_id);
+        vector<int>().swap(local_idx);
 
         vector<int> comp_order(C);
         iota(comp_order.begin(), comp_order.end(), 0);
@@ -3329,17 +3352,8 @@ int main(int argc, char** argv) {
                 total_obj_i += cobj;
                 total_lb_i += clb;
             } else {
-                // Trivial valid primal (all-zero = 0.0) and conservative downward-rounded dual LB
-                double clb = 0.0;
-                for (int j = 0; j < nc; ++j) {
-                    x_sol[comps[c][j]] = 0;
-                    if (lin_d[comps[c][j]] < 0.0) clb = add_down_f64(clb, lin_d[comps[c][j]]);
-                }
-                for (const auto& [u, v, w] : comp_edges_d[c]) {
-                    if (w < 0.0) clb = add_down_f64(clb, w);
-                }
-                total_obj_d += 0.0;
-                total_lb_d = add_down_f64(total_lb_d, clb);
+                // This component contributes zero to the incumbent.
+                for (int u : comps[c]) x_sol[u] = 0;
             }
         };
 
@@ -3484,15 +3498,18 @@ int main(int argc, char** argv) {
                 bool comp_done = false;
                 bool comp_solved = false;
                 bool ve_mem_hit = false;
-                bool can_run_ve_order = (!mf_plan.aborted && mf_w <= B.ve_max_w)
-                                     || (ord_hit_time && !ord_hit_mem_cutoff && (int)mf_plan.order.size() == nc && B.ve_max_w >= 0);
+                // Degeneracy and the completed prefix both lower-bound the
+                // elimination width, even when ordering ran out of time.
+                const bool ve_width_exceeded = max(dg, mf_plan.width) > B.ve_max_w;
+                bool can_run_ve_order = !ve_width_exceeded && (!mf_plan.aborted ||
+                    (ord_hit_time && !ord_hit_mem_cutoff && (int)mf_plan.order.size() == nc));
                 if (can_run_ve_order && (!is_exact_int || comp_i64_safe) && total_timer.elapsed() < B.time_limit_s) {
                     if (mf_plan.aborted || mf_plan.total_entries <= B.ve_mem_bytes) {
                         if (is_exact_int) {
                             vector<i64> clin(nc);
                             for (int j = 0; j < nc; ++j) clin[j] = lin_i[comps[c][j]];
                             auto ve = run_exact_ve<i64>(
-                                nc, clin, comp_edges_i[c], mf_plan.order, B.time_limit_s, total_timer, B.ve_mem_bytes
+                                nc, clin, comp_edges_i[c], mf_plan.order, B, total_timer
                             );
                             if (ve.ok && eval_qubo_int_128(nc, clin, comp_edges_i[c], ve.x) == (i128)ve.opt) {
                                 for (int j = 0; j < nc; ++j) x_sol[comps[c][j]] = ve.x[j];
@@ -3507,7 +3524,7 @@ int main(int argc, char** argv) {
                             vector<double> clin(nc);
                             for (int j = 0; j < nc; ++j) clin[j] = lin_d[comps[c][j]];
                             auto ve = run_exact_ve<double>(
-                                nc, clin, comp_edges_d[c], mf_plan.order, B.time_limit_s, total_timer, B.ve_mem_bytes
+                                nc, clin, comp_edges_d[c], mf_plan.order, B, total_timer
                             );
                             if (ve.ok) {
                                 for (int j = 0; j < nc; ++j) x_sol[comps[c][j]] = ve.x[j];
@@ -3523,7 +3540,7 @@ int main(int argc, char** argv) {
                     } else {
                         ve_mem_hit = true;
                     }
-                } else if (B.ve_mem_capped && (ord_hit_mem_cutoff || (!mf_plan.aborted && mf_w > B.ve_max_w))) {
+                } else if (B.ve_mem_capped && (ord_hit_mem_cutoff || ve_width_exceeded)) {
                     ve_mem_hit = true;
                 } else if (!is_exact_int && ord_hit_time && total_timer.elapsed() >= B.time_limit_s) {
                     comp_hit_time = true;
@@ -3646,15 +3663,27 @@ int main(int argc, char** argv) {
                 for (const auto& [u, v, w] : edges_i) if (w < 0) total_lb_i += w;
             } else {
                 total_obj_d = 0.0;
-                total_lb_d = 0.0;
-                for (int i = 0; i < n; ++i) if (lin_d[i] < 0.0) total_lb_d = add_down_f64(total_lb_d, lin_d[i]);
-                for (const auto& [u, v, w] : edges_d) if (w < 0.0) total_lb_d = add_down_f64(total_lb_d, w);
             }
+        }
+
+        if (!is_exact_int && !all_optimal) {
+            // Rounding a completed VE objective downward cannot undo roundoff
+            // inside VE. Bound every component from its input coefficients.
+            total_lb_d = 0.0;
+            for (double w : lin_d) if (w < 0.0) total_lb_d = add_down_f64(total_lb_d, w);
+            for (const auto& [u, v, w] : edges_d) if (w < 0.0) total_lb_d = add_down_f64(total_lb_d, w);
         }
 
         double dp_s = total_timer.elapsed();
         string status;
-        if (all_optimal) {
+        if (!is_exact_int && (!isfinite(total_obj_d) || !isfinite(total_lb_d))) {
+            all_optimal = all_have_lb = false;
+            status = "ERROR_OVERFLOW";
+        } else if (all_optimal && !is_exact_int && !binary64_sums_exact(lin_d, edges_d)) {
+            // A rounded comparison can change the minimizer. Return only a
+            // numerical candidate, never a certificate for the rounded value.
+            status = "NUMERICAL";
+        } else if (all_optimal) {
             if (C == 0) status = "OPTIMAL_TRIVIAL";
             else if (pruned_comps > 0) status = "OPTIMAL_PRUNED_DP";
             else if (dense_comps > 0) status = "OPTIMAL_DENSE_FDP";
@@ -3698,8 +3727,10 @@ int main(int argc, char** argv) {
              << ",\"used_disk_ckpt\":" << (any_used_ckpt ? "true" : "false")
              << ",\"used_wide_key\":" << (any_used_wide_key ? "true" : "false");
 
-        if (all_optimal || all_have_lb || any_hit_time || any_hit_mem) {
-            if (is_exact_int) {
+        if (status != "ERROR_OVERFLOW" && (all_optimal || all_have_lb || any_hit_time || any_hit_mem)) {
+            if (status == "NUMERICAL") {
+                cout << defaultfloat << setprecision(17) << ",\"obj\":" << total_obj_d << ",\"lb\":null";
+            } else if (is_exact_int) {
                 cout << ",\"obj\":" << i128_to_string(total_obj_i) << ",\"lb\":" << i128_to_string(total_lb_i);
             } else {
                 cout << defaultfloat << setprecision(17)

@@ -349,6 +349,17 @@ class TestSolvePortfolioDP(unittest.TestCase):
 
 
 class TestSolveThinLevelOpenMP(unittest.TestCase):
+    def test_reject_partial_integer_tokens_and_surplus_entries(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "input"
+            for edge in ("0 1 -2.5", "0 1-2", "0 1 -2\n0 1 1"):
+                with self.subTest(edge=edge):
+                    path.write_text(f"2 1\n1 1\n{edge}\n")
+                    result = subprocess.run(
+                        [BUILD_DIR / "solve_thin_level_openmp", path, "1", td], capture_output=True
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+
     def test_large_64bit_weights_no_silent_int32_narrowing(self):
         """Exact 3-vertex zero-field path from Issue #3 (w1=4294967294, w2=-4294967298)."""
         w1 = 4294967294
@@ -435,7 +446,7 @@ class TestSolveThinLevelOpenMP(unittest.TestCase):
                 )
                 return json.loads(proc.stdout.strip()), true_opt
 
-            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
                 for res, true_opt in ex.map(run_one, jobs):
                     self.assertTrue(res["verified"])
                     self.assertEqual(res["opt1"], true_opt)
@@ -481,7 +492,8 @@ class TestQuboDpUnified(unittest.TestCase):
         edges_d = [(0, i, 0.5 * s) for i in range(1, n)]
         # True opt: x[0]=1, x[1..10]=0 -> obj = -10e-14 (whereas fixing x[0]=0 gives obj = 0!)
         res = run_qubo_dp_unified(n, lin_d, edges_d, is_exact_int=0)
-        self.assertTrue(res["status"].startswith("OPTIMAL"))
+        self.assertEqual(res["status"], "NUMERICAL")
+        self.assertIsNone(res["lb"])
         self.assertEqual(res["hub_fixed"], 0)
         self.assertEqual(res["x"][0], "1")
         self.assertAlmostEqual(res["obj"], -10.0 * s, delta=1e-26)
@@ -1031,19 +1043,38 @@ class TestRound2HardeningRegressions(unittest.TestCase):
         self.assertAlmostEqual(res["obj"], -1.0, places=12)
         self.assertEqual(res["x"], "1")
 
-    def test_unified_float64_expansion_compression_preserves_sum(self):
-        # Astra Round-2 counterexample: lin=[2^54, 0], 3 parallel edges [-2^56, -3, 3*2^54]
-        lin = [float(2**54), 0.0]
-        edges = [
-            (0, 1, float(-(2**56))),
-            (0, 1, -3.0),
-            (0, 1, float(3 * (2**54))),
-        ]
-        res = run_qubo_dp_unified(2, lin, edges, is_exact_int=0)
-        self.assertTrue(res["status"].startswith("OPTIMAL"))
-        self.assertEqual(res["x"], "11")
-        self.assertLessEqual(res["obj"], -3.0)
+    def test_cancelled_edges_do_not_change_hub_fields(self):
+        lin = [9, 0, 0.5] + [1] * 8
+        spokes = [(0, i, -2) for i in range(2, 11)]
+        cancelled = [(1, 2, -1), (0, 1, 1), (1, 2, 1), (0, 1, -1)]
+        for edges in (cancelled, cancelled[::-1]):
+            result = run_qubo_dp_unified(11, lin, spokes + edges, is_exact_int=0)
+            self.assertEqual(result["hub_fixed"], 0)
+            self.assertEqual(result["obj"], -0.5)
 
+    def test_inexact_binary64_merges_decline_to_solve(self):
+        # Rounding the combined coefficient would turn a minimum of -1
+        # into zero, or a minimum of -3 into -4.
+        for weights in ([-2**54, -1], [-2**56, -3, 3 * 2**54]):
+            edges = [(0, 1, w) for w in weights]
+            result = run_qubo_dp_unified(2, [2**54, 0], edges, is_exact_int=0)
+            self.assertEqual(result["status"], "ERROR_INEXACT_MERGE")
+            for key in ("x", "obj", "lb"):
+                self.assertIsNone(result[key])
+        result = run_qubo_dp_unified(1, [2**54], [(0, 0, 1)], is_exact_int=0)
+        self.assertEqual(result["status"], "ERROR_INEXACT_MERGE")
+
+    def test_distinct_edge_roundoff_cannot_certify_an_optimum(self):
+        # Sorting distinct edges used to lose a unit during VE. The true
+        # optimum at 111 is -0.5, but the rounded comparison can choose 000.
+        mag = 2**54
+        edges = [(0, 2, -mag), (0, 1, -1), (1, 2, 0.5)]
+        result = run_qubo_dp_unified(3, [mag, 0, 0], edges, is_exact_int=0)
+        self.assertEqual(result["status"], "NUMERICAL")
+        self.assertIsNone(result["lb"])
+        self.assertEqual(len(result["x"]), 3)
+
+    def test_exact_binary64_cancellation(self):
         # All four terms folded onto one variable via self-loops cancel exactly to -3.0
         res_lin = run_qubo_dp_unified(
             1,
@@ -1191,7 +1222,7 @@ class TestRound2HardeningRegressions(unittest.TestCase):
             qs_intmin = Path(td) / "intmin.qs"
             qs_intmin.write_text("2 1\n-2147483648 1 1\n", encoding="utf-8")
             cmds = [
-                [str(BUILD_DIR / "exact_dp"), "{p}", "10"],
+                [str(BUILD_DIR / "exact_dp"), "{p}", "minfill", "10"],
                 [str(BUILD_DIR / "wmb_qubo"), "{p}", "4", "0"],
                 [str(BUILD_DIR / "solve_portfolio_dp"), "{p}"],
                 [str(BUILD_DIR / "anytime_frontier_dp_128"), "{p}", "2"],

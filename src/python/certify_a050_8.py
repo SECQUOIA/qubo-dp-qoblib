@@ -1,6 +1,8 @@
+import argparse
 from decimal import Decimal
 import json
 import os
+from pathlib import Path
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -8,24 +10,28 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 import highspy
 import numpy as np
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parents[1]
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
 from portfolio_a050_common import (  # noqa: E402
     VALID_MIP_DUAL_STATUSES,
-    compute_global_qubo_lb,
+    checked_oa_bounds,
     floor_bound,
     floor_bound_decimal,
     parse_and_verify_a050_qubo,
     resolve_qs_path,
 )
 
-QOBLIB = os.environ.get("QOBLIB_DIR", "/home/bernalde/repos/QOBLIB")
-OUT_DIR = os.environ.get("QOBLIB_OUT_DIR", ".")
+QOBLIB = os.environ.get("QOBLIB_DIR", "")
+OUT_DIR = os.environ.get("QOBLIB_OUT_DIR", str(REPO_ROOT / "results"))
 
 
 # Certify LB > UB - 0.25 (at least 0.75-unit margin above UB - 1) using mip_abs_gap=0.15.
-def certify_one(rel, qob_obj, gur_lb, tlim=120.0, qoblib_root=None):
+def certify_one(rel, qob_obj, gur_lb, tlim=120.0, qoblib_root=None, *, qoblib_dir=None):
     # Verify raw-QUBO structure and run OA-MILP with mip_abs_gap=0.15 and strict -0.25 margin check.
-    path = resolve_qs_path(qoblib_root or QOBLIB, rel)
+    root = qoblib_dir or qoblib_root or QOBLIB or os.environ.get("QOBLIB_DIR", "")
+    path = resolve_qs_path(root, rel)
     t0 = time.perf_counter()
     inst = parse_and_verify_a050_qubo(path)
     n, T, G = inst.n, inst.T, inst.G
@@ -72,7 +78,7 @@ def certify_one(rel, qob_obj, gur_lb, tlim=120.0, qoblib_root=None):
     r_idx = []
     r_val = []
     for t in range(T):
-        row_lo.append(0.0)
+        row_lo.append(float(inst.min_holdings))
         row_hi.append(float(B_MAX))
         for g in range(G):
             r_idx.append(t * G + g)
@@ -183,6 +189,8 @@ def certify_one(rel, qob_obj, gur_lb, tlim=120.0, qoblib_root=None):
 
     best_k = np.zeros((T, G), dtype=int)
     best_int_ub = inst.eval_raw_from_k(best_k, raise_on_infeasible=False)
+    if best_int_ub is None:
+        best_k = None
     best_milp_lb = lp_lb
     rounds = 0
     schedule = [(0.002, 3.0), (0.0005, 5.0)]
@@ -211,13 +219,13 @@ def certify_one(rel, qob_obj, gur_lb, tlim=120.0, qoblib_root=None):
         k_int = np.rint(sol[:num_k]).astype(int).reshape(T, G)
         th_vec = sol[num_k + num_d : num_k + num_d + T]
         raw_val = inst.eval_raw_from_k(k_int, raise_on_infeasible=False)
-        if raw_val < best_int_ub:
+        if raw_val is not None and (best_int_ub is None or raw_val < best_int_ub):
             best_int_ub = raw_val
             best_k = k_int.copy()
         # Require STRICT margin on global QUBO bound min(best_milp_lb, infeas_lb):
         # floored global LB must exceed best_int_ub - 1 by at least 0.75 units.
-        if np.isfinite(best_milp_lb) and best_milp_lb > -1e29:
-            cur_global_dec = floor_bound_decimal(compute_global_qubo_lb(best_milp_lb, infeas_lb), 4)
+        if best_int_ub is not None and np.isfinite(best_milp_lb) and best_milp_lb > -1e29:
+            cur_global_dec = floor_bound_decimal(min(best_milp_lb, infeas_lb), 4)
             if (cur_global_dec - Decimal(int(best_int_ub) - 1)) >= Decimal("0.75") and (infeas_lb > best_int_ub + 1e6):
                 break
         added = 0
@@ -235,15 +243,11 @@ def certify_one(rel, qob_obj, gur_lb, tlim=120.0, qoblib_root=None):
             rounds = len(schedule)
 
     sec = time.perf_counter() - t0
-    has_oa_lb = np.isfinite(best_milp_lb) and best_milp_lb > -1e29
-    oa_lb_dec = floor_bound_decimal(best_milp_lb, 4) if has_oa_lb else None
-    global_lb_dec = (
-        floor_bound_decimal(compute_global_qubo_lb(best_milp_lb, infeas_lb), 4)
-        if has_oa_lb
-        else None
+    oa_lb_dec, global_lb_dec = checked_oa_bounds(
+        best_milp_lb, infeas_lb, best_int_ub, digits=4, known_ub=qob_obj
     )
     cert_lb_floored = float(global_lb_dec) if global_lb_dec is not None else None
-    margin_dec = (global_lb_dec - Decimal(int(best_int_ub) - 1)) if global_lb_dec is not None else None
+    margin_dec = global_lb_dec - (best_int_ub - 1) if global_lb_dec is not None and best_int_ub is not None else None
     strictly_proved = (
         margin_dec is not None
         and (margin_dec >= Decimal("0.75"))
@@ -256,7 +260,7 @@ def certify_one(rel, qob_obj, gur_lb, tlim=120.0, qoblib_root=None):
         "T": T,
         "cert_lb": cert_lb_floored,
         "oa_lb": float(oa_lb_dec) if oa_lb_dec is not None else None,
-        "raw_ub": int(best_int_ub),
+        "raw_ub": best_int_ub,
         "qob_obj": qob_obj,
         "gur_lb": gur_lb,
         "infeas_lb": floor_bound(infeas_lb, 1),
@@ -276,13 +280,21 @@ def format_cert_summary_line(r: dict) -> str:
     qob_str = f"{r['qob_obj']:8d}" if r.get("qob_obj") is not None else f"{'N/A':>8s}"
     return (
         f"  CERT {r['name']:40s} | n={r['n']} | LB={lb_str} | "
-        f"RAW_UB={r['raw_ub']:8d} (QOB={qob_str}) | "
+        f"RAW_UB={str(r['raw_ub']) if r['raw_ub'] is not None else 'N/A':>8s} (QOB={qob_str}) | "
         f"margin_vs_(opt-1)={margin_str} | "
         f"infeas_lb={r['infeas_lb']/1e6:+.2f}M | strict={r['strictly_proved']} | {r['sec']:.1f}s"
     )
 
 
 if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description="Strict 0.75-unit-margin certification of the 8 l=1e-5 open a050 instances.")
+    ap.add_argument("--qoblib-dir", default=os.environ.get("QOBLIB_DIR"), required=not bool(os.environ.get("QOBLIB_DIR")), help="Path to local QOBLIB checkout")
+    ap.add_argument("--out-json", default=str(REPO_ROOT / "results" / "a050_8_strict_certs.json"), help="Output JSON path")
+    ap.add_argument("--time-limit", type=float, default=120.0)
+    ap.add_argument("--workers", type=int, default=4)
+    args = ap.parse_args()
+    QOBLIB = args.qoblib_dir
+
     targets = [
         ("a050_t10_orig_b020/uqo_a050_t10_orig_b020_l1e-5.qs.xz", -478956, -486617.2),
         ("a050_t10_s00_b020/uqo_a050_t10_s00_b020_l1e-5.qs.xz", -484396, -525581.7),
@@ -295,14 +307,14 @@ if __name__ == "__main__":
     ]
     print("Strict 0.75-unit-margin certification of ALL 8 l=1e-5 open a050 instances...", flush=True)
     out = []
-    with ProcessPoolExecutor(max_workers=4) as ex:
-        futs = [ex.submit(certify_one, r, q, g, 120.0) for r, q, g in targets]
+    with ProcessPoolExecutor(max_workers=args.workers) as ex:
+        futs = [ex.submit(certify_one, r, q, g, args.time_limit, args.qoblib_dir) for r, q, g in targets]
         for fut in as_completed(futs):
             r = fut.result()
             out.append(r)
             print(format_cert_summary_line(r), flush=True)
     out.sort(key=lambda x: x["name"])
-    os.makedirs(OUT_DIR, exist_ok=True)
-    with open(os.path.join(OUT_DIR, "a050_8_strict_certs.json"), "w", encoding="utf-8") as f:
+    os.makedirs(os.path.dirname(os.path.abspath(args.out_json)), exist_ok=True)
+    with open(args.out_json, "w", encoding="utf-8") as f:
         json.dump(out, f, indent=2)
     print(f"STRICTLY PROVED: {sum(1 for r in out if r['strictly_proved'])} / 8", flush=True)

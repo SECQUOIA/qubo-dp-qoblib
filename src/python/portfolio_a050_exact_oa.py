@@ -1,3 +1,4 @@
+import argparse
 from decimal import Decimal
 import math
 import os
@@ -7,20 +8,20 @@ import time
 import highspy
 import numpy as np
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from portfolio_a050_common import (  # noqa: E402
     VALID_MIP_DUAL_STATUSES,
-    compute_global_qubo_lb,
+    checked_oa_bounds,
     floor_bound,
     floor_bound_decimal,
     parse_and_verify_a050_qubo,
     resolve_qs_path,
 )
 
-QOBLIB = os.environ.get("QOBLIB_DIR", "/home/bernalde/repos/QOBLIB")
+QOBLIB = os.environ.get("QOBLIB_DIR", "")
 
-
-def solve_a050_exact_oa(path, time_lim_total=30.0, threads=4, verbose=False):
+def solve_a050_exact_oa(path, time_lim_total=30.0, threads=4, verbose=False, *, known_ub=None):
     """
     Exact Twin-Count + Exact Spectral-Shift (k^2 = b1 + 3*b2 + 5*b3) Outer-Approximation MILP.
     Verifies raw-QUBO penalty decomposition, 3-unit twin symmetry, slack independence,
@@ -73,7 +74,7 @@ def solve_a050_exact_oa(path, time_lim_total=30.0, threads=4, verbose=False):
     r_idx = []
     r_val = []
     for t in range(T):
-        row_lo.append(0.0)
+        row_lo.append(float(inst.min_holdings))
         row_hi.append(float(B_MAX))
         for g in range(G):
             r_idx.append(t * G + g)
@@ -185,6 +186,8 @@ def solve_a050_exact_oa(path, time_lim_total=30.0, threads=4, verbose=False):
 
     best_k = np.zeros((T, G), dtype=int)
     best_int_ub = inst.eval_raw_from_k(best_k, raise_on_infeasible=False)
+    if best_int_ub is None:
+        best_k = None
     best_milp_lb = lp_lb
     h.setOptionValue("mip_rel_gap", 0.0)
     h.setOptionValue("mip_abs_gap", 0.9)
@@ -206,11 +209,11 @@ def solve_a050_exact_oa(path, time_lim_total=30.0, threads=4, verbose=False):
             k_int = np.rint(sol[:num_k]).astype(int).reshape(T, G)
             th_vec = sol[num_k + num_d : num_k + num_d + T]
             raw_val = inst.eval_raw_from_k(k_int, raise_on_infeasible=False)
-            if raw_val < best_int_ub:
+            if raw_val is not None and (best_int_ub is None or raw_val < best_int_ub):
                 best_int_ub = raw_val
                 best_k = k_int.copy()
-            if np.isfinite(best_milp_lb) and best_milp_lb > -1e29:
-                cur_global_dec = floor_bound_decimal(compute_global_qubo_lb(best_milp_lb, infeas_lb), 4)
+            if best_int_ub is not None and np.isfinite(best_milp_lb) and best_milp_lb > -1e29:
+                cur_global_dec = floor_bound_decimal(min(best_milp_lb, infeas_lb), 4)
                 if (cur_global_dec - Decimal(int(best_int_ub) - 1)) >= Decimal("0.75") and (infeas_lb > best_int_ub):
                     break
             added = 0
@@ -240,18 +243,15 @@ def solve_a050_exact_oa(path, time_lim_total=30.0, threads=4, verbose=False):
             break
 
     sec = time.perf_counter() - t0
-    has_lb = np.isfinite(best_milp_lb) and best_milp_lb > -1e29
-    oa_lb_dec = floor_bound_decimal(best_milp_lb, 4) if has_lb else None
-    cert_lb_dec = (
-        floor_bound_decimal(compute_global_qubo_lb(best_milp_lb, infeas_lb), 4)
-        if has_lb
-        else None
+    oa_lb_dec, cert_lb_dec = checked_oa_bounds(
+        best_milp_lb, infeas_lb, best_int_ub, digits=4, known_ub=known_ub
     )
     cert_lb_floored = float(cert_lb_dec) if cert_lb_dec is not None else None
     lp_lb_floored = floor_bound(lp_lb, 4) if (np.isfinite(lp_lb) and lp_lb > -1e29) else None
     ceil_lb = int(math.ceil(cert_lb_dec)) if cert_lb_dec is not None else None
     closed = (
-        cert_lb_dec is not None
+        best_int_ub is not None
+        and cert_lb_dec is not None
         and (cert_lb_dec - Decimal(int(best_int_ub) - 1) >= Decimal("0.75"))
         and (infeas_lb > best_int_ub)
     )
@@ -262,7 +262,7 @@ def solve_a050_exact_oa(path, time_lim_total=30.0, threads=4, verbose=False):
         "oa_lb": float(oa_lb_dec) if oa_lb_dec is not None else None,
         "cert_lb": cert_lb_floored,
         "ceil_lb": ceil_lb,
-        "raw_ub": int(best_int_ub),
+        "raw_ub": best_int_ub,
         "infeas_lb": floor_bound(infeas_lb, 1),
         "closed": bool(closed),
         "bound_is_floored": True,
@@ -272,6 +272,12 @@ def solve_a050_exact_oa(path, time_lim_total=30.0, threads=4, verbose=False):
 
 
 if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description="Single-instance prototype Spectral-Shift OA-MILP for 06-portfolio a050.")
+    ap.add_argument("--qoblib-dir", default=os.environ.get("QOBLIB_DIR"), required=not bool(os.environ.get("QOBLIB_DIR")), help="Path to local QOBLIB checkout")
+    ap.add_argument("--time-limit", type=float, default=25.0)
+    ap.add_argument("--threads", type=int, default=4)
+    args = ap.parse_args()
+    QOBLIB = args.qoblib_dir
     tests = [
         ("a050_t10_orig_b020/uqo_a050_t10_orig_b020_l1e-5.qs.xz", -478956, -486617.2),
         ("a050_t10_orig_b020/uqo_a050_t10_orig_b020_l5e-5.qs.xz", -417218, -443163.4),
@@ -280,16 +286,16 @@ if __name__ == "__main__":
     ]
     for rel, qob, gur in tests:
         p = resolve_qs_path(QOBLIB, rel)
-        r = solve_a050_exact_oa(p, time_lim_total=25.0, threads=4, verbose=True)
+        r = solve_a050_exact_oa(p, time_lim_total=args.time_limit, threads=args.threads, verbose=True, known_ub=qob)
         gap = (
             100.0 * max(0.0, r["raw_ub"] - r["cert_lb"]) / max(1.0, abs(r["raw_ub"]))
-            if r["cert_lb"] is not None
+            if r["cert_lb"] is not None and r["raw_ub"] is not None
             else float("nan")
         )
         tag = " *** CLOSED PROVED OPTIMAL!! ***" if r["closed"] else ""
         print(
             f"RESULT {os.path.basename(rel):40s} | LP={r['lp_lb']} | CERT_LB={r['cert_lb']} (ceil={r['ceil_lb']}) | "
-            f"RAW_UB={r['raw_ub']:8d} (QOB={qob:8d}, Gur1h={gur:10.1f}) | gap={gap:5.2f}% | rd={r['rounds']} | "
+            f"RAW_UB={str(r['raw_ub']) if r['raw_ub'] is not None else 'N/A':>8s} (QOB={qob:8d}, Gur1h={gur:10.1f}) | gap={gap:5.2f}% | rd={r['rounds']} | "
             f"{r['sec']:.2f}s{tag}",
             flush=True,
         )
