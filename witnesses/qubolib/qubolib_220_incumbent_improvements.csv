@@ -41,12 +41,13 @@ instance_id,collection,family,name,n,sense,qubolib_prev_best,verified_obj,verifi
 7236,mqlib,SteinLib,g000801.txt,400,max,5646853.0,5653990.0,5653990//1,raw,OPTIMAL_EXACT_VE,True,exact_integer_proof
 7241,mqlib,Rudy,g000807.txt,1407,max,129.7814282,130.17877922352196,38421993986627960328135//295147905179352825856,raw,OPTIMAL_EXACT_VE,False,binary64_ve_solver_status
 7262,mqlib,BiqMac,g000836.txt,250,max,6915337.0,6925717.0,6925717//1,weak,OPTIMAL_PREPROCESSED,True,exact_integer_proof
-7332,mqlib,BiqMac,g000924.txt,300,max,8549875.0,8579363.0,8579363//1,strong,OPTIMAL_PREPROCESSED,True,exact_integer_proof
+7332,mqlib,BiqMac,g000924.txt,300,max,8549875.0,8579363.0,8579363//1,weak,OPTIMAL_PREPROCESSED,True,exact_integer_proof
 7348,mqlib,SteinLib,g000941.txt,1273,max,322201759.0,322817995.0,322817995//1,raw,OPTIMAL_EXACT_VE,True,exact_integer_proof
 7370,mqlib,Rudy,g000975.txt,2549,max,66.16443546,66.42673590559373,39211423900876184074453//590295810358705651712,raw,OPTIMAL_EXACT_VE,False,binary64_ve_solver_status
 7378,mqlib,Rudy,g000985.txt,1728,max,2640.768865,2647.2226636700493,23844062003342330035//9007199254740992,raw,OPTIMAL_EXACT_VE,False,binary64_ve_solver_status
 7413,mqlib,SteinLib,g001023.txt,1981,max,219252.0,219635.0,219635//1,weak,OPTIMAL_EXACT_VE,True,exact_integer_proof
 7440,mqlib,SteinLib,g001052.txt,234,max,139558392.0,139628255.0,139628255//1,raw,OPTIMAL_EXACT_VE,True,exact_integer_proof
+7454,mqlib,SteinLib,g001075.txt,27019,max,1548555883.0,1556946389.0,1556946389//1,weak,OPTIMAL_EXACT_VE,True,exact_integer_proof
 7463,mqlib,Rudy,g001085.txt,3286,max,32815.69483,32969.90100079768,37120808465408644439//1125899906842624,raw,OPTIMAL_EXACT_VE,False,binary64_ve_solver_status
 7464,mqlib,Rudy,g001086.txt,3706,max,3807.504245,3826.299046897103,68928475847255508707//18014398509481984,raw,OPTIMAL_EXACT_VE,False,binary64_ve_solver_status
 7473,mqlib,SteinLib,g001097.txt,2733,max,496904981.0,498659142.0,498659142//1,raw,OPTIMAL_EXACT_VE,True,exact_integer_proof
@@ -118,7 +119,7 @@ instance_id,collection,family,name,n,sense,qubolib_prev_best,verified_obj,verifi
 8597,mqlib,SteinLib,g002536.txt,307,max,35760.0,35772.0,35772//1,raw,OPTIMAL_EXACT_VE,True,exact_integer_proof
 8598,mqlib,SteinLib,g002537.txt,226,max,39728.0,39736.0,39736//1,raw,OPTIMAL_EXACT_VE,True,exact_integer_proof
 8604,mqlib,SteinLib,g002545.txt,2846,max,524088777.0,526459176.0,526459176//1,raw,OPTIMAL_EXACT_VE,True,exact_integer_proof
-8610,mqlib,Literature,g002552.txt,386,max,12629.9605,12646.183952,444948041670983921//35184372088832,raw,OPTIMAL_EXACT_VE,False,binary64_ve_solver_status
+8610,mqlib,Literature,g002552.txt,386,max,12629.9605,12646.183952,444948041670983921//35184372088832,raw,OPTIMAL_EXACT_VE,True,exact_integer_proof
 8623,mqlib,SteinLib,g002566.txt,1203,max,302115506.0,302640443.0,302640443//1,raw,OPTIMAL_EXACT_VE,True,exact_integer_proof
 8625,mqlib,SteinLib,g002569.txt,2815,max,507737247.0,509982997.0,509982997//1,raw,OPTIMAL_EXACT_VE,True,exact_integer_proof
 8628,mqlib,Rudy,g002572.txt,733,max,29.39409768,29.459354193188787,4347433339028127126701//147573952589676412928,raw,OPTIMAL_EXACT_VE,False,binary64_ve_solver_status

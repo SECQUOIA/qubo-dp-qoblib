@@ -284,18 +284,18 @@ def _write_packages(out_root, sweep_input, qplib11_path, index_db, cohort_tsv, c
                 improvements.append(improvement_row(rec_out))
                 imp_fam_counts[(col, fam)] += 1
 
-    if len(new_proofs) != 1619:
-        raise ValueError(f"Expected 1619, got {len(new_proofs)}")
-    if len(improvements) != 219:
-        raise ValueError(f"Expected 219, got {len(improvements)}")
+    if len(new_proofs) != 1610:
+        raise ValueError(f"Expected 1610, got {len(new_proofs)}")
+    if len(improvements) != 220:
+        raise ValueError(f"Expected 220, got {len(improvements)}")
 
-    proofs_gz = os.path.join(qubo_dir, "qubolib_1619_new_proofs.jsonl.gz")
+    proofs_gz = os.path.join(qubo_dir, "qubolib_1610_new_proofs.jsonl.gz")
     with open(proofs_gz, "wb") as raw_f:
         with gzip.GzipFile(filename="", mode="wb", fileobj=raw_f, compresslevel=9, mtime=0) as gz:
             for rec in new_proofs:
                 gz.write((json.dumps(rec) + "\n").encode("utf-8"))
 
-    imp_csv = os.path.join(qubo_dir, "qubolib_219_incumbent_improvements.csv")
+    imp_csv = os.path.join(qubo_dir, "qubolib_220_incumbent_improvements.csv")
     with open(imp_csv, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(improvements[0].keys()))
         w.writeheader()
@@ -336,10 +336,10 @@ def _write_packages(out_root, sweep_input, qplib11_path, index_db, cohort_tsv, c
 
     print("QUBOLib SUMMARY:", json.dumps(summary, indent=2))
     print(
-        "EXACT COUNT CHECK PASSED: 1619 solver-reported optimal statuses "
+        "EXACT COUNT CHECK PASSED: 1610 solver-reported optimal statuses "
         f"({exact_int_non_arxiv + exact_int_arxiv} exact-integer proofs, "
         f"{bin64_ve_total} binary64 VE, {rounded_empty} rounded empty-residual), "
-        "219 verified strict incumbent improvements."
+        "220 verified strict incumbent improvements."
     )
     return summary
 

@@ -33,9 +33,9 @@ def classify_certification_tier(status: str, exact_int: bool, residual_exact: bo
         "OPTIMAL_THIN_LEVEL_OPENMP", "OPTIMAL_EMPTY", "OPTIMAL_TRIVIAL",
     }:
         return "exact_integer_proof"
-    if not exact_int and status == "OPTIMAL_PREPROCESSED" and not residual_exact:
+    if status == "OPTIMAL_PREPROCESSED" and not residual_exact:
         return "rounded_empty_residual"
-    if not exact_int and status == "OPTIMAL_EXACT_VE":
+    if status == "OPTIMAL_EXACT_VE" and (not exact_int or not residual_exact):
         return "binary64_ve_solver_status" if residual_exact else "binary64_ve_rounded_residual"
     raise ValueError(f"Unsupported certification metadata: {status=}, {exact_int=}, {residual_exact=}")
 
@@ -394,7 +394,7 @@ def verify_repository_witnesses(repo_root: str, *, qoblib_dir: str | None = None
                 "(pass --h5-path to re-evaluate native objectives; optimality is not re-proved by this script)"
             )
 
-        # 3. QUBOLib 1,619 solver-reported optimal witnesses check
+        # 3. QUBOLib 1,610 solver-reported optimal witnesses check (v0.2.3 fixed-cutoff + 6 OpenMP QPLIB)
         q11_by_id = {int(r["instance_id"]): r for r in q11}
         seen_ids: set[int] = set()
         tier_counts = Counter()
@@ -402,7 +402,7 @@ def verify_repository_witnesses(repo_root: str, *, qoblib_dir: str | None = None
         by_collection = Counter()
         beyond_zero = 0
         improvements: dict[int, dict] = {}
-        archive = os.path.join(wdir, "qubolib/qubolib_1619_new_proofs.jsonl.gz")
+        archive = os.path.join(wdir, "qubolib/qubolib_1610_new_proofs.jsonl.gz")
         with gzip.open(archive, "rt", encoding="utf-8") as gz:
             for lineno, line in enumerate(gz, start=1):
                 r = json.loads(line)
@@ -447,13 +447,13 @@ def verify_repository_witnesses(repo_root: str, *, qoblib_dir: str | None = None
         if q11_by_id:
             raise ValueError(f"Missing QPLIB instances in QUBOLib archive: {sorted(q11_by_id)}")
         cnt = len(seen_ids)
-        if cnt != 1619:
-            raise ValueError(f"Expected 1619 QUBOLib witness records, got {cnt}")
+        if cnt != 1610:
+            raise ValueError(f"Expected 1610 QUBOLib witness records, got {cnt}")
 
         # 4. Every strict improvement must appear once, with the values computed from that witness.
-        if len(improvements) != 219:
-            raise ValueError(f"Expected 219 strict improvements, got {len(improvements)}")
-        imp_csv = os.path.join(wdir, "qubolib/qubolib_219_incumbent_improvements.csv")
+        if len(improvements) != 220:
+            raise ValueError(f"Expected 220 strict improvements, got {len(improvements)}")
+        imp_csv = os.path.join(wdir, "qubolib/qubolib_220_incumbent_improvements.csv")
         with open(imp_csv, newline="", encoding="utf-8") as f:
             rdr = csv.DictReader(f)
             if rdr.fieldnames != list(next(iter(improvements.values()))):
@@ -508,15 +508,15 @@ def verify_repository_witnesses(repo_root: str, *, qoblib_dir: str | None = None
         if h5_handle is not None:
             print(
                 f"PASS [archive integrity + HDF5 primal evaluation] QUBOLib witness archive: "
-                f"{cnt}/1619 binary witnesses matched native archive.h5 objectives "
+                f"{cnt}/1610 binary witnesses matched native archive.h5 objectives "
                 f"({tier_str}; optimality proofs are NOT re-verified by this script); "
-                f"219 incumbent improvement rows checked"
+                f"220 incumbent improvement rows checked"
             )
         else:
             print(
-                f"PASS [archive integrity only] QUBOLib witness archive: {cnt}/1619 valid binary witness strings "
+                f"PASS [archive integrity only] QUBOLib witness archive: {cnt}/1610 valid binary witness strings "
                 f"({tier_str}; pass --h5-path to re-evaluate native objectives; optimality proofs are NOT re-verified here); "
-                f"219 incumbent improvement rows checked"
+                f"220 incumbent improvement rows checked"
             )
         report["qoblib_portfolio"] = len(p_all)
         report["qoblib_mis"] = len(mis_all)

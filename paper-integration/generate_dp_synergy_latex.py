@@ -51,13 +51,22 @@ def recompute_census_dedup(dp_witness_gz: str, parent_census_csv: str, census_ts
         raise ValueError("Expected one retained sweep witness per instance")
 
     opt_by_id = {}
-    with open(parent_census_csv, encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            if row["global_optimal"].lower() == "true":
-                iid = int(row["instance_id"])
-                objective = parse_rat(row["objective_exact"])
-                if opt_by_id.setdefault(iid, objective) != objective:
-                    raise ValueError(f"Conflicting census optima for instance {iid}")
+    if str(parent_census_csv).endswith(".json"):
+        with open(parent_census_csv, encoding="utf-8") as f:
+            cmap = json.load(f)
+        for k, v in cmap.items():
+            iid = int(k)
+            objective = parse_rat(v["objective_exact"] if isinstance(v, dict) else v)
+            if opt_by_id.setdefault(iid, objective) != objective:
+                raise ValueError(f"Conflicting census optima for instance {iid}")
+    else:
+        with open(parent_census_csv, encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                if row["global_optimal"].lower() == "true":
+                    iid = int(row["instance_id"])
+                    objective = parse_rat(row["objective_exact"])
+                    if opt_by_id.setdefault(iid, objective) != objective:
+                        raise ValueError(f"Conflicting census optima for instance {iid}")
 
     ov_ids = set(int(r["instance_id"]) for r in sweep_recs) & set(opt_by_id)
     overlap_recs = [r for r in sweep_recs if int(r["instance_id"]) in ov_ids]
@@ -135,8 +144,8 @@ def recompute_census_dedup(dp_witness_gz: str, parent_census_csv: str, census_ts
                         mq_only_nw += 1
 
     return {
-        "source_dp_witnesses": "witnesses/qubolib/qubolib_1619_new_proofs.jsonl.gz",
-        "source_parent_census": "qubo-preprocessing-benchmarks/paper/data/followup_census_20261104/canonical/witnesses.csv",
+        "source_dp_witnesses": "witnesses/qubolib/qubolib_1610_new_proofs.jsonl.gz",
+        "source_parent_census": "qubo-preprocessing-benchmarks/paper/data/followup_census_v023_20261214/generated/certified_optima_map.json",
         "sweep_total_without_catalog_flag": len(sweep_recs),
         "overlap_with_parent_census": len(overlap_recs),
         "overlap_non_planted": sum(1 for r in overlap_recs if not r["collection"].startswith("arXiv")),
@@ -339,7 +348,7 @@ def main():
     if args.recompute_dedup:
         if not args.census_tsv:
             raise ValueError("--census-tsv is required with --recompute-dedup")
-        dp_wit = os.path.join(repo_root, "witnesses/qubolib/qubolib_1619_new_proofs.jsonl.gz")
+        dp_wit = os.path.join(repo_root, "witnesses/qubolib/qubolib_1610_new_proofs.jsonl.gz")
         checked = recompute_census_dedup(dp_wit, args.recompute_dedup, args.census_tsv)
         if checked != dedup:
             raise ValueError("Census inputs disagree with the frozen paper breakdown")

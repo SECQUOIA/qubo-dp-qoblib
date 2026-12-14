@@ -1,0 +1,19 @@
+{
+  "host": "dantzig.ecn.purdue.edu",
+  "python_version": "3.12.16",
+  "highs_version": "1.16.1",
+  "workers": 4,
+  "threads": 4,
+  "time_limits": {
+    "easy16": 90.0,
+    "l1e5": 180.0,
+    "l5e5": 180.0,
+    "open32": 90.0
+  },
+  "wall_s": 1212.97,
+  "easy16_proved": 16,
+  "l1e5_proved": 8,
+  "l5e5_proved": 0,
+  "open32_proved": 0,
+  "all48_beat_gur_lb": 48
+}

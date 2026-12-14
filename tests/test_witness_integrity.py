@@ -30,7 +30,7 @@ class TestWitnessIntegrity(unittest.TestCase):
             verifier.verify_repository_witnesses(self.root)
 
     def test_csv_numbers_must_match_archived_witness(self):
-        path = self.archive / "qubolib/qubolib_219_incumbent_improvements.csv"
+        path = self.archive / "qubolib/qubolib_220_incumbent_improvements.csv"
         with path.open(newline="") as f:
             rows = list(csv.DictReader(f))
         original = next(r for r in rows if r["instance_id"] == "5811")
@@ -50,7 +50,7 @@ class TestWitnessIntegrity(unittest.TestCase):
         self.assert_invalid("QPLIB id=5811: inconsistent improvement metadata")
 
     def test_proofs_require_an_optimal_status_and_boolean_flags(self):
-        path = self.archive / "qubolib/qubolib_1619_new_proofs.jsonl.gz"
+        path = self.archive / "qubolib/qubolib_1610_new_proofs.jsonl.gz"
         with gzip.open(path, "rt") as f:
             first, tail = json.loads(next(f)), f.read()
         for change, message in (

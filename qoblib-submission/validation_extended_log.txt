@@ -1,0 +1,2204 @@
+=== QOBLIB PR 2 (Extended Portfolio a003-a400) Validation Log (2026-12-14) ===
+Base commit (ZIB-AOPT/QOBLIB origin/main): 55384509a610f040bea517a6c16079ce5c4edf0d
+Stacked base (PR 1 submission/secquoia-portfolio-mis-dp-oa-2026): 339aecf43b15ad68c6d60e53778ebb3ccf65f8e0
+
+=== 1. qoblib-check-submission (06-portfolio extended, 224 instances) ===
+Using CPython 3.12.12
+Creating virtual environment at: misc/.venv
+   Building qoblib-tools @ file://<QOBLIB_WORKTREE>/misc
+      Built qoblib-tools @ file://<QOBLIB_WORKTREE>/misc
+Installed 1 package in 2ms
+  Building checker 'check_portfolio' in <QOBLIB_WORKTREE>/06-portfolio/check ...
+=============================
+[po_a003_t02_orig_b003_l0] OK
+=============================
+INFO: Found single solution file: po_a003_t02_orig_b003_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_orig_b003_l0_solution.sol.
+
+================================
+[po_a003_t02_orig_b003_l1e-2] OK
+================================
+INFO: Found single solution file: po_a003_t02_orig_b003_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_orig_b003_l1e-2_solution.sol.
+
+================================
+[po_a003_t02_orig_b003_l1e-3] OK
+================================
+INFO: Found single solution file: po_a003_t02_orig_b003_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_orig_b003_l1e-3_solution.sol.
+
+================================
+[po_a003_t02_orig_b003_l1e-4] OK
+================================
+INFO: Found single solution file: po_a003_t02_orig_b003_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_orig_b003_l1e-4_solution.sol.
+
+================================
+[po_a003_t02_orig_b003_l1e-5] OK
+================================
+INFO: Found single solution file: po_a003_t02_orig_b003_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_orig_b003_l1e-5_solution.sol.
+
+================================
+[po_a003_t02_orig_b003_l1e-6] OK
+================================
+INFO: Found single solution file: po_a003_t02_orig_b003_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_orig_b003_l1e-6_solution.sol.
+
+================================
+[po_a003_t02_orig_b003_l5e-4] OK
+================================
+INFO: Found single solution file: po_a003_t02_orig_b003_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_orig_b003_l5e-4_solution.sol.
+
+================================
+[po_a003_t02_orig_b003_l5e-5] OK
+================================
+INFO: Found single solution file: po_a003_t02_orig_b003_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_orig_b003_l5e-5_solution.sol.
+
+============================
+[po_a003_t02_s00_b003_l0] OK
+============================
+INFO: Found single solution file: po_a003_t02_s00_b003_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s00_b003_l0_solution.sol.
+
+===============================
+[po_a003_t02_s00_b003_l1e-2] OK
+===============================
+INFO: Found single solution file: po_a003_t02_s00_b003_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s00_b003_l1e-2_solution.sol.
+
+===============================
+[po_a003_t02_s00_b003_l1e-3] OK
+===============================
+INFO: Found single solution file: po_a003_t02_s00_b003_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s00_b003_l1e-3_solution.sol.
+
+===============================
+[po_a003_t02_s00_b003_l1e-4] OK
+===============================
+INFO: Found single solution file: po_a003_t02_s00_b003_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s00_b003_l1e-4_solution.sol.
+
+===============================
+[po_a003_t02_s00_b003_l1e-5] OK
+===============================
+INFO: Found single solution file: po_a003_t02_s00_b003_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s00_b003_l1e-5_solution.sol.
+
+===============================
+[po_a003_t02_s00_b003_l1e-6] OK
+===============================
+INFO: Found single solution file: po_a003_t02_s00_b003_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s00_b003_l1e-6_solution.sol.
+
+===============================
+[po_a003_t02_s00_b003_l5e-4] OK
+===============================
+INFO: Found single solution file: po_a003_t02_s00_b003_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s00_b003_l5e-4_solution.sol.
+
+===============================
+[po_a003_t02_s00_b003_l5e-5] OK
+===============================
+INFO: Found single solution file: po_a003_t02_s00_b003_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s00_b003_l5e-5_solution.sol.
+
+============================
+[po_a003_t02_s01_b003_l0] OK
+============================
+INFO: Found single solution file: po_a003_t02_s01_b003_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s01_b003_l0_solution.sol.
+
+===============================
+[po_a003_t02_s01_b003_l1e-2] OK
+===============================
+INFO: Found single solution file: po_a003_t02_s01_b003_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s01_b003_l1e-2_solution.sol.
+
+===============================
+[po_a003_t02_s01_b003_l1e-3] OK
+===============================
+INFO: Found single solution file: po_a003_t02_s01_b003_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s01_b003_l1e-3_solution.sol.
+
+===============================
+[po_a003_t02_s01_b003_l1e-4] OK
+===============================
+INFO: Found single solution file: po_a003_t02_s01_b003_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s01_b003_l1e-4_solution.sol.
+
+===============================
+[po_a003_t02_s01_b003_l1e-5] OK
+===============================
+INFO: Found single solution file: po_a003_t02_s01_b003_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s01_b003_l1e-5_solution.sol.
+
+===============================
+[po_a003_t02_s01_b003_l1e-6] OK
+===============================
+INFO: Found single solution file: po_a003_t02_s01_b003_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s01_b003_l1e-6_solution.sol.
+
+===============================
+[po_a003_t02_s01_b003_l5e-4] OK
+===============================
+INFO: Found single solution file: po_a003_t02_s01_b003_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s01_b003_l5e-4_solution.sol.
+
+===============================
+[po_a003_t02_s01_b003_l5e-5] OK
+===============================
+INFO: Found single solution file: po_a003_t02_s01_b003_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s01_b003_l5e-5_solution.sol.
+
+============================
+[po_a003_t02_s02_b003_l0] OK
+============================
+INFO: Found single solution file: po_a003_t02_s02_b003_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s02_b003_l0_solution.sol.
+
+===============================
+[po_a003_t02_s02_b003_l1e-2] OK
+===============================
+INFO: Found single solution file: po_a003_t02_s02_b003_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s02_b003_l1e-2_solution.sol.
+
+===============================
+[po_a003_t02_s02_b003_l1e-3] OK
+===============================
+INFO: Found single solution file: po_a003_t02_s02_b003_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s02_b003_l1e-3_solution.sol.
+
+===============================
+[po_a003_t02_s02_b003_l1e-4] OK
+===============================
+INFO: Found single solution file: po_a003_t02_s02_b003_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s02_b003_l1e-4_solution.sol.
+
+===============================
+[po_a003_t02_s02_b003_l1e-5] OK
+===============================
+INFO: Found single solution file: po_a003_t02_s02_b003_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s02_b003_l1e-5_solution.sol.
+
+===============================
+[po_a003_t02_s02_b003_l1e-6] OK
+===============================
+INFO: Found single solution file: po_a003_t02_s02_b003_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s02_b003_l1e-6_solution.sol.
+
+===============================
+[po_a003_t02_s02_b003_l5e-4] OK
+===============================
+INFO: Found single solution file: po_a003_t02_s02_b003_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s02_b003_l5e-4_solution.sol.
+
+===============================
+[po_a003_t02_s02_b003_l5e-5] OK
+===============================
+INFO: Found single solution file: po_a003_t02_s02_b003_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a003_t02_s02_b003_l5e-5_solution.sol.
+
+=============================
+[po_a004_t04_orig_b004_l0] OK
+=============================
+INFO: Found single solution file: po_a004_t04_orig_b004_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_orig_b004_l0_solution.sol.
+
+================================
+[po_a004_t04_orig_b004_l1e-2] OK
+================================
+INFO: Found single solution file: po_a004_t04_orig_b004_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_orig_b004_l1e-2_solution.sol.
+
+================================
+[po_a004_t04_orig_b004_l1e-3] OK
+================================
+INFO: Found single solution file: po_a004_t04_orig_b004_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_orig_b004_l1e-3_solution.sol.
+
+================================
+[po_a004_t04_orig_b004_l1e-4] OK
+================================
+INFO: Found single solution file: po_a004_t04_orig_b004_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_orig_b004_l1e-4_solution.sol.
+
+================================
+[po_a004_t04_orig_b004_l1e-5] OK
+================================
+INFO: Found single solution file: po_a004_t04_orig_b004_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_orig_b004_l1e-5_solution.sol.
+
+================================
+[po_a004_t04_orig_b004_l1e-6] OK
+================================
+INFO: Found single solution file: po_a004_t04_orig_b004_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_orig_b004_l1e-6_solution.sol.
+
+================================
+[po_a004_t04_orig_b004_l5e-4] OK
+================================
+INFO: Found single solution file: po_a004_t04_orig_b004_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_orig_b004_l5e-4_solution.sol.
+
+================================
+[po_a004_t04_orig_b004_l5e-5] OK
+================================
+INFO: Found single solution file: po_a004_t04_orig_b004_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_orig_b004_l5e-5_solution.sol.
+
+============================
+[po_a004_t04_s00_b004_l0] OK
+============================
+INFO: Found single solution file: po_a004_t04_s00_b004_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s00_b004_l0_solution.sol.
+
+===============================
+[po_a004_t04_s00_b004_l1e-2] OK
+===============================
+INFO: Found single solution file: po_a004_t04_s00_b004_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s00_b004_l1e-2_solution.sol.
+
+===============================
+[po_a004_t04_s00_b004_l1e-3] OK
+===============================
+INFO: Found single solution file: po_a004_t04_s00_b004_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s00_b004_l1e-3_solution.sol.
+
+===============================
+[po_a004_t04_s00_b004_l1e-4] OK
+===============================
+INFO: Found single solution file: po_a004_t04_s00_b004_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s00_b004_l1e-4_solution.sol.
+
+===============================
+[po_a004_t04_s00_b004_l1e-5] OK
+===============================
+INFO: Found single solution file: po_a004_t04_s00_b004_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s00_b004_l1e-5_solution.sol.
+
+===============================
+[po_a004_t04_s00_b004_l1e-6] OK
+===============================
+INFO: Found single solution file: po_a004_t04_s00_b004_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s00_b004_l1e-6_solution.sol.
+
+===============================
+[po_a004_t04_s00_b004_l5e-4] OK
+===============================
+INFO: Found single solution file: po_a004_t04_s00_b004_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s00_b004_l5e-4_solution.sol.
+
+===============================
+[po_a004_t04_s00_b004_l5e-5] OK
+===============================
+INFO: Found single solution file: po_a004_t04_s00_b004_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s00_b004_l5e-5_solution.sol.
+
+============================
+[po_a004_t04_s01_b004_l0] OK
+============================
+INFO: Found single solution file: po_a004_t04_s01_b004_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s01_b004_l0_solution.sol.
+
+===============================
+[po_a004_t04_s01_b004_l1e-2] OK
+===============================
+INFO: Found single solution file: po_a004_t04_s01_b004_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s01_b004_l1e-2_solution.sol.
+
+===============================
+[po_a004_t04_s01_b004_l1e-3] OK
+===============================
+INFO: Found single solution file: po_a004_t04_s01_b004_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s01_b004_l1e-3_solution.sol.
+
+===============================
+[po_a004_t04_s01_b004_l1e-4] OK
+===============================
+INFO: Found single solution file: po_a004_t04_s01_b004_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s01_b004_l1e-4_solution.sol.
+
+===============================
+[po_a004_t04_s01_b004_l1e-5] OK
+===============================
+INFO: Found single solution file: po_a004_t04_s01_b004_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s01_b004_l1e-5_solution.sol.
+
+===============================
+[po_a004_t04_s01_b004_l1e-6] OK
+===============================
+INFO: Found single solution file: po_a004_t04_s01_b004_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s01_b004_l1e-6_solution.sol.
+
+===============================
+[po_a004_t04_s01_b004_l5e-4] OK
+===============================
+INFO: Found single solution file: po_a004_t04_s01_b004_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s01_b004_l5e-4_solution.sol.
+
+===============================
+[po_a004_t04_s01_b004_l5e-5] OK
+===============================
+INFO: Found single solution file: po_a004_t04_s01_b004_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s01_b004_l5e-5_solution.sol.
+
+============================
+[po_a004_t04_s02_b004_l0] OK
+============================
+INFO: Found single solution file: po_a004_t04_s02_b004_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s02_b004_l0_solution.sol.
+
+===============================
+[po_a004_t04_s02_b004_l1e-2] OK
+===============================
+INFO: Found single solution file: po_a004_t04_s02_b004_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s02_b004_l1e-2_solution.sol.
+
+===============================
+[po_a004_t04_s02_b004_l1e-3] OK
+===============================
+INFO: Found single solution file: po_a004_t04_s02_b004_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s02_b004_l1e-3_solution.sol.
+
+===============================
+[po_a004_t04_s02_b004_l1e-4] OK
+===============================
+INFO: Found single solution file: po_a004_t04_s02_b004_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s02_b004_l1e-4_solution.sol.
+
+===============================
+[po_a004_t04_s02_b004_l1e-5] OK
+===============================
+INFO: Found single solution file: po_a004_t04_s02_b004_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s02_b004_l1e-5_solution.sol.
+
+===============================
+[po_a004_t04_s02_b004_l1e-6] OK
+===============================
+INFO: Found single solution file: po_a004_t04_s02_b004_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s02_b004_l1e-6_solution.sol.
+
+===============================
+[po_a004_t04_s02_b004_l5e-4] OK
+===============================
+INFO: Found single solution file: po_a004_t04_s02_b004_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s02_b004_l5e-4_solution.sol.
+
+===============================
+[po_a004_t04_s02_b004_l5e-5] OK
+===============================
+INFO: Found single solution file: po_a004_t04_s02_b004_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a004_t04_s02_b004_l5e-5_solution.sol.
+
+=============================
+[po_a005_t04_orig_b004_l0] OK
+=============================
+INFO: Found single solution file: po_a005_t04_orig_b004_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_orig_b004_l0_solution.sol.
+
+================================
+[po_a005_t04_orig_b004_l1e-2] OK
+================================
+INFO: Found single solution file: po_a005_t04_orig_b004_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_orig_b004_l1e-2_solution.sol.
+
+================================
+[po_a005_t04_orig_b004_l1e-3] OK
+================================
+INFO: Found single solution file: po_a005_t04_orig_b004_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_orig_b004_l1e-3_solution.sol.
+
+================================
+[po_a005_t04_orig_b004_l1e-4] OK
+================================
+INFO: Found single solution file: po_a005_t04_orig_b004_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_orig_b004_l1e-4_solution.sol.
+
+================================
+[po_a005_t04_orig_b004_l1e-5] OK
+================================
+INFO: Found single solution file: po_a005_t04_orig_b004_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_orig_b004_l1e-5_solution.sol.
+
+================================
+[po_a005_t04_orig_b004_l1e-6] OK
+================================
+INFO: Found single solution file: po_a005_t04_orig_b004_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_orig_b004_l1e-6_solution.sol.
+
+================================
+[po_a005_t04_orig_b004_l5e-4] OK
+================================
+INFO: Found single solution file: po_a005_t04_orig_b004_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_orig_b004_l5e-4_solution.sol.
+
+================================
+[po_a005_t04_orig_b004_l5e-5] OK
+================================
+INFO: Found single solution file: po_a005_t04_orig_b004_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_orig_b004_l5e-5_solution.sol.
+
+============================
+[po_a005_t04_s00_b004_l0] OK
+============================
+INFO: Found single solution file: po_a005_t04_s00_b004_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s00_b004_l0_solution.sol.
+
+===============================
+[po_a005_t04_s00_b004_l1e-2] OK
+===============================
+INFO: Found single solution file: po_a005_t04_s00_b004_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s00_b004_l1e-2_solution.sol.
+
+===============================
+[po_a005_t04_s00_b004_l1e-3] OK
+===============================
+INFO: Found single solution file: po_a005_t04_s00_b004_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s00_b004_l1e-3_solution.sol.
+
+===============================
+[po_a005_t04_s00_b004_l1e-4] OK
+===============================
+INFO: Found single solution file: po_a005_t04_s00_b004_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s00_b004_l1e-4_solution.sol.
+
+===============================
+[po_a005_t04_s00_b004_l1e-5] OK
+===============================
+INFO: Found single solution file: po_a005_t04_s00_b004_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s00_b004_l1e-5_solution.sol.
+
+===============================
+[po_a005_t04_s00_b004_l1e-6] OK
+===============================
+INFO: Found single solution file: po_a005_t04_s00_b004_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s00_b004_l1e-6_solution.sol.
+
+===============================
+[po_a005_t04_s00_b004_l5e-4] OK
+===============================
+INFO: Found single solution file: po_a005_t04_s00_b004_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s00_b004_l5e-4_solution.sol.
+
+===============================
+[po_a005_t04_s00_b004_l5e-5] OK
+===============================
+INFO: Found single solution file: po_a005_t04_s00_b004_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s00_b004_l5e-5_solution.sol.
+
+============================
+[po_a005_t04_s01_b004_l0] OK
+============================
+INFO: Found single solution file: po_a005_t04_s01_b004_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s01_b004_l0_solution.sol.
+
+===============================
+[po_a005_t04_s01_b004_l1e-2] OK
+===============================
+INFO: Found single solution file: po_a005_t04_s01_b004_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s01_b004_l1e-2_solution.sol.
+
+===============================
+[po_a005_t04_s01_b004_l1e-3] OK
+===============================
+INFO: Found single solution file: po_a005_t04_s01_b004_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s01_b004_l1e-3_solution.sol.
+
+===============================
+[po_a005_t04_s01_b004_l1e-4] OK
+===============================
+INFO: Found single solution file: po_a005_t04_s01_b004_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s01_b004_l1e-4_solution.sol.
+
+===============================
+[po_a005_t04_s01_b004_l1e-5] OK
+===============================
+INFO: Found single solution file: po_a005_t04_s01_b004_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s01_b004_l1e-5_solution.sol.
+
+===============================
+[po_a005_t04_s01_b004_l1e-6] OK
+===============================
+INFO: Found single solution file: po_a005_t04_s01_b004_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s01_b004_l1e-6_solution.sol.
+
+===============================
+[po_a005_t04_s01_b004_l5e-4] OK
+===============================
+INFO: Found single solution file: po_a005_t04_s01_b004_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s01_b004_l5e-4_solution.sol.
+
+===============================
+[po_a005_t04_s01_b004_l5e-5] OK
+===============================
+INFO: Found single solution file: po_a005_t04_s01_b004_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s01_b004_l5e-5_solution.sol.
+
+============================
+[po_a005_t04_s02_b004_l0] OK
+============================
+INFO: Found single solution file: po_a005_t04_s02_b004_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s02_b004_l0_solution.sol.
+
+===============================
+[po_a005_t04_s02_b004_l1e-2] OK
+===============================
+INFO: Found single solution file: po_a005_t04_s02_b004_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s02_b004_l1e-2_solution.sol.
+
+===============================
+[po_a005_t04_s02_b004_l1e-3] OK
+===============================
+INFO: Found single solution file: po_a005_t04_s02_b004_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s02_b004_l1e-3_solution.sol.
+
+===============================
+[po_a005_t04_s02_b004_l1e-4] OK
+===============================
+INFO: Found single solution file: po_a005_t04_s02_b004_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s02_b004_l1e-4_solution.sol.
+
+===============================
+[po_a005_t04_s02_b004_l1e-5] OK
+===============================
+INFO: Found single solution file: po_a005_t04_s02_b004_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s02_b004_l1e-5_solution.sol.
+
+===============================
+[po_a005_t04_s02_b004_l1e-6] OK
+===============================
+INFO: Found single solution file: po_a005_t04_s02_b004_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s02_b004_l1e-6_solution.sol.
+
+===============================
+[po_a005_t04_s02_b004_l5e-4] OK
+===============================
+INFO: Found single solution file: po_a005_t04_s02_b004_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s02_b004_l5e-4_solution.sol.
+
+===============================
+[po_a005_t04_s02_b004_l5e-5] OK
+===============================
+INFO: Found single solution file: po_a005_t04_s02_b004_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a005_t04_s02_b004_l5e-5_solution.sol.
+
+=============================
+[po_a200_t10_orig_b050_l0] OK
+=============================
+INFO: Found single solution file: po_a200_t10_orig_b050_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_orig_b050_l0_solution.sol.
+
+================================
+[po_a200_t10_orig_b050_l1e-2] OK
+================================
+INFO: Found single solution file: po_a200_t10_orig_b050_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_orig_b050_l1e-2_solution.sol.
+
+================================
+[po_a200_t10_orig_b050_l1e-3] OK
+================================
+INFO: Found single solution file: po_a200_t10_orig_b050_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_orig_b050_l1e-3_solution.sol.
+
+================================
+[po_a200_t10_orig_b050_l1e-4] OK
+================================
+INFO: Found single solution file: po_a200_t10_orig_b050_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_orig_b050_l1e-4_solution.sol.
+
+================================
+[po_a200_t10_orig_b050_l1e-5] OK
+================================
+INFO: Found single solution file: po_a200_t10_orig_b050_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_orig_b050_l1e-5_solution.sol.
+
+================================
+[po_a200_t10_orig_b050_l1e-6] OK
+================================
+INFO: Found single solution file: po_a200_t10_orig_b050_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_orig_b050_l1e-6_solution.sol.
+
+================================
+[po_a200_t10_orig_b050_l5e-4] OK
+================================
+INFO: Found single solution file: po_a200_t10_orig_b050_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_orig_b050_l5e-4_solution.sol.
+
+================================
+[po_a200_t10_orig_b050_l5e-5] OK
+================================
+INFO: Found single solution file: po_a200_t10_orig_b050_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_orig_b050_l5e-5_solution.sol.
+
+============================
+[po_a200_t10_s00_b050_l0] OK
+============================
+INFO: Found single solution file: po_a200_t10_s00_b050_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s00_b050_l0_solution.sol.
+
+===============================
+[po_a200_t10_s00_b050_l1e-2] OK
+===============================
+INFO: Found single solution file: po_a200_t10_s00_b050_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s00_b050_l1e-2_solution.sol.
+
+===============================
+[po_a200_t10_s00_b050_l1e-3] OK
+===============================
+INFO: Found single solution file: po_a200_t10_s00_b050_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s00_b050_l1e-3_solution.sol.
+
+===============================
+[po_a200_t10_s00_b050_l1e-4] OK
+===============================
+INFO: Found single solution file: po_a200_t10_s00_b050_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s00_b050_l1e-4_solution.sol.
+
+===============================
+[po_a200_t10_s00_b050_l1e-5] OK
+===============================
+INFO: Found single solution file: po_a200_t10_s00_b050_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s00_b050_l1e-5_solution.sol.
+
+===============================
+[po_a200_t10_s00_b050_l1e-6] OK
+===============================
+INFO: Found single solution file: po_a200_t10_s00_b050_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s00_b050_l1e-6_solution.sol.
+
+===============================
+[po_a200_t10_s00_b050_l5e-4] OK
+===============================
+INFO: Found single solution file: po_a200_t10_s00_b050_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s00_b050_l5e-4_solution.sol.
+
+===============================
+[po_a200_t10_s00_b050_l5e-5] OK
+===============================
+INFO: Found single solution file: po_a200_t10_s00_b050_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s00_b050_l5e-5_solution.sol.
+
+============================
+[po_a200_t10_s01_b050_l0] OK
+============================
+INFO: Found single solution file: po_a200_t10_s01_b050_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s01_b050_l0_solution.sol.
+
+===============================
+[po_a200_t10_s01_b050_l1e-2] OK
+===============================
+INFO: Found single solution file: po_a200_t10_s01_b050_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s01_b050_l1e-2_solution.sol.
+
+===============================
+[po_a200_t10_s01_b050_l1e-3] OK
+===============================
+INFO: Found single solution file: po_a200_t10_s01_b050_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s01_b050_l1e-3_solution.sol.
+
+===============================
+[po_a200_t10_s01_b050_l1e-4] OK
+===============================
+INFO: Found single solution file: po_a200_t10_s01_b050_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s01_b050_l1e-4_solution.sol.
+
+===============================
+[po_a200_t10_s01_b050_l1e-5] OK
+===============================
+INFO: Found single solution file: po_a200_t10_s01_b050_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s01_b050_l1e-5_solution.sol.
+
+===============================
+[po_a200_t10_s01_b050_l1e-6] OK
+===============================
+INFO: Found single solution file: po_a200_t10_s01_b050_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s01_b050_l1e-6_solution.sol.
+
+===============================
+[po_a200_t10_s01_b050_l5e-4] OK
+===============================
+INFO: Found single solution file: po_a200_t10_s01_b050_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s01_b050_l5e-4_solution.sol.
+
+===============================
+[po_a200_t10_s01_b050_l5e-5] OK
+===============================
+INFO: Found single solution file: po_a200_t10_s01_b050_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s01_b050_l5e-5_solution.sol.
+
+============================
+[po_a200_t10_s02_b050_l0] OK
+============================
+INFO: Found single solution file: po_a200_t10_s02_b050_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s02_b050_l0_solution.sol.
+
+===============================
+[po_a200_t10_s02_b050_l1e-2] OK
+===============================
+INFO: Found single solution file: po_a200_t10_s02_b050_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s02_b050_l1e-2_solution.sol.
+
+===============================
+[po_a200_t10_s02_b050_l1e-3] OK
+===============================
+INFO: Found single solution file: po_a200_t10_s02_b050_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s02_b050_l1e-3_solution.sol.
+
+===============================
+[po_a200_t10_s02_b050_l1e-4] OK
+===============================
+INFO: Found single solution file: po_a200_t10_s02_b050_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s02_b050_l1e-4_solution.sol.
+
+===============================
+[po_a200_t10_s02_b050_l1e-5] OK
+===============================
+INFO: Found single solution file: po_a200_t10_s02_b050_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s02_b050_l1e-5_solution.sol.
+
+===============================
+[po_a200_t10_s02_b050_l1e-6] OK
+===============================
+INFO: Found single solution file: po_a200_t10_s02_b050_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s02_b050_l1e-6_solution.sol.
+
+===============================
+[po_a200_t10_s02_b050_l5e-4] OK
+===============================
+INFO: Found single solution file: po_a200_t10_s02_b050_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s02_b050_l5e-4_solution.sol.
+
+===============================
+[po_a200_t10_s02_b050_l5e-5] OK
+===============================
+INFO: Found single solution file: po_a200_t10_s02_b050_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t10_s02_b050_l5e-5_solution.sol.
+
+=============================
+[po_a200_t15_orig_b050_l0] OK
+=============================
+INFO: Found single solution file: po_a200_t15_orig_b050_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_orig_b050_l0_solution.sol.
+
+================================
+[po_a200_t15_orig_b050_l1e-2] OK
+================================
+INFO: Found single solution file: po_a200_t15_orig_b050_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_orig_b050_l1e-2_solution.sol.
+
+================================
+[po_a200_t15_orig_b050_l1e-3] OK
+================================
+INFO: Found single solution file: po_a200_t15_orig_b050_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_orig_b050_l1e-3_solution.sol.
+
+================================
+[po_a200_t15_orig_b050_l1e-4] OK
+================================
+INFO: Found single solution file: po_a200_t15_orig_b050_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_orig_b050_l1e-4_solution.sol.
+
+================================
+[po_a200_t15_orig_b050_l1e-5] OK
+================================
+INFO: Found single solution file: po_a200_t15_orig_b050_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_orig_b050_l1e-5_solution.sol.
+
+================================
+[po_a200_t15_orig_b050_l1e-6] OK
+================================
+INFO: Found single solution file: po_a200_t15_orig_b050_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_orig_b050_l1e-6_solution.sol.
+
+================================
+[po_a200_t15_orig_b050_l5e-4] OK
+================================
+INFO: Found single solution file: po_a200_t15_orig_b050_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_orig_b050_l5e-4_solution.sol.
+
+================================
+[po_a200_t15_orig_b050_l5e-5] OK
+================================
+INFO: Found single solution file: po_a200_t15_orig_b050_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_orig_b050_l5e-5_solution.sol.
+
+============================
+[po_a200_t15_s00_b050_l0] OK
+============================
+INFO: Found single solution file: po_a200_t15_s00_b050_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s00_b050_l0_solution.sol.
+
+===============================
+[po_a200_t15_s00_b050_l1e-2] OK
+===============================
+INFO: Found single solution file: po_a200_t15_s00_b050_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s00_b050_l1e-2_solution.sol.
+
+===============================
+[po_a200_t15_s00_b050_l1e-3] OK
+===============================
+INFO: Found single solution file: po_a200_t15_s00_b050_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s00_b050_l1e-3_solution.sol.
+
+===============================
+[po_a200_t15_s00_b050_l1e-4] OK
+===============================
+INFO: Found single solution file: po_a200_t15_s00_b050_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s00_b050_l1e-4_solution.sol.
+
+===============================
+[po_a200_t15_s00_b050_l1e-5] OK
+===============================
+INFO: Found single solution file: po_a200_t15_s00_b050_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s00_b050_l1e-5_solution.sol.
+
+===============================
+[po_a200_t15_s00_b050_l1e-6] OK
+===============================
+INFO: Found single solution file: po_a200_t15_s00_b050_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s00_b050_l1e-6_solution.sol.
+
+===============================
+[po_a200_t15_s00_b050_l5e-4] OK
+===============================
+INFO: Found single solution file: po_a200_t15_s00_b050_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s00_b050_l5e-4_solution.sol.
+
+===============================
+[po_a200_t15_s00_b050_l5e-5] OK
+===============================
+INFO: Found single solution file: po_a200_t15_s00_b050_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s00_b050_l5e-5_solution.sol.
+
+============================
+[po_a200_t15_s01_b050_l0] OK
+============================
+INFO: Found single solution file: po_a200_t15_s01_b050_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s01_b050_l0_solution.sol.
+
+===============================
+[po_a200_t15_s01_b050_l1e-2] OK
+===============================
+INFO: Found single solution file: po_a200_t15_s01_b050_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s01_b050_l1e-2_solution.sol.
+
+===============================
+[po_a200_t15_s01_b050_l1e-3] OK
+===============================
+INFO: Found single solution file: po_a200_t15_s01_b050_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s01_b050_l1e-3_solution.sol.
+
+===============================
+[po_a200_t15_s01_b050_l1e-4] OK
+===============================
+INFO: Found single solution file: po_a200_t15_s01_b050_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s01_b050_l1e-4_solution.sol.
+
+===============================
+[po_a200_t15_s01_b050_l1e-5] OK
+===============================
+INFO: Found single solution file: po_a200_t15_s01_b050_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s01_b050_l1e-5_solution.sol.
+
+===============================
+[po_a200_t15_s01_b050_l1e-6] OK
+===============================
+INFO: Found single solution file: po_a200_t15_s01_b050_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s01_b050_l1e-6_solution.sol.
+
+===============================
+[po_a200_t15_s01_b050_l5e-4] OK
+===============================
+INFO: Found single solution file: po_a200_t15_s01_b050_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s01_b050_l5e-4_solution.sol.
+
+===============================
+[po_a200_t15_s01_b050_l5e-5] OK
+===============================
+INFO: Found single solution file: po_a200_t15_s01_b050_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s01_b050_l5e-5_solution.sol.
+
+============================
+[po_a200_t15_s02_b050_l0] OK
+============================
+INFO: Found single solution file: po_a200_t15_s02_b050_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s02_b050_l0_solution.sol.
+
+===============================
+[po_a200_t15_s02_b050_l1e-2] OK
+===============================
+INFO: Found single solution file: po_a200_t15_s02_b050_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s02_b050_l1e-2_solution.sol.
+
+===============================
+[po_a200_t15_s02_b050_l1e-3] OK
+===============================
+INFO: Found single solution file: po_a200_t15_s02_b050_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s02_b050_l1e-3_solution.sol.
+
+===============================
+[po_a200_t15_s02_b050_l1e-4] OK
+===============================
+INFO: Found single solution file: po_a200_t15_s02_b050_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s02_b050_l1e-4_solution.sol.
+
+===============================
+[po_a200_t15_s02_b050_l1e-5] OK
+===============================
+INFO: Found single solution file: po_a200_t15_s02_b050_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s02_b050_l1e-5_solution.sol.
+
+===============================
+[po_a200_t15_s02_b050_l1e-6] OK
+===============================
+INFO: Found single solution file: po_a200_t15_s02_b050_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s02_b050_l1e-6_solution.sol.
+
+===============================
+[po_a200_t15_s02_b050_l5e-4] OK
+===============================
+INFO: Found single solution file: po_a200_t15_s02_b050_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s02_b050_l5e-4_solution.sol.
+
+===============================
+[po_a200_t15_s02_b050_l5e-5] OK
+===============================
+INFO: Found single solution file: po_a200_t15_s02_b050_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a200_t15_s02_b050_l5e-5_solution.sol.
+
+=============================
+[po_a400_t10_orig_b100_l0] OK
+=============================
+INFO: Found single solution file: po_a400_t10_orig_b100_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_orig_b100_l0_solution.sol.
+
+================================
+[po_a400_t10_orig_b100_l1e-2] OK
+================================
+INFO: Found single solution file: po_a400_t10_orig_b100_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_orig_b100_l1e-2_solution.sol.
+
+================================
+[po_a400_t10_orig_b100_l1e-3] OK
+================================
+INFO: Found single solution file: po_a400_t10_orig_b100_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_orig_b100_l1e-3_solution.sol.
+
+================================
+[po_a400_t10_orig_b100_l1e-4] OK
+================================
+INFO: Found single solution file: po_a400_t10_orig_b100_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_orig_b100_l1e-4_solution.sol.
+
+================================
+[po_a400_t10_orig_b100_l1e-5] OK
+================================
+INFO: Found single solution file: po_a400_t10_orig_b100_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_orig_b100_l1e-5_solution.sol.
+
+================================
+[po_a400_t10_orig_b100_l1e-6] OK
+================================
+INFO: Found single solution file: po_a400_t10_orig_b100_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_orig_b100_l1e-6_solution.sol.
+
+================================
+[po_a400_t10_orig_b100_l5e-4] OK
+================================
+INFO: Found single solution file: po_a400_t10_orig_b100_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_orig_b100_l5e-4_solution.sol.
+
+================================
+[po_a400_t10_orig_b100_l5e-5] OK
+================================
+INFO: Found single solution file: po_a400_t10_orig_b100_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_orig_b100_l5e-5_solution.sol.
+
+============================
+[po_a400_t10_s00_b100_l0] OK
+============================
+INFO: Found single solution file: po_a400_t10_s00_b100_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s00_b100_l0_solution.sol.
+
+===============================
+[po_a400_t10_s00_b100_l1e-2] OK
+===============================
+INFO: Found single solution file: po_a400_t10_s00_b100_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s00_b100_l1e-2_solution.sol.
+
+===============================
+[po_a400_t10_s00_b100_l1e-3] OK
+===============================
+INFO: Found single solution file: po_a400_t10_s00_b100_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s00_b100_l1e-3_solution.sol.
+
+===============================
+[po_a400_t10_s00_b100_l1e-4] OK
+===============================
+INFO: Found single solution file: po_a400_t10_s00_b100_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s00_b100_l1e-4_solution.sol.
+
+===============================
+[po_a400_t10_s00_b100_l1e-5] OK
+===============================
+INFO: Found single solution file: po_a400_t10_s00_b100_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s00_b100_l1e-5_solution.sol.
+
+===============================
+[po_a400_t10_s00_b100_l1e-6] OK
+===============================
+INFO: Found single solution file: po_a400_t10_s00_b100_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s00_b100_l1e-6_solution.sol.
+
+===============================
+[po_a400_t10_s00_b100_l5e-4] OK
+===============================
+INFO: Found single solution file: po_a400_t10_s00_b100_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s00_b100_l5e-4_solution.sol.
+
+===============================
+[po_a400_t10_s00_b100_l5e-5] OK
+===============================
+INFO: Found single solution file: po_a400_t10_s00_b100_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s00_b100_l5e-5_solution.sol.
+
+============================
+[po_a400_t10_s01_b100_l0] OK
+============================
+INFO: Found single solution file: po_a400_t10_s01_b100_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s01_b100_l0_solution.sol.
+
+===============================
+[po_a400_t10_s01_b100_l1e-2] OK
+===============================
+INFO: Found single solution file: po_a400_t10_s01_b100_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s01_b100_l1e-2_solution.sol.
+
+===============================
+[po_a400_t10_s01_b100_l1e-3] OK
+===============================
+INFO: Found single solution file: po_a400_t10_s01_b100_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s01_b100_l1e-3_solution.sol.
+
+===============================
+[po_a400_t10_s01_b100_l1e-4] OK
+===============================
+INFO: Found single solution file: po_a400_t10_s01_b100_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s01_b100_l1e-4_solution.sol.
+
+===============================
+[po_a400_t10_s01_b100_l1e-5] OK
+===============================
+INFO: Found single solution file: po_a400_t10_s01_b100_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s01_b100_l1e-5_solution.sol.
+
+===============================
+[po_a400_t10_s01_b100_l1e-6] OK
+===============================
+INFO: Found single solution file: po_a400_t10_s01_b100_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s01_b100_l1e-6_solution.sol.
+
+===============================
+[po_a400_t10_s01_b100_l5e-4] OK
+===============================
+INFO: Found single solution file: po_a400_t10_s01_b100_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s01_b100_l5e-4_solution.sol.
+
+===============================
+[po_a400_t10_s01_b100_l5e-5] OK
+===============================
+INFO: Found single solution file: po_a400_t10_s01_b100_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s01_b100_l5e-5_solution.sol.
+
+============================
+[po_a400_t10_s02_b100_l0] OK
+============================
+INFO: Found single solution file: po_a400_t10_s02_b100_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s02_b100_l0_solution.sol.
+
+===============================
+[po_a400_t10_s02_b100_l1e-2] OK
+===============================
+INFO: Found single solution file: po_a400_t10_s02_b100_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s02_b100_l1e-2_solution.sol.
+
+===============================
+[po_a400_t10_s02_b100_l1e-3] OK
+===============================
+INFO: Found single solution file: po_a400_t10_s02_b100_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s02_b100_l1e-3_solution.sol.
+
+===============================
+[po_a400_t10_s02_b100_l1e-4] OK
+===============================
+INFO: Found single solution file: po_a400_t10_s02_b100_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s02_b100_l1e-4_solution.sol.
+
+===============================
+[po_a400_t10_s02_b100_l1e-5] OK
+===============================
+INFO: Found single solution file: po_a400_t10_s02_b100_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s02_b100_l1e-5_solution.sol.
+
+===============================
+[po_a400_t10_s02_b100_l1e-6] OK
+===============================
+INFO: Found single solution file: po_a400_t10_s02_b100_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s02_b100_l1e-6_solution.sol.
+
+===============================
+[po_a400_t10_s02_b100_l5e-4] OK
+===============================
+INFO: Found single solution file: po_a400_t10_s02_b100_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s02_b100_l5e-4_solution.sol.
+
+===============================
+[po_a400_t10_s02_b100_l5e-5] OK
+===============================
+INFO: Found single solution file: po_a400_t10_s02_b100_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t10_s02_b100_l5e-5_solution.sol.
+
+=============================
+[po_a400_t15_orig_b100_l0] OK
+=============================
+INFO: Found single solution file: po_a400_t15_orig_b100_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_orig_b100_l0_solution.sol.
+
+================================
+[po_a400_t15_orig_b100_l1e-2] OK
+================================
+INFO: Found single solution file: po_a400_t15_orig_b100_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_orig_b100_l1e-2_solution.sol.
+
+================================
+[po_a400_t15_orig_b100_l1e-3] OK
+================================
+INFO: Found single solution file: po_a400_t15_orig_b100_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_orig_b100_l1e-3_solution.sol.
+
+================================
+[po_a400_t15_orig_b100_l1e-4] OK
+================================
+INFO: Found single solution file: po_a400_t15_orig_b100_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_orig_b100_l1e-4_solution.sol.
+
+================================
+[po_a400_t15_orig_b100_l1e-5] OK
+================================
+INFO: Found single solution file: po_a400_t15_orig_b100_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_orig_b100_l1e-5_solution.sol.
+
+================================
+[po_a400_t15_orig_b100_l1e-6] OK
+================================
+INFO: Found single solution file: po_a400_t15_orig_b100_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_orig_b100_l1e-6_solution.sol.
+
+================================
+[po_a400_t15_orig_b100_l5e-4] OK
+================================
+INFO: Found single solution file: po_a400_t15_orig_b100_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_orig_b100_l5e-4_solution.sol.
+
+================================
+[po_a400_t15_orig_b100_l5e-5] OK
+================================
+INFO: Found single solution file: po_a400_t15_orig_b100_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_orig_b100_l5e-5_solution.sol.
+
+============================
+[po_a400_t15_s00_b100_l0] OK
+============================
+INFO: Found single solution file: po_a400_t15_s00_b100_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s00_b100_l0_solution.sol.
+
+===============================
+[po_a400_t15_s00_b100_l1e-2] OK
+===============================
+INFO: Found single solution file: po_a400_t15_s00_b100_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s00_b100_l1e-2_solution.sol.
+
+===============================
+[po_a400_t15_s00_b100_l1e-3] OK
+===============================
+INFO: Found single solution file: po_a400_t15_s00_b100_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s00_b100_l1e-3_solution.sol.
+
+===============================
+[po_a400_t15_s00_b100_l1e-4] OK
+===============================
+INFO: Found single solution file: po_a400_t15_s00_b100_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s00_b100_l1e-4_solution.sol.
+
+===============================
+[po_a400_t15_s00_b100_l1e-5] OK
+===============================
+INFO: Found single solution file: po_a400_t15_s00_b100_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s00_b100_l1e-5_solution.sol.
+
+===============================
+[po_a400_t15_s00_b100_l1e-6] OK
+===============================
+INFO: Found single solution file: po_a400_t15_s00_b100_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s00_b100_l1e-6_solution.sol.
+
+===============================
+[po_a400_t15_s00_b100_l5e-4] OK
+===============================
+INFO: Found single solution file: po_a400_t15_s00_b100_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s00_b100_l5e-4_solution.sol.
+
+===============================
+[po_a400_t15_s00_b100_l5e-5] OK
+===============================
+INFO: Found single solution file: po_a400_t15_s00_b100_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s00_b100_l5e-5_solution.sol.
+
+============================
+[po_a400_t15_s01_b100_l0] OK
+============================
+INFO: Found single solution file: po_a400_t15_s01_b100_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s01_b100_l0_solution.sol.
+
+===============================
+[po_a400_t15_s01_b100_l1e-2] OK
+===============================
+INFO: Found single solution file: po_a400_t15_s01_b100_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s01_b100_l1e-2_solution.sol.
+
+===============================
+[po_a400_t15_s01_b100_l1e-3] OK
+===============================
+INFO: Found single solution file: po_a400_t15_s01_b100_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s01_b100_l1e-3_solution.sol.
+
+===============================
+[po_a400_t15_s01_b100_l1e-4] OK
+===============================
+INFO: Found single solution file: po_a400_t15_s01_b100_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s01_b100_l1e-4_solution.sol.
+
+===============================
+[po_a400_t15_s01_b100_l1e-5] OK
+===============================
+INFO: Found single solution file: po_a400_t15_s01_b100_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s01_b100_l1e-5_solution.sol.
+
+===============================
+[po_a400_t15_s01_b100_l1e-6] OK
+===============================
+INFO: Found single solution file: po_a400_t15_s01_b100_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s01_b100_l1e-6_solution.sol.
+
+===============================
+[po_a400_t15_s01_b100_l5e-4] OK
+===============================
+INFO: Found single solution file: po_a400_t15_s01_b100_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s01_b100_l5e-4_solution.sol.
+
+===============================
+[po_a400_t15_s01_b100_l5e-5] OK
+===============================
+INFO: Found single solution file: po_a400_t15_s01_b100_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s01_b100_l5e-5_solution.sol.
+
+============================
+[po_a400_t15_s02_b100_l0] OK
+============================
+INFO: Found single solution file: po_a400_t15_s02_b100_l0_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s02_b100_l0_solution.sol.
+
+===============================
+[po_a400_t15_s02_b100_l1e-2] OK
+===============================
+INFO: Found single solution file: po_a400_t15_s02_b100_l1e-2_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s02_b100_l1e-2_solution.sol.
+
+===============================
+[po_a400_t15_s02_b100_l1e-3] OK
+===============================
+INFO: Found single solution file: po_a400_t15_s02_b100_l1e-3_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s02_b100_l1e-3_solution.sol.
+
+===============================
+[po_a400_t15_s02_b100_l1e-4] OK
+===============================
+INFO: Found single solution file: po_a400_t15_s02_b100_l1e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s02_b100_l1e-4_solution.sol.
+
+===============================
+[po_a400_t15_s02_b100_l1e-5] OK
+===============================
+INFO: Found single solution file: po_a400_t15_s02_b100_l1e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s02_b100_l1e-5_solution.sol.
+
+===============================
+[po_a400_t15_s02_b100_l1e-6] OK
+===============================
+INFO: Found single solution file: po_a400_t15_s02_b100_l1e-6_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s02_b100_l1e-6_solution.sol.
+
+===============================
+[po_a400_t15_s02_b100_l5e-4] OK
+===============================
+INFO: Found single solution file: po_a400_t15_s02_b100_l5e-4_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s02_b100_l5e-4_solution.sol.
+
+===============================
+[po_a400_t15_s02_b100_l5e-5] OK
+===============================
+INFO: Found single solution file: po_a400_t15_s02_b100_l5e-5_solution.sol
+INFO: Objective time series file not provided (optional).
+INFO: README.md generated from CSV (README.md).
+INFO: README.md generated successfully.
+INFO: Checker ran successfully for solution po_a400_t15_s02_b100_l5e-5_solution.sol.
+
+Summary: 224/224 instances passed, 0 failed.
+Overall: OK
+
+=== 2. qoblib-check-bkv --warn-only --base submission/secquoia-portfolio-mis-dp-oa-2026 --head HEAD ===
+Best-known-value check passed.
+
+=== 3. qoblib-check-bkv (strict) --base submission/secquoia-portfolio-mis-dp-oa-2026 --head HEAD ===
+Best-known-value check passed.
+
+=== 4. qoblib-check-bkv (strict) --base origin/main --head HEAD ===
+Best-known-value check passed.
+
+=== 5. QOBLIB misc unit tests ===
+..............................................................................................................................................................................................................
+----------------------------------------------------------------------
+Ran 206 tests in 21.053s
+
+OK
+Processing 01-marketsplit…
+  → /tmp/tmpu42xr09g/_data_only/data/problems/01 (1 instances, 1 solved, 2 submissions)
+→ /tmp/tmpu42xr09g/_data_only/data/landscape.json
+
+→ /tmp/tmpu42xr09g/_data_only/data/leaderboard.json  (2 submissions, aggregated)
+→ /tmp/tmpu42xr09g/_data_only/data/instances.json  (1 instances)
+→ /tmp/tmpu42xr09g/_data_only/data/index.json
+
+Done. 1 problems, 1 instances, 2 submissions.
+Processing 01-marketsplit…
+  → /tmp/tmplt97evo7/_site/data/problems/01 (1 instances, 1 solved, 2 submissions)
+→ /tmp/tmplt97evo7/_site/data/landscape.json
+
+→ /tmp/tmplt97evo7/_site/data/leaderboard.json  (2 submissions, aggregated)
+→ /tmp/tmplt97evo7/_site/data/instances.json  (1 instances)
+→ /tmp/tmplt97evo7/_site/data/index.json
+
+Done. 1 problems, 1 instances, 2 submissions.
+Processing 01-marketsplit…
+  → /tmp/tmpy9ikz5yw/_site/data/problems/01 (1 instances, 1 solved, 2 submissions)
+→ /tmp/tmpy9ikz5yw/_site/data/landscape.json
+
+→ /tmp/tmpy9ikz5yw/_site/data/leaderboard.json  (2 submissions, aggregated)
+→ /tmp/tmpy9ikz5yw/_site/data/instances.json  (1 instances)
+→ /tmp/tmpy9ikz5yw/_site/data/index.json
+
+Done. 1 problems, 1 instances, 2 submissions.
+  Fonts: self-hosted 10 woff2 files → assets/fonts/.
+Processing 01-marketsplit…
+  → /tmp/tmpwhqnsd9s/_site/data/problems/01 (1 instances, 1 solved, 2 submissions)
+→ /tmp/tmpwhqnsd9s/_site/data/landscape.json
+
+→ /tmp/tmpwhqnsd9s/_site/data/leaderboard.json  (2 submissions, aggregated)
+→ /tmp/tmpwhqnsd9s/_site/data/instances.json  (1 instances)
+→ /tmp/tmpwhqnsd9s/_site/data/index.json
+
+Done. 1 problems, 1 instances, 2 submissions.
+  Fonts: self-hosted 10 woff2 files → assets/fonts/.
+Processing 01-marketsplit…
+  → /tmp/tmpqlpw39gn/_site/data/problems/01 (1 instances, 1 solved, 2 submissions)
+→ /tmp/tmpqlpw39gn/_site/data/landscape.json
+
+→ /tmp/tmpqlpw39gn/_site/data/leaderboard.json  (2 submissions, aggregated)
+→ /tmp/tmpqlpw39gn/_site/data/instances.json  (1 instances)
+→ /tmp/tmpqlpw39gn/_site/data/index.json
+
+Done. 1 problems, 1 instances, 2 submissions.
+  Fonts: self-hosted 10 woff2 files → assets/fonts/.
+Processing 01-marketsplit…
+  → /tmp/tmpog34gtki/_site/data/problems/01 (1 instances, 1 solved, 2 submissions)
+→ /tmp/tmpog34gtki/_site/data/landscape.json
+
+→ /tmp/tmpog34gtki/_site/data/leaderboard.json  (2 submissions, aggregated)
+→ /tmp/tmpog34gtki/_site/data/instances.json  (1 instances)
+→ /tmp/tmpog34gtki/_site/data/index.json
+
+Done. 1 problems, 1 instances, 2 submissions.
+  Fonts: self-hosted 10 woff2 files → assets/fonts/.
+Processing 01-marketsplit…
+  → /tmp/tmppbvii9s6/_site/data/problems/01 (1 instances, 1 solved, 2 submissions)
+→ /tmp/tmppbvii9s6/_site/data/landscape.json
+
+→ /tmp/tmppbvii9s6/_site/data/leaderboard.json  (2 submissions, aggregated)
+→ /tmp/tmppbvii9s6/_site/data/instances.json  (1 instances)
+→ /tmp/tmppbvii9s6/_site/data/index.json
+
+Done. 1 problems, 1 instances, 2 submissions.
+  Fonts: self-hosted 10 woff2 files → assets/fonts/.
+Processing 01-marketsplit…
+  → /tmp/tmp6os_32g_/_site/data/problems/01 (1 instances, 1 solved, 2 submissions)
+→ /tmp/tmp6os_32g_/_site/data/landscape.json
+
+→ /tmp/tmp6os_32g_/_site/data/leaderboard.json  (2 submissions, aggregated)
+→ /tmp/tmp6os_32g_/_site/data/instances.json  (1 instances)
+→ /tmp/tmp6os_32g_/_site/data/index.json
+
+Done. 1 problems, 1 instances, 2 submissions.
+  Fonts: self-hosted 10 woff2 files → assets/fonts/.
+Processing 01-marketsplit…
+  → /tmp/tmp08ytzqgt/_site/data/problems/01 (1 instances, 1 solved, 2 submissions)
+→ /tmp/tmp08ytzqgt/_site/data/landscape.json
+
+→ /tmp/tmp08ytzqgt/_site/data/leaderboard.json  (2 submissions, aggregated)
+→ /tmp/tmp08ytzqgt/_site/data/instances.json  (1 instances)
+→ /tmp/tmp08ytzqgt/_site/data/index.json
+
+Done. 1 problems, 1 instances, 2 submissions.
+  Fonts: self-hosted 10 woff2 files → assets/fonts/.
+Processing 01-marketsplit…
+  → /tmp/tmph4p91oys/_site/data/problems/01 (1 instances, 1 solved, 2 submissions)
+→ /tmp/tmph4p91oys/_site/data/landscape.json
+
+→ /tmp/tmph4p91oys/_site/data/leaderboard.json  (2 submissions, aggregated)
+→ /tmp/tmph4p91oys/_site/data/instances.json  (1 instances)
+→ /tmp/tmph4p91oys/_site/data/index.json
+
+Done. 1 problems, 1 instances, 2 submissions.
+  Fonts: self-hosted 10 woff2 files → assets/fonts/.
+Processing 01-marketsplit…
+  → /tmp/tmp6n21r_r2/_site/data/problems/01 (1 instances, 1 solved, 2 submissions)
+→ /tmp/tmp6n21r_r2/_site/data/landscape.json
+
+→ /tmp/tmp6n21r_r2/_site/data/leaderboard.json  (2 submissions, aggregated)
+→ /tmp/tmp6n21r_r2/_site/data/instances.json  (1 instances)
+→ /tmp/tmp6n21r_r2/_site/data/index.json
+
+Done. 1 problems, 1 instances, 2 submissions.
+  Fonts: self-hosted 10 woff2 files → assets/fonts/.
+Processing 01-marketsplit…
+  → /tmp/tmpiko9q19z/_site/data/problems/01 (3 instances, 1 solved, 2 submissions)
+→ /tmp/tmpiko9q19z/_site/data/landscape.json
+
+→ /tmp/tmpiko9q19z/_site/data/leaderboard.json  (2 submissions, aggregated)
+→ /tmp/tmpiko9q19z/_site/data/instances.json  (3 instances)
+→ /tmp/tmpiko9q19z/_site/data/index.json
+
+Done. 1 problems, 3 instances, 2 submissions.
+Processing 01-marketsplit…
+  → /tmp/tmpyg3tl49r/_site/data/problems/01 (2 instances, 0 solved, 2 submissions)
+→ /tmp/tmpyg3tl49r/_site/data/landscape.json
+
+→ /tmp/tmpyg3tl49r/_site/data/leaderboard.json  (2 submissions, aggregated)
+→ /tmp/tmpyg3tl49r/_site/data/instances.json  (2 instances)
+→ /tmp/tmpyg3tl49r/_site/data/index.json
+
+Done. 1 problems, 2 instances, 2 submissions.
+Processing 01-marketsplit…
+  → /tmp/tmp7fjzw2c4/_site/data/problems/01 (1 instances, 1 solved, 2 submissions)
+→ /tmp/tmp7fjzw2c4/_site/data/landscape.json
+
+→ /tmp/tmp7fjzw2c4/_site/data/leaderboard.json  (2 submissions, aggregated)
+→ /tmp/tmp7fjzw2c4/_site/data/instances.json  (1 instances)
+→ /tmp/tmp7fjzw2c4/_site/data/index.json
+
+Done. 1 problems, 1 instances, 2 submissions.
+  Fonts: self-hosted 10 woff2 files → assets/fonts/.
+Processing 01-marketsplit…
+  → /tmp/tmpm_i4atrk/_site/data/problems/01 (1 instances, 1 solved, 2 submissions)
+→ /tmp/tmpm_i4atrk/_site/data/landscape.json
+
+→ /tmp/tmpm_i4atrk/_site/data/leaderboard.json  (2 submissions, aggregated)
+→ /tmp/tmpm_i4atrk/_site/data/instances.json  (1 instances)
+→ /tmp/tmpm_i4atrk/_site/data/index.json
+
+Done. 1 problems, 1 instances, 2 submissions.
+  Fonts: self-hosted 10 woff2 files → assets/fonts/.
+Processing 01-marketsplit…
+  → /tmp/tmp_sjxc4bt/_site/data/problems/01 (1 instances, 0 solved, 1 submissions)
+→ /tmp/tmp_sjxc4bt/_site/data/landscape.json
+
+→ /tmp/tmp_sjxc4bt/_site/data/leaderboard.json  (1 submissions, aggregated)
+→ /tmp/tmp_sjxc4bt/_site/data/instances.json  (1 instances)
+→ /tmp/tmp_sjxc4bt/_site/data/index.json
+
+Done. 1 problems, 1 instances, 1 submissions.
+  Fonts: not self-hosting this build (no network); keeping Google Fonts.
+  Fonts: self-hosted 3 woff2 files → assets/fonts/.
+  Fonts: self-hosted 10 woff2 files → assets/fonts/.
+  Fonts: self-hosted 10 woff2 files → assets/fonts/.

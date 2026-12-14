@@ -338,7 +338,7 @@ class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
             with gen.staged_submission_root(*args, **kwargs) as (_, target):
                 return target
 
-        self.assertEqual(gen.validate_sub_name("20261211_TwinDP_SpectralOA_BernalGusev"), "20261211_TwinDP_SpectralOA_BernalGusev")
+        self.assertEqual(gen.validate_sub_name("20261214_TwinDP_SpectralOA_BernalGusev"), "20261214_TwinDP_SpectralOA_BernalGusev")
         for bad in ("", ".", "..", "../escape", "a/b", "a\\b", "/tmp/evil", "bad name", "trailing_nl\n"):
             with self.assertRaises(ValueError, msg=f"Should reject {bad!r}"):
                 gen.validate_sub_name(bad)
@@ -756,8 +756,11 @@ class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
 
         files_to_check = [
             REPO_ROOT / "qoblib-submission" / "generate_qoblib_submission.py",
+            REPO_ROOT / "qoblib-submission" / "generate_qoblib_extended_submission.py",
             REPO_ROOT / "qoblib-submission" / "PR_BODY.md",
             REPO_ROOT / "qoblib-submission" / "PR_DESCRIPTION.md",
+            REPO_ROOT / "qoblib-submission" / "PR_EXTENDED_BODY.md",
+            REPO_ROOT / "qoblib-submission" / "PR_EXTENDED_DESCRIPTION.md",
             REPO_ROOT / "src" / "python" / "certify_a050_8.py",
         ]
         for fp in files_to_check:
@@ -779,8 +782,8 @@ class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
         self.assertNotIn("mip_abs_gap = 0.20", patch_txt)
         self.assertNotIn("20261207", patch_txt)
         self.assertNotIn("2026-12-07", patch_txt)
-        self.assertIn("20261211_TwinDP_SpectralOA_BernalGusev", patch_txt)
-        self.assertIn("20261211_BitsetDP_BernalGusev", patch_txt)
+        self.assertIn("20261214_TwinDP_SpectralOA_BernalGusev", patch_txt)
+        self.assertIn("20261214_BitsetDP_BernalGusev", patch_txt)
         self.assertIn("without an independently replayable exact rational dual certificate", patch_txt)
         self.assertIn("Dual-bound-focused", patch_txt)
 
@@ -815,14 +818,15 @@ class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
         self.assertEqual(len(csv_rows), 158)  # 128 portfolio + 30 MIS
         for prob, row in csv_rows.items():
             rec = manifest_by_live[prob]
-            self.assertEqual(row["Date"], "2026-12-11")
+            self.assertEqual(row["Date"], "2026-12-14")
             bov = float(row["Best Objective Value"])
             ob = float(row["Optimality Bound"])
             if rec.get("proved_optimal", True):
                 self.assertEqual(ob, bov, f"Proved row {prob} OB={ob} != BOV={bov}")
             else:
-                # Open a050 row must be strictly <= archived round(...,2) bound - 0.0099 (conservative floor!)
-                self.assertLessEqual(ob, float(rec["opt_bound"]) - 0.0099, f"Open row {prob} OB={ob} not conservatively guarded")
+                expected_ob = float(gen.compute_a050_row_bounds(rec)["opt_bound_str"])
+                self.assertEqual(ob, expected_ob, f"Open row {prob} OB={ob} != floored {expected_ob}")
+                self.assertLessEqual(ob, float(rec["opt_bound"]), f"Open row {prob} OB={ob} exceeds source bound")
                 self.assertEqual(row["Time to Solution"], "N/A")
             # Signed range format must be "<neg_int> - <pos_int>" (negative min for all portfolio & MIS QUBOs)
             cmin_s, cmax_s = row["Coefficients Range"].split(" - ")
@@ -832,18 +836,49 @@ class TestIssue4BoundsAndSubmissionHygiene(unittest.TestCase):
         pr_body = (REPO_ROOT / "qoblib-submission" / "PR_BODY.md").read_text(encoding="utf-8")
         self.assertIn("without an independently replayable exact rational dual certificate", pr_body)
         self.assertIn("strictly worse than the archived QOBLIB best-known values", pr_body)
-        # Round-2 B3/N1/N3: verify published prose statistics match submitted rows exactly
+        # Verify published prose statistics match fresh Dantzig submitted rows exactly
         for doc_name, doc_txt in (("PR_BODY.md", pr_body), ("patch", patch_txt)):
-            self.assertIn("archived runs predate the current model and HiGHS status checks", doc_txt)
-            self.assertIn(r"\lambda_{\min}(M_t) < 0", doc_txt)
-            self.assertNotIn("per shifted period (lambda_min < 1e-3)", doc_txt)
-            self.assertIn("0.8581", doc_txt, f"Missing verified min margin 0.8581 in {doc_name}")
-            self.assertIn("7,706,150.1", doc_txt, f"Missing verified min exclusion gap in {doc_name}")
-            self.assertIn("0.0307%", doc_txt, f"Missing verified min open primal gap in {doc_name}")
-            self.assertIn("99.5722%", doc_txt, f"Missing verified max open primal gap in {doc_name}")
+            self.assertIn("VALID_MIP_DUAL_STATUSES", doc_txt)
+            self.assertIn("HiGHS 1.16.1", doc_txt)
+            self.assertIn("0.8508", doc_txt, f"Missing verified min floored margin 0.8508 in {doc_name}")
+            self.assertIn("7,706,150.2", doc_txt, f"Missing verified min exclusion gap in {doc_name}")
+            self.assertIn("0.0134%", doc_txt, f"Missing verified min open primal gap in {doc_name}")
+            self.assertIn("97.7046%", doc_txt, f"Missing verified max open primal gap in {doc_name}")
             self.assertIn("a050_open40_with_k.json", doc_txt, f"Missing open40 archive provenance in {doc_name}")
+            self.assertNotIn("0.8581", doc_txt, f"Stale 0.8581 margin remained in {doc_name}")
             self.assertNotIn("0.8582", doc_txt, f"Stale 0.8582 margin remained in {doc_name}")
             self.assertNotIn("5,031%", doc_txt, f"Stale 5,031% gap remained in {doc_name}")
+
+        # Verify PR 2 extended portfolio patch (224 instances: a003-a005, a200, a400)
+        ext_patch = REPO_ROOT / "qoblib-submission" / "qoblib_extended_submission.patch.gz"
+        with gzip.open(ext_patch, "rt", encoding="utf-8") as f:
+            ext_txt = f.read()
+        self.assertNotIn("[PLACEHOLDER:", ext_txt)
+        self.assertIn("20261214_NetPosOA_TwinDP_BernalGusev", ext_txt)
+        self.assertIn("without an independently replayable exact rational dual certificate", ext_txt)
+        ext_csv_rows = {}
+        cur_csv = None
+        cur_lines = []
+        for ln in ext_txt.splitlines():
+            if ln.startswith("+++ b/"):
+                if cur_csv and cur_lines:
+                    rows = list(csv.DictReader(io.StringIO("\n".join(cur_lines))))
+                    self.assertEqual(len(rows), 1, cur_csv)
+                    ext_csv_rows[rows[0]["Problem"]] = rows[0]
+                path_b = ln[6:]
+                cur_csv = path_b if path_b.endswith("_summary.csv") else None
+                cur_lines = []
+            elif cur_csv is not None and ln.startswith("+") and not ln.startswith("+++"):
+                cur_lines.append(ln[1:])
+        if cur_csv and cur_lines:
+            rows = list(csv.DictReader(io.StringIO("\n".join(cur_lines))))
+            self.assertEqual(len(rows), 1, cur_csv)
+            ext_csv_rows[rows[0]["Problem"]] = rows[0]
+        self.assertEqual(len(ext_csv_rows), 224)
+        for prob, row in ext_csv_rows.items():
+            self.assertEqual(row["Date"], "2026-12-14", prob)
+            self.assertNotEqual(row["Optimality Bound"], "N/A", f"Missing finite dual bound on {prob}")
+            self.assertLessEqual(float(row["Optimality Bound"]), float(row["Best Objective Value"]), prob)
 
     def test_real_a050_solver_end_to_end_when_qoblib_present(self):
         qoblib_dir = os.environ.get("QOBLIB_DIR")

@@ -124,7 +124,7 @@ class TestIssue5PortabilityAndHygiene(unittest.TestCase):
         for pkg in ("HDF5", "JSON", "Printf", "QUBOTools", "QUBOPreprocessing"):
             self.assertIn(pkg, jl_cfg["deps"], f"Missing {pkg} in Project.toml")
         self.assertEqual(jl_cfg["deps"]["HDF5"], "f67ccb44-e63f-5c2f-98bd-6dc0ccc4ba2f")
-        self.assertEqual(jl_cfg["compat"]["QUBOPreprocessing"], "0.2.0")
+        self.assertEqual(jl_cfg["compat"]["QUBOPreprocessing"], "0.2.3")
         self.assertEqual(jl_cfg["compat"]["QUBOTools"], "0.16.4")
 
     def test_makefile_clean_preserves_custom_build_subdirs(self):
@@ -167,31 +167,31 @@ class TestIssue5WitnessLabelsAndVerifier(unittest.TestCase):
         summary = json.loads((REPO_ROOT / "witnesses/qubolib/qubolib_witness_summary.json").read_text(encoding="utf-8"))
         self.assertNotIn("total_new_catalogue_proofs", summary)
         self.assertNotIn("new_proofs_float64_ve_non_arxiv", summary)
-        self.assertEqual(summary["total_new_solver_optimal_statuses"], 1619)
-        self.assertEqual(summary["exact_integer_proofs_total"], 1478)
-        self.assertEqual(summary["exact_integer_proofs_non_arxiv"], 604)
+        self.assertEqual(summary["total_new_solver_optimal_statuses"], 1610)
+        self.assertEqual(summary["exact_integer_proofs_total"], 1470)
+        self.assertEqual(summary["exact_integer_proofs_non_arxiv"], 596)
         self.assertEqual(summary["exact_integer_proofs_arxiv"], 874)
-        self.assertEqual(summary["binary64_ve_statuses_non_arxiv"], 135)
+        self.assertEqual(summary["binary64_ve_statuses_non_arxiv"], 134)
         self.assertEqual(summary["rounded_empty_residual_statuses_non_arxiv"], 6)
         self.assertEqual(
             summary["exact_integer_proofs_total"]
             + summary["binary64_ve_statuses_non_arxiv"]
             + summary["rounded_empty_residual_statuses_non_arxiv"],
-            1619,
+            1610,
         )
-        self.assertEqual(summary["exact_integer_incumbent_improvements"], 104)
-        self.assertEqual(summary["continuous_weight_incumbent_improvements"], 115)
+        self.assertEqual(summary["exact_integer_incumbent_improvements"], 106)
+        self.assertEqual(summary["continuous_weight_incumbent_improvements"], 114)
 
-        with open(REPO_ROOT / "witnesses/qubolib/qubolib_219_incumbent_improvements.csv", newline="", encoding="utf-8") as f:
+        with open(REPO_ROOT / "witnesses/qubolib/qubolib_220_incumbent_improvements.csv", newline="", encoding="utf-8") as f:
             rdr = csv.DictReader(f)
             self.assertNotIn("new_proven_opt", rdr.fieldnames)
             self.assertNotIn("new_proven_opt_str", rdr.fieldnames)
             for col in ("verified_obj", "verified_obj_str", "exact_int_cert", "certification_tier"):
                 self.assertIn(col, rdr.fieldnames)
             rows = list(rdr)
-        self.assertEqual(len(rows), 219)
+        self.assertEqual(len(rows), 220)
         by_name = {r["name"]: r for r in rows}
-        for subopt in ("g000265.txt", "g000331.txt", "g000468.txt", "g001152.txt", "g001242.txt", "g001897.txt", "g002356.txt", "g002552.txt"):
+        for subopt in ("g000265.txt", "g000331.txt", "g000468.txt", "g001152.txt", "g001242.txt", "g001897.txt", "g002356.txt"):
             self.assertIn(subopt, by_name)
             self.assertEqual(by_name[subopt]["exact_int_cert"], "False")
             self.assertEqual(by_name[subopt]["certification_tier"], "binary64_ve_solver_status")
@@ -323,17 +323,17 @@ class TestIssue5WitnessLabelsAndVerifier(unittest.TestCase):
             sol_mis.write_text("x#1 1\nx#2 0\n", encoding="utf-8")
             self.assertEqual(vw.verify_gph_sol(str(gph_p), str(sol_mis)), 1)
 
-        # CLI archive-integrity check under -O must print honest scope labels and NEVER claim "1619 new proofs verified"
+        # CLI archive-integrity check under -O must print honest scope labels and NEVER claim "1610 new proofs verified"
         proc = subprocess.run(
             [sys.executable, "-O", str(SRC_PY / "verify_witnesses.py"), "--repo-root", str(REPO_ROOT)],
             text=True,
             capture_output=True,
             check=True,
         )
-        self.assertNotIn("1619 new proofs verified", proc.stdout)
+        self.assertNotIn("1610 new proofs verified", proc.stdout)
         self.assertIn("archive integrity only", proc.stdout)
-        self.assertIn("1478 exact-integer proofs", proc.stdout)
-        self.assertIn("135 binary64 VE", proc.stdout)
+        self.assertIn("1470 exact-integer proofs", proc.stdout)
+        self.assertIn("134 binary64 VE", proc.stdout)
         self.assertIn("6 rounded empty-residual", proc.stdout)
 
 
@@ -394,7 +394,7 @@ class TestIssue5ProvenanceResumeMISAndPatch(unittest.TestCase):
                 if is_np:
                     auto_np_status_counts[mode][md["status"]] += 1
                 self.assertNotIn(md["status"], ("SKIPPED_WIDTH", "BOUND_ONLY"), f"id={iid} {mode}")
-                if md["status"] != "OPTIMAL_PREPROCESSED":
+                if md["status"] != "OPTIMAL_PREPROCESSED" and not (md["status"] == "NUMERICAL" and md.get("n") == 0):
                     self.assertEqual(md["mem_limit_mib"], 1024.0)
                     self.assertEqual(md["derived_ve_max_w"], 25)
                     self.assertEqual(md["derived_dense_max_eff_w"], 25)
@@ -452,20 +452,20 @@ class TestIssue5ProvenanceResumeMISAndPatch(unittest.TestCase):
         self.assertEqual(summary["audit"]["verify_failures"], 0)
         self.assertEqual(summary["audit"]["cross_mode_exact_mismatches"], 0)
         self.assertEqual(summary["audit"]["qubolib_opt_conflicts"], 0)
-        self.assertEqual(len(summary["audit"]["strict_improvements"]), 221)
-        self.assertEqual(summary["non_arxiv_bucket"]["raw_opt"], 930)
-        self.assertEqual(summary["non_arxiv_bucket"]["str_opt"], 1100)
-        self.assertEqual(summary["non_arxiv_bucket"]["wk_opt"], 1136)
-        self.assertEqual(summary["non_arxiv_bucket"]["raw_only_vs_wk"], 7)
-        self.assertEqual(summary["all_bucket"]["raw_opt"], 1810)
-        self.assertEqual(summary["all_bucket"]["str_opt"], 1980)
-        self.assertEqual(summary["all_bucket"]["wk_opt"], 2016)
-        self.assertEqual(summary["all_bucket"]["new_cat_proofs_any"], 1635)
+        self.assertEqual(len(summary["audit"]["strict_improvements"]), 104)
+        self.assertEqual(summary["non_arxiv_bucket"]["raw_opt"], 778)
+        self.assertEqual(summary["non_arxiv_bucket"]["str_opt"], 931)
+        self.assertEqual(summary["non_arxiv_bucket"]["wk_opt"], 966)
+        self.assertEqual(summary["non_arxiv_bucket"]["raw_only_vs_wk"], 8)
+        self.assertEqual(summary["all_bucket"]["raw_opt"], 1658)
+        self.assertEqual(summary["all_bucket"]["str_opt"], 1811)
+        self.assertEqual(summary["all_bucket"]["wk_opt"], 1846)
+        self.assertEqual(summary["all_bucket"]["new_cat_proofs_any"], 1495)
 
         # Verify ALL frozen Section 6.3 metrics JSON blocks against recomputed archive telemetry
         metrics = json.loads(auto_metrics_path.read_text(encoding="utf-8"))
         self.assertEqual(metrics["protocol"]["mem_limit_mib"], 1024)
-        self.assertEqual(metrics["protocol"]["num_shards"], 6)
+        self.assertEqual(metrics["protocol"]["num_shards"], 16)
         self.assertEqual(metrics["protocol"]["derived_limits"]["derived_max_states"], 5368709)
         self.assertEqual(metrics["status_histograms"]["fixed_all"], {m: dict(sorted(base_status_counts[m].items())) for m in ("raw", "strong", "weak")})
         self.assertEqual(metrics["status_histograms"]["auto_all"], {m: dict(sorted(auto_status_counts[m].items())) for m in ("raw", "strong", "weak")})
@@ -478,7 +478,11 @@ class TestIssue5ProvenanceResumeMISAndPatch(unittest.TestCase):
             "auto_bound_only": sum(auto_status_counts[m]["BOUND_ONLY"] for m in ("raw", "strong", "weak")),
             "auto_time_limit": sum(auto_status_counts[m]["TIME_LIMIT"] for m in ("raw", "strong", "weak")),
             "auto_mem_limit": sum(auto_status_counts[m]["MEM_LIMIT"] for m in ("raw", "strong", "weak")),
+            "auto_numerical": sum(auto_status_counts[m]["NUMERICAL"] for m in ("raw", "strong", "weak")),
         })
+        self.assertEqual(metrics["non_planted_completions_including_numerical"]["raw"], 931)
+        self.assertEqual(metrics["non_planted_completions_including_numerical"]["strong"], 1105)
+        self.assertEqual(metrics["non_planted_completions_including_numerical"]["weak"], 1140)
         self.assertEqual(metrics["engine_features"]["wide_key_runs"], wide_key_runs)
         self.assertEqual(metrics["engine_features"]["wide_key_optimal"], wide_key_opt)
         self.assertEqual(metrics["engine_features"]["disk_ckpt_runs"], disk_ckpt_runs)
@@ -513,18 +517,19 @@ class TestIssue5ProvenanceResumeMISAndPatch(unittest.TestCase):
         self.assertEqual(metrics["cross_sweep_parity_all_mode_pairs"]["non_exact_diffs_gt_1e5"], 0)
         self.assertAlmostEqual(metrics["cross_sweep_parity_all_mode_pairs"]["max_non_exact_rel_diff"], max_non_exact_rel, places=18)
         tiers = metrics["unflagged_certification_tiers_canonical"]
-        self.assertEqual(tiers["sweep_total"], 1635)
-        self.assertEqual(tiers["exact_integer_proof_sweep"], 1490)
-        self.assertEqual(tiers["exact_integer_proof_non_planted"], 610)
+        self.assertEqual(tiers["sweep_total"], 1495)
+        self.assertEqual(tiers["sweep_total_including_numerical"], 1639)
+        self.assertEqual(tiers["exact_integer_proof_sweep"], 1495)
+        self.assertEqual(tiers["exact_integer_proof_non_planted"], 615)
         self.assertEqual(tiers["exact_integer_proof_planted"], 880)
-        self.assertEqual(tiers["exact_integer_proof_with_openmp_qplib"], 1496)
-        self.assertEqual(tiers["binary64_ve_exact_residual"], 131)
-        self.assertEqual(tiers["binary64_ve_rounded_residual"], 8)
-        self.assertEqual(tiers["binary64_ve_total"], 139)
-        self.assertEqual(tiers["rounded_empty_residual"], 6)
+        self.assertEqual(tiers["exact_integer_proof_with_openmp_qplib"], 1501)
+        self.assertEqual(tiers["binary64_ve_exact_residual"], 0)
+        self.assertEqual(tiers["binary64_ve_rounded_residual"], 0)
+        self.assertEqual(tiers["binary64_ve_total"], 0)
+        self.assertEqual(tiers["rounded_empty_residual"], 0)
         self.assertEqual(tiers["exact_integer_proof_non_planted"] + tiers["exact_integer_proof_planted"], tiers["exact_integer_proof_sweep"])
         self.assertEqual(tiers["binary64_ve_exact_residual"] + tiers["binary64_ve_rounded_residual"], tiers["binary64_ve_total"])
-        self.assertEqual(tiers["exact_integer_proof_sweep"] + tiers["binary64_ve_total"] + tiers["rounded_empty_residual"], 1635)
+        self.assertEqual(tiers["exact_integer_proof_sweep"] + tiers["binary64_ve_total"] + tiers["rounded_empty_residual"], 1495)
 
         imp_b = {row[0] for row in base_summary["audit"]["strict_improvements"]}
         imp_a = {row[0] for row in summary["audit"]["strict_improvements"]}

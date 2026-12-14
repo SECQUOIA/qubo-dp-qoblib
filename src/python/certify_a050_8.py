@@ -28,7 +28,7 @@ OUT_DIR = os.environ.get("QOBLIB_OUT_DIR", str(REPO_ROOT / "build"))
 
 
 # Certify LB > UB - 0.25 (at least 0.75-unit margin above UB - 1) using mip_abs_gap=0.15.
-def certify_one(rel, qob_obj, gur_lb, tlim=120.0, qoblib_root=None, *, qoblib_dir=None):
+def certify_one(rel, qob_obj, gur_lb, tlim=120.0, qoblib_root=None, *, qoblib_dir=None, threads=4):
     # Verify raw-QUBO structure and run OA-MILP with mip_abs_gap=0.15 and strict -0.25 margin check.
     root = qoblib_dir or qoblib_root or QOBLIB or os.environ.get("QOBLIB_DIR", "")
     path = resolve_qs_path(root, rel)
@@ -128,7 +128,7 @@ def certify_one(rel, qob_obj, gur_lb, tlim=120.0, qoblib_root=None, *, qoblib_di
 
     h = highspy.Highs()
     h.setOptionValue("output_flag", False)
-    h.setOptionValue("threads", 4)
+    h.setOptionValue("threads", int(threads))
     lp = highspy.HighsLp()
     lp.num_col_ = ncols
     lp.num_row_ = len(row_lo)

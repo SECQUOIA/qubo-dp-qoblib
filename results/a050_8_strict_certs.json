@@ -1,18 +1,20 @@
 [
   {
-    "rel": "a050_t10_orig_b020/uqo_a050_t10_orig_b020_l0.00001.qs.xz",
-    "name": "uqo_a050_t10_orig_b020_l0.00001.qs.xz",
+    "rel": "a050_t10_orig_b020/uqo_a050_t10_orig_b020_l1e-5.qs.xz",
+    "name": "uqo_a050_t10_orig_b020_l1e-5.qs.xz",
     "n": 3110,
     "T": 10,
-    "cert_lb": -478956.0143,
+    "cert_lb": -478956.01,
+    "oa_lb": -478956.01,
     "raw_ub": -478956,
     "qob_obj": -478956,
-    "gur_lb": -486617.2,
+    "gur_lb": -486617.1617745,
     "infeas_lb": 8271520.9,
-    "margin_above_prev_int": 0.9857,
+    "margin_above_prev_int": 0.99,
     "strictly_proved": true,
+    "bound_is_floored": true,
     "rounds": 3,
-    "sec": 5.96,
+    "sec": 5.42,
     "best_k": [
       [
         0,
@@ -1034,22 +1036,29 @@
         0,
         0
       ]
-    ]
+    ],
+    "beats_gur_lb": true,
+    "closed": true,
+    "bqp_obj": -478956,
+    "threads": 4,
+    "time_limit_s": 180.0
   },
   {
-    "rel": "a050_t10_s00_b020/uqo_a050_t10_s00_b020_l0.00001.qs.xz",
-    "name": "uqo_a050_t10_s00_b020_l0.00001.qs.xz",
+    "rel": "a050_t10_s00_b020/uqo_a050_t10_s00_b020_l1e-5.qs.xz",
+    "name": "uqo_a050_t10_s00_b020_l1e-5.qs.xz",
     "n": 3110,
     "T": 10,
-    "cert_lb": -484396.1029,
+    "cert_lb": -484396.1093,
+    "oa_lb": -484396.1093,
     "raw_ub": -484396,
     "qob_obj": -484396,
-    "gur_lb": -525581.7,
-    "infeas_lb": 8181387.8,
-    "margin_above_prev_int": 0.8971,
+    "gur_lb": -525581.7036587,
+    "infeas_lb": 8181387.7,
+    "margin_above_prev_int": 0.8907,
     "strictly_proved": true,
+    "bound_is_floored": true,
     "rounds": 6,
-    "sec": 42.1,
+    "sec": 31.51,
     "best_k": [
       [
         0,
@@ -1402,7 +1411,7 @@
         0,
         0,
         0,
-        1,
+        2,
         0,
         0,
         0,
@@ -1424,7 +1433,7 @@
         0,
         0,
         3,
-        1,
+        0,
         0,
         0,
         0,
@@ -2071,22 +2080,29 @@
         0,
         0
       ]
-    ]
+    ],
+    "beats_gur_lb": true,
+    "closed": true,
+    "bqp_obj": -484396,
+    "threads": 4,
+    "time_limit_s": 180.0
   },
   {
-    "rel": "a050_t10_s01_b020/uqo_a050_t10_s01_b020_l0.00001.qs.xz",
-    "name": "uqo_a050_t10_s01_b020_l0.00001.qs.xz",
+    "rel": "a050_t10_s01_b020/uqo_a050_t10_s01_b020_l1e-5.qs.xz",
+    "name": "uqo_a050_t10_s01_b020_l1e-5.qs.xz",
     "n": 3110,
     "T": 10,
-    "cert_lb": -402742.1151,
+    "cert_lb": -402742.1467,
+    "oa_lb": -402742.1467,
     "raw_ub": -402742,
     "qob_obj": -402742,
-    "gur_lb": -423770.9,
+    "gur_lb": -423770.8805232,
     "infeas_lb": 8407475.9,
-    "margin_above_prev_int": 0.8849,
+    "margin_above_prev_int": 0.8533,
     "strictly_proved": true,
+    "bound_is_floored": true,
     "rounds": 10,
-    "sec": 38.12,
+    "sec": 43.89,
     "best_k": [
       [
         0,
@@ -3108,22 +3124,29 @@
         0,
         0
       ]
-    ]
+    ],
+    "beats_gur_lb": true,
+    "closed": true,
+    "bqp_obj": -402742,
+    "threads": 4,
+    "time_limit_s": 180.0
   },
   {
-    "rel": "a050_t10_s02_b020/uqo_a050_t10_s02_b020_l0.00001.qs.xz",
-    "name": "uqo_a050_t10_s02_b020_l0.00001.qs.xz",
+    "rel": "a050_t10_s02_b020/uqo_a050_t10_s02_b020_l1e-5.qs.xz",
+    "name": "uqo_a050_t10_s02_b020_l1e-5.qs.xz",
     "n": 3110,
     "T": 10,
     "cert_lb": -594866.0,
+    "oa_lb": -594866.0,
     "raw_ub": -594866,
     "qob_obj": -594866,
-    "gur_lb": -608187.5,
+    "gur_lb": -608187.4955891,
     "infeas_lb": 7955604.3,
     "margin_above_prev_int": 1.0,
     "strictly_proved": true,
-    "rounds": 4,
-    "sec": 4.93,
+    "bound_is_floored": true,
+    "rounds": 3,
+    "sec": 3.98,
     "best_k": [
       [
         0,
@@ -4145,22 +4168,29 @@
         0,
         0
       ]
-    ]
+    ],
+    "beats_gur_lb": true,
+    "closed": true,
+    "bqp_obj": -594866,
+    "threads": 4,
+    "time_limit_s": 180.0
   },
   {
-    "rel": "a050_t15_orig_b020/uqo_a050_t15_orig_b020_l0.00001.qs.xz",
-    "name": "uqo_a050_t15_orig_b020_l0.00001.qs.xz",
+    "rel": "a050_t15_orig_b020/uqo_a050_t15_orig_b020_l1e-5.qs.xz",
+    "name": "uqo_a050_t15_orig_b020_l1e-5.qs.xz",
     "n": 4665,
     "T": 15,
-    "cert_lb": -736833.0792,
+    "cert_lb": -736833.1179,
+    "oa_lb": -736833.1179,
     "raw_ub": -736833,
     "qob_obj": -736833,
     "gur_lb": -736919.0,
     "infeas_lb": 7261843.7,
-    "margin_above_prev_int": 0.9208,
+    "margin_above_prev_int": 0.8821,
     "strictly_proved": true,
+    "bound_is_floored": true,
     "rounds": 4,
-    "sec": 14.98,
+    "sec": 14.25,
     "best_k": [
       [
         0,
@@ -5692,22 +5722,29 @@
         0,
         0
       ]
-    ]
+    ],
+    "beats_gur_lb": true,
+    "closed": true,
+    "bqp_obj": -736833,
+    "threads": 4,
+    "time_limit_s": 180.0
   },
   {
-    "rel": "a050_t15_s00_b020/uqo_a050_t15_s00_b020_l0.00001.qs.xz",
-    "name": "uqo_a050_t15_s00_b020_l0.00001.qs.xz",
+    "rel": "a050_t15_s00_b020/uqo_a050_t15_s00_b020_l1e-5.qs.xz",
+    "name": "uqo_a050_t15_s00_b020_l1e-5.qs.xz",
     "n": 4665,
     "T": 15,
-    "cert_lb": -819899.1372,
+    "cert_lb": -819899.1491,
+    "oa_lb": -819899.1491,
     "raw_ub": -819899,
     "qob_obj": -819899,
-    "gur_lb": -887265.4,
+    "gur_lb": -887265.3594108,
     "infeas_lb": 6949135.8,
-    "margin_above_prev_int": 0.8628,
+    "margin_above_prev_int": 0.8509,
     "strictly_proved": true,
-    "rounds": 6,
-    "sec": 88.12,
+    "bound_is_floored": true,
+    "rounds": 5,
+    "sec": 45.52,
     "best_k": [
       [
         0,
@@ -6082,11 +6119,11 @@
         0,
         0,
         3,
-        1,
         0,
         0,
         0,
-        1,
+        0,
+        2,
         0,
         0,
         0,
@@ -7239,22 +7276,29 @@
         0,
         0
       ]
-    ]
+    ],
+    "beats_gur_lb": true,
+    "closed": true,
+    "bqp_obj": -819899,
+    "threads": 4,
+    "time_limit_s": 180.0
   },
   {
-    "rel": "a050_t15_s01_b020/uqo_a050_t15_s01_b020_l0.00001.qs.xz",
-    "name": "uqo_a050_t15_s01_b020_l0.00001.qs.xz",
+    "rel": "a050_t15_s01_b020/uqo_a050_t15_s01_b020_l1e-5.qs.xz",
+    "name": "uqo_a050_t15_s01_b020_l1e-5.qs.xz",
     "n": 4665,
     "T": 15,
-    "cert_lb": -626762.1417,
+    "cert_lb": -626762.1449,
+    "oa_lb": -626762.1449,
     "raw_ub": -626762,
     "qob_obj": -626762,
-    "gur_lb": -677225.0,
+    "gur_lb": -677225.0349778,
     "infeas_lb": 7480646.9,
-    "margin_above_prev_int": 0.8583,
+    "margin_above_prev_int": 0.8551,
     "strictly_proved": true,
+    "bound_is_floored": true,
     "rounds": 10,
-    "sec": 75.16,
+    "sec": 80.3,
     "best_k": [
       [
         0,
@@ -8786,22 +8830,29 @@
         0,
         0
       ]
-    ]
+    ],
+    "beats_gur_lb": true,
+    "closed": true,
+    "bqp_obj": -626762,
+    "threads": 4,
+    "time_limit_s": 180.0
   },
   {
-    "rel": "a050_t15_s02_b020/uqo_a050_t15_s02_b020_l0.00001.qs.xz",
-    "name": "uqo_a050_t15_s02_b020_l0.00001.qs.xz",
+    "rel": "a050_t15_s02_b020/uqo_a050_t15_s02_b020_l1e-5.qs.xz",
+    "name": "uqo_a050_t15_s02_b020_l1e-5.qs.xz",
     "n": 4665,
     "T": 15,
-    "cert_lb": -830838.0,
+    "cert_lb": -830838.0001,
+    "oa_lb": -830838.0001,
     "raw_ub": -830838,
     "qob_obj": -830838,
-    "gur_lb": -833108.3,
-    "infeas_lb": 6875312.3,
-    "margin_above_prev_int": 1.0,
+    "gur_lb": -833108.3494884,
+    "infeas_lb": 6875312.2,
+    "margin_above_prev_int": 0.9999,
     "strictly_proved": true,
+    "bound_is_floored": true,
     "rounds": 3,
-    "sec": 6.25,
+    "sec": 7.06,
     "best_k": [
       [
         0,
@@ -10333,6 +10384,11 @@
         0,
         0
       ]
-    ]
+    ],
+    "beats_gur_lb": true,
+    "closed": true,
+    "bqp_obj": -830838,
+    "threads": 4,
+    "time_limit_s": 180.0
   }
 ]

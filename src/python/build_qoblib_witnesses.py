@@ -474,7 +474,7 @@ def build_a050(bqp, gur):
         src = sources[inst]
         require_a050_witness(src)
         cert_lb = float(src["cert_lb"])
-        proved = inst not in open40_res and src.get("strictly_proved") is True
+        proved = src.get("strictly_proved") is True
         runtime_s = float(src["sec"])
         rounds = int(src["rounds"])
         infeas_lb = float(src["infeas_lb"])
@@ -503,7 +503,7 @@ def build_a050(bqp, gur):
             "instance": inst,
             "group": group,
             "rel_qs": rel,
-            "method": "Exact Twin-Symmetry Spectral-Shift OA-MILP (HiGHS 1.14.0)",
+            "method": "Exact Twin-Symmetry Spectral-Shift OA-MILP (HiGHS 1.16.1)",
             "n_vars": n_v,
             "T": int(src["T"]),
             "nnz_raw": nnz_raw,

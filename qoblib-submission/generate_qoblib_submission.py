@@ -36,13 +36,13 @@ REQUIRED_COLUMNS = [
 
 DEFAULT_SUBMITTER = "David E. Bernal Neira, Sergey Gusev"
 DEFAULT_AFFILIATION = "Purdue University, Purdue University"
-DEFAULT_DATE = "2026-12-11"
+DEFAULT_DATE = "2026-12-14"
 DEFAULT_REFERENCE = "https://github.com/SECQUOIA/qubo-dp-qoblib"
-DEFAULT_PORTFOLIO_DIR = "20261211_TwinDP_SpectralOA_BernalGusev"
-DEFAULT_MIS_DIR = "20261211_BitsetDP_BernalGusev"
-# The submission describes specific historical runtimes, bounds and solver versions.
-ARCHIVED_PORTFOLIO_SHA256 = "31d43a15b14d86b362ae69673aaf7e7cbb85721432cbe9769d06ba08535d2292"
-HW_SPEC = "Intel(R) Xeon(R) w5-2565X (18 cores, 36 threads), 39 GiB RAM, Ubuntu Linux x86_64"
+DEFAULT_PORTFOLIO_DIR = "20261214_TwinDP_SpectralOA_BernalGusev"
+DEFAULT_MIS_DIR = "20261214_BitsetDP_BernalGusev"
+# Pin the verified Dantzig HEAD + HiGHS 1.16.1 portfolio records packaged for submission.
+ARCHIVED_PORTFOLIO_SHA256 = "79c81b2fe589cc0ef9ef5980680f9a39042d5953665af4286d2dab4dbaed253f"
+HW_SPEC = "AMD EPYC 7643 (48 cores, 96 threads), 994 GiB RAM, Oracle Linux 9.9 x86_64"
 
 _SAFE_SUB_NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 
@@ -455,8 +455,10 @@ def _write_portfolio_submission(
         else:
             modeling = "QUBO (exact twin-symmetry spectral-shift outer-approximation MILP)"
             workflow = (
-                "Group symmetric holdings in the raw .qs.xz QUBO. Linearize the spectral shifts exactly. "
-                "Apply Kelley LP cuts and iterative HiGHS 1.14.0 OA-MILP rounds. Verify the primal against the raw QUBO."
+                "Verify exact penalty decomposition and 3-unit twin symmetry on the raw .qs.xz QUBO; "
+                "shift every period with lambda_min(M_t) < 1e-3 by max(0, -lambda_min(M_t)) + 1e-3 and linearize exactly; "
+                "apply Kelley LP cuts and iterative HiGHS 1.16.1 OA-MILP rounds (4 threads) with strict dual-status checks; "
+                "verify the reconstructed primal bitstring against the raw QUBO."
             )
             # Per QOBLIB CONTRIBUTING.md, # Successful Runs counts runs within Success Threshold
             # of the algorithm's own best feasible solution (1/1 for a 1-run deterministic solve).
@@ -465,7 +467,7 @@ def _write_portfolio_submission(
             # Per QOBLIB CONTRIBUTING.md, Time to Solution is time to find the best solution;
             # incumbent discovery timestamps were not logged separately from proof/sweep runtime.
             tts_str = "N/A"
-            # Multi-threaded HiGHS runs (4 threads on strict certification; 3 threads on open40 sweep)
+            # Multi-threaded HiGHS runs (4 threads per worker across all 64 a050 instances)
             # report wall-clock in Total Runtime; thread-summed CPU time not logged.
             cpu_str = "N/A"
             T_val = int(rec["T"])
@@ -488,10 +490,10 @@ def _write_portfolio_submission(
                     min_proved_excl_gap_dec = infeas_gap_dec
                 opt_bound_str = bounds["opt_bound_str"]
                 remarks = (
-                    f"Global QUBO optimality certified via HiGHS 1.14.0 floating-point OA-MILP dual bound "
-                    f"(4 threads, without an independently replayable exact rational dual certificate; "
-                    f"{rec['oa_rounds']} OA rounds, conservative HiGHS dual LB={safe_cert_dec:.4f}, "
-                    f"margin above UB*-1={safe_margin_dec:.4f}, "
+                    f"Global QUBO optimality certified via HiGHS 1.16.1 floating-point OA-MILP dual bound "
+                    f"(4 threads, strict VALID_MIP_DUAL_STATUSES check, without an independently replayable "
+                    f"exact rational dual certificate; {rec['oa_rounds']} OA rounds, conservatively floored "
+                    f"HiGHS dual LB={safe_cert_dec:.4f}, margin above UB*-1={safe_margin_dec:.4f}, "
                     f"infeasibility exclusion LB={safe_infeas_dec:.1f}; "
                     f"incumbent timestamp not separately logged, Time to Solution=N/A). {oa_dim_note}"
                 )
@@ -528,8 +530,8 @@ def _write_portfolio_submission(
                         "incumbent timestamp not separately logged (Time to Solution=N/A)."
                     )
                 remarks = (
-                    f"Time-limited Spectral-Shift OA-MILP (HiGHS 1.14.0, 3 threads, 25/35 s budget, "
-                    f"archived in results/a050_open40_with_k.json, {rec['oa_rounds']} OA rounds); "
+                    f"Time-limited Spectral-Shift OA-MILP (HiGHS 1.16.1, 4 threads, 180 s budget for l=5e-5 / "
+                    f"90 s budget for l>=1e-4, archived in results/a050_open40_with_k.json, {rec['oa_rounds']} OA rounds); "
                     f"conservatively floored HiGHS dual lower bound {opt_bound_str} strictly tightens 1-hour Gurobi bound "
                     f"({rec['prev_gur_lb']}); infeasibility exclusion LB={safe_infeas_dec:.1f}. "
                     f"{primal_note} {oa_dim_note}"
@@ -596,32 +598,29 @@ def _write_portfolio_submission(
             "This submission covers all 128 multi-period portfolio optimization instances "
             "(`64` `a010_*_b004` and `64` `a050_*_b020`) directly from the shipped QUBO `.qs.xz` formulations:\n\n"
             "- **`a010_*_b004` (64/64 proved optimal):** Exact twin-count layered dynamic programming "
-            "(`solve_portfolio_dp.cpp`, C++20, `g++ 13.3.0 -O3 -march=native`) exploiting the exact "
+            "(`solve_portfolio_dp.cpp`, C++20, `g++ 11.5.0 -O3 -march=native`) exploiting the exact "
             "3-unit copy-slot symmetry (`|S| = 10,606` downward-closed feasible states per period) and an exact "
             "$O(20|S|)$ two-pass $L_1$ distance transform for inter-period rebalancing costs, paired with a "
             "certified spectral infeasibility-exclusion bound exceeding every feasible optimum by at least "
-            "$9.09 \\times 10^6$. All 64 instances solve to exact optimality in 1.97 s combined (mean 0.031 s), "
+            "$9.09 \\times 10^6$. All 64 instances solve to exact optimality in 2.84 s combined (mean 0.044 s), "
             "closing 38 instances that timed out at 1 hour in `20250819_MIP_Schicker`.\n"
             f"- **`a050_*_b020` ({n_a050_proved}/64 certified optimal via HiGHS floating-point MILP bounds; 48/48 open bounds tightened):** "
-            "Exact twin-symmetry spectral-shift outer-approximation MILP (`certify_a050_8.py` and `sweep_a050_all48.py`, "
-            "Python 3.13, HiGHS 1.14.0). The archived implementation shifted periods with $\\lambda_{\\min}(M_t) < 0$ by $\\delta_t = -\\lambda_{\\min}(M_t) + 10^{-3}$. "
-            "Linearizing the diagonal shift exactly over $k \\in \\{0, 1, 2, 3\\}$ yields a convex integer quadratic program solved by "
-            "Kelley LP cuts and iterative OA-MILP rounds. This certifies optimality on all 16 `l0`/`l1e-6` "
-            "instances (`results/a050_easy16_certs.json`, 0.63-5.52 s each, raw margins >= 0.9617) and closes all "
-            "8 open `l1e-5` instances (`results/a050_8_strict_certs.json`, 4.93-88.12 s each, raw margins >= 0.8583 "
-            "above $\\text{UB}^* - 1$), while strictly tightening the optimality bound over the archived 1-hour "
+            "Exact twin-symmetry spectral-shift outer-approximation MILP (`portfolio_a050_common.py`, `certify_a050_8.py`, "
+            "`sweep_a050_all48.py`, and `run_dantzig_a050_all64.py`, Python 3.12.16, HiGHS 1.16.1). Every period with "
+            "$\\lambda_{\\min}(M_t) < 10^{-3}$ is shifted by $\\delta_t = \\max(0, -\\lambda_{\\min}(M_t)) + 10^{-3}$, "
+            "and linearizing the diagonal shift exactly over $k \\in \\{0, 1, 2, 3\\}$ yields a convex integer quadratic program solved by "
+            "Kelley LP cuts and iterative OA-MILP rounds with strict `VALID_MIP_DUAL_STATUSES` verification and exact `Decimal` downward flooring (`bound_is_floored = True`). "
+            "This certifies optimality on all 16 `l0`/`l1e-6` instances (`results/a050_easy16_certs.json`, 1.24-6.62 s each, floored margins >= 0.9616) and closes all "
+            "8 open `l1e-5` instances (`results/a050_8_strict_certs.json`, 3.98-80.30 s each, conservatively floored margins "
+            f">= {min_margin_str} above $\\text{{UB}}^* - 1$), while strictly tightening the optimality bound over the archived 1-hour "
             f"Gurobi baseline on all 48/48 open `a050` instances (the {n_a050_open} remaining open $\\lambda \\ge 5 \\times 10^{{-5}}$ "
-            f"instances, archived in `results/a050_open40_with_k.json`, run in {open_rt_range_str} each under 25/35 s "
-            "solver time limits and 3 HiGHS threads, with conservative `-0.01` OA-bound and `-0.1` spectral-bound "
-            "downward guards applied to archived rounded values so serialized bounds never round upward).\n\n"
+            f"instances, archived in `results/a050_open40_with_k.json`, run in {open_rt_range_str} each under 180 s (`l=5e-5`) / 90 s (`l>=1e-4`) "
+            "solver time limits and 4 HiGHS threads).\n\n"
             "## Certification Scope and Open-Instance Primal Disclosure\n\n"
-            "- **Certification boundary (`a050`):** These 64 archived runs predate the current model and HiGHS status checks. "
-            "The archived records do not establish the original solver statuses. "
-            "Current reruns also shift periods with $0 \\le \\lambda_{\\min}(M_t) < 10^{-3}$ by $10^{-3}$. "
-            f"The {n_a050_proved} `a050` optimality claims rely on HiGHS 1.14.0 "
-            f"floating-point MILP dual bounds (minimum guarded margin `{min_margin_str}` after exact `Decimal` "
-            "flooring and conservative `-0.0001` legacy rounding guard across all 16 `a050_easy16_certs.json` and "
-            "8 `a050_8_strict_certs.json` records at $|\\text{obj}| \\approx 6 \\times 10^5$, together with guarded "
+            "- **Certification boundary (`a050`):** All 64 `a050` runs were freshly executed on Dantzig with the current hardened model-verification and HiGHS status-checking code (`VALID_MIP_DUAL_STATUSES`, `bound_is_floored = True`). "
+            f"The {n_a050_proved} `a050` optimality claims rely on HiGHS 1.16.1 "
+            f"floating-point MILP dual bounds (minimum floored margin `{min_margin_str}` across all 16 `a050_easy16_certs.json` and "
+            "8 `a050_8_strict_certs.json` records at $|\\text{obj}| \\approx 6 \\times 10^5$, together with floored "
             f"spectral infeasibility-exclusion gaps $\\ge {min_excl_gap_str}$ above $\\text{{UB}}^*$) without an "
             "independently replayable exact rational dual certificate.\n"
             f"- **Dual-bound-focused open `a050` entries ({n_a050_open} instances):** All {n_a050_open} open `a050` OA-MILP primal "
@@ -634,7 +633,7 @@ def _write_portfolio_submission(
             "`# Non-Zero Coefficients`, and signed `Coefficients Range` report the aggregated expanded raw QUBO "
             "(`n = 710` / `1,065` for `a010`; `n = 3,110` / `4,665` for `a050`); OA-MILP reformulation dimensions "
             "are noted in `Remarks`. Single-threaded `a010` runs report `CPU Runtime = Time to Solution = Total Runtime`; "
-            "multi-threaded `a050` runs (4 threads for strict certification, 3 threads for the open-40 sweep) report "
+            "multi-threaded `a050` runs (4 HiGHS threads per worker) report "
             "wall-clock `Total Runtime`, `CPU Runtime = N/A`, and `Time to Solution = N/A` "
             "(since incumbent discovery timestamps were not logged separately from proof/sweep runtime). Per QOBLIB "
             "`CONTRIBUTING.md`, `# Successful Runs = 1` reflects the 1/1 deterministic run matching its own best "
@@ -646,12 +645,12 @@ def _write_portfolio_submission(
             "`uv run --project misc qoblib-check-submission --strict-problem-match`.\n\n"
             "## Hardware, Software, and Hyperparameters\n\n"
             f"- **Hardware:** {HW_SPEC}.\n"
-            "- **Software:** `g++ 13.3.0` (`-O3 -std=c++20 -march=native`), Python 3.13.5, `numpy`, `scipy`, and `highspy` (HiGHS 1.14.0).\n"
+            "- **Software:** `g++ 11.5.0` (`-O3 -std=c++20 -march=native`), Python 3.12.16, `numpy 2.5.5`, `scipy 1.18.1`, and `highspy 1.16.1` (HiGHS 1.16.1).\n"
             "- **Hyperparameters:** Exact Twin-DP uses zero approximation parameters ($B = 4$, $k \\in \\{0, 1, 2, 3\\}$, $C = 10$, $P = 10^7$). "
             "Spectral-Shift OA-MILP uses up to 80-150 Kelley LP iterations (`tol = 0.05-0.1`), 4 HiGHS threads per worker "
-            "for strict certification (`mip_abs_gap = 0.15`, `results/a050_easy16_certs.json` & `results/a050_8_strict_certs.json`), "
-            "and 3 HiGHS threads per worker with `25/35 s` time limits (`mip_abs_gap = 0.95`) for the 40 open $\\lambda \\ge 5 \\times 10^{-5}$ "
-            "runs archived in `results/a050_open40_with_k.json` (produced by `src/python/build_qoblib_witnesses.py`).\n"
+            "for strict certification (`mip_abs_gap = 0.15`, `results/a050_easy16_certs.json`, `results/a050_8_strict_certs.json`, and `l=5e-5` under 180 s cap), "
+            "and 4 HiGHS threads per worker with `90 s` time limits (`mip_abs_gap = 0.95`) for the 32 open $\\lambda \\ge 10^{-4}$ "
+            "runs archived in `results/a050_open40_with_k.json` (produced by `src/python/run_dantzig_a050_all64.py` and verified by `src/python/build_qoblib_witnesses.py`).\n"
             f"- **Full code and technical report:** {reference}\n\n"
             "## References and Forthcoming Manuscripts\n\n"
             f"- Companion code and technical report: {reference}\n"
@@ -665,7 +664,7 @@ def _write_portfolio_submission(
             "assisted: C++20 and Python solver implementations, verification scripts, and submission packaging were "
             "drafted with Google Antigravity (Gemini 4 Neon), then reviewed, independently audited against raw "
             "`.qs.xz` models and QOBLIB's Rust checker (`check_portfolio`), and verified by the authors."
-            " OpenAI Codex (GPT-6.3 Astra) assisted with subsequent validation changes and the description of the archived portfolio runs.\n"
+            " OpenAI Codex (GPT-6.3 Astra) assisted with validation hardening and verification tests.\n"
         )
 
 
@@ -764,13 +763,13 @@ def _write_mis_submission(qoblib_root, witness_root, manifest, *, sub_root, subm
             f"Submitted by {submitter} (SECQUOIA Research Group, Purdue University).\n\n"
             "## Summary\n\n"
             f"This submission provides exact global optima for {len(mis_recs)} `07-independentset` instances "
-            "using `bitset_dp_mis.cpp` (C++20, `g++ 13.3.0 -O3 -march=native`), which combines exact state "
+            "using `bitset_dp_mis.cpp` (C++20, `g++ 11.5.0 -O3 -march=native`), which combines exact state "
             "merging over 256-bit unblocked future-suffix bitsets, reverse-degeneracy vertex ordering, and "
             "greedy bitset clique-cover upper-bound pruning via state-merged search with clique-cover bounding "
             "(completing without triggering the state cap).\n\n"
             "## Hardware, Software, and Hyperparameters\n\n"
             f"- **Hardware:** {HW_SPEC}.\n"
-            "- **Software:** `g++ 13.3.0` (`-O3 -std=c++20 -march=native`).\n"
+            "- **Software:** `g++ 11.5.0` (`-O3 -std=c++20 -march=native`).\n"
             "- **Hyperparameters:** `max_states = 2,000,000`, `order = deg` (reverse degeneracy), 400 greedy warm-start restarts (fixed seed 42).\n"
             f"- **Full code and technical report:** {reference}\n\n"
             "## References and Forthcoming Manuscripts\n\n"

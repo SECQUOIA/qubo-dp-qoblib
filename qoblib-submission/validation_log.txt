@@ -1,5 +1,7 @@
-=== QOBLIB Validation Log (Base commit: 55384509a610f040bea517a6c16079ce5c4edf0d) ===
---- 06-portfolio (128 instances) ---
+=== QOBLIB PR 1 Validation Log (2026-12-14) ===
+Base commit (ZIB-AOPT/QOBLIB origin/main): 55384509a610f040bea517a6c16079ce5c4edf0d
+
+=== 1. qoblib-check-submission (06-portfolio) ===
 =============================
 [po_a010_t10_orig_b004_l0] OK
 =============================
@@ -1154,7 +1156,8 @@ INFO: Checker ran successfully for solution po_a050_t15_s02_b020_l5e-5_solution.
 
 Summary: 128/128 instances passed, 0 failed.
 Overall: OK
---- 07-independentset (30 instances) ---
+
+=== 2. qoblib-check-submission (07-independentset) ===
 ========================
 [aves-sparrow-social] OK
 ========================
@@ -1427,5 +1430,9 @@ INFO: Checker ran successfully for solution sloane_2dc_128_solution.sol.
 
 Summary: 30/30 instances passed, 0 failed.
 Overall: OK
---- BKV check (main..HEAD) ---
+
+=== 3. qoblib-check-bkv --warn-only --base origin/main --head HEAD ===
+Best-known-value check passed.
+
+=== 4. qoblib-check-bkv (strict) --base origin/main --head HEAD ===
 Best-known-value check passed.

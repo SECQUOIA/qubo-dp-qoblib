@@ -4,13 +4,13 @@ This guide explains how to integrate the preprocessing-before-DP subsection and 
 
 ## 1. File Placement, Macros, and Bibliography
 
-1. Copy `dp_synergy_macros.tex` and `tables/*.tex` into `paper/data/followup_dp_synergy_20261206/generated/`.
+1. Copy `dp_synergy_macros.tex` and `tables/*.tex` into `paper/data/followup_dp_synergy_v023_20261214/generated/`.
 2. Copy `dp_synergy_subsection.tex` into `paper/dp_synergy_subsection.tex` and `dp_synergy_supplement.tex` into `paper/dp_synergy_supplement.tex`.
 3. Append the six verified BibTeX entries in `dp_synergy_refs.bib` to `paper/references.bib`.
 4. Load the table path and macros in **both** `paper/manuscript.tex` and `paper/reading-sequence.tex` right after `\input{data/followup_repair_20261104/generated/macros.tex}`:
    ```latex
-   \newcommand{\DPTableDir}{data/followup_dp_synergy_20261206/generated}
-   \input{data/followup_dp_synergy_20261206/generated/dp_synergy_macros.tex}
+   \newcommand{\DPTableDir}{data/followup_dp_synergy_v023_20261214/generated}
+   \input{data/followup_dp_synergy_v023_20261214/generated/dp_synergy_macros.tex}
    ```
 5. In `paper/manuscript.tex`, insert the main subsection at the end of `\section{\ResultsSectionTitle}` (after `\subsection{\RepairSectionTitle}\label{sec:repair-refresh}` and its `\FloatBarrier`):
    ```latex
